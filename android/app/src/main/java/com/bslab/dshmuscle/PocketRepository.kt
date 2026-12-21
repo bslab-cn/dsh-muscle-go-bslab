@@ -1,0 +1,311 @@
+package com.bslab.dshmuscle
+
+import android.content.Context
+import android.os.Build
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import uniffi.dsh_ffi.FfiHostEvent
+import uniffi.dsh_ffi.FfiHostSummary
+import uniffi.dsh_ffi.HostEventListener
+import uniffi.dsh_ffi.PocketBridge
+import uniffi.dsh_ffi.PocketException
+import uniffi.dsh_ffi.RelayPreset
+import uniffi.dsh_ffi.defaultRelayPresets
+
+sealed interface Incoming {
+    data class Frame(val streamId: String, val value: JSONObject) : Incoming
+    data class StreamClosed(val streamId: String, val reason: String) : Incoming
+    data class Disconnected(val reason: String) : Incoming
+}
+
+class PocketFailure(val code: String, message: String) : Exception(message)
+
+/**
+ * Owns the Rust bridge. Every bridge call blocks, so all of them run on IO.
+ * The device refresh token rotates on use and replaying an old one revokes the
+ * device, so credentials are written back after every call that may refresh.
+ */
+class PocketRepository(context: Context) {
+    private val secure = openSecurePrefs(context)
+    private val plain = context.getSharedPreferences("pocket", Context.MODE_PRIVATE)
+    private val seenPrefs = context.getSharedPreferences("pocket_seen", Context.MODE_PRIVATE)
+    private lateinit var bridge: PocketBridge
+
+    private val _incoming = MutableSharedFlow<Incoming>(
+        extraBufferCapacity = 512,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val incoming: SharedFlow<Incoming> = _incoming
+
+    /** Public builds ship with zero hardcoded personal servers; users configure their own relay. */
+    val presets: List<RelayPreset> = emptyList()
+
+    val savedServer: String get() = plain.getString(KEY_SERVER, null).orEmpty()
+    val lastHostId: String? get() = plain.getString(KEY_LAST_HOST, null)
+
+    /** Returns the signed-in account, or null when a login is needed. */
+    suspend fun boot(): String? = io {
+        val bootUrl = savedServer.ifBlank { PLACEHOLDER_SERVER }
+        bridge = PocketBridge(bootUrl, Build.MODEL ?: "Android", BuildConfigVersion)
+        if (savedServer.isBlank()) return@io null
+        val creds = secure.getString(KEY_CREDS, null) ?: return@io null
+        runCatching { bridge.restoreCredentialsJson(creds) }.getOrNull() ?: return@io null
+        JSONObject(creds).optString("account").ifEmpty { null }
+    }
+
+    suspend fun switchServer(url: String): String = io {
+        val origin = bridge.switchServer(url)
+        plain.edit().putString(KEY_SERVER, origin).remove(KEY_LAST_HOST).apply()
+        secure.edit().remove(KEY_CREDS).apply()
+        origin
+    }
+
+    fun serverOrigin(): String = savedServer.ifBlank {
+        if (::bridge.isInitialized) bridge.serverOrigin().takeUnless { it == PLACEHOLDER_SERVER }.orEmpty() else ""
+    }
+
+    suspend fun checkHealth() = io { bridge.checkHealth() }
+
+    suspend fun login(email: String, password: String): String = io {
+        val json = bridge.loginWithPassword(email, password)
+        secure.edit().putString(KEY_CREDS, json).apply()
+        JSONObject(json).optString("account")
+    }
+
+    suspend fun logout() = io {
+        bridge.disconnect()
+        secure.edit().remove(KEY_CREDS).apply()
+        plain.edit().remove(KEY_LAST_HOST).apply()
+    }
+
+    suspend fun listHosts(): List<FfiHostSummary> = io { persisted { bridge.listHosts() } }
+
+    suspend fun inspectHost(id: String): FfiHostSummary = io { persisted { bridge.inspectHost(id) } }
+
+    fun pinnedFingerprint(hostId: String): String? = plain.getString("pin.$hostId", null)
+
+    fun pin(hostId: String, fingerprint: String) {
+        plain.edit().putString("pin.$hostId", fingerprint).apply()
+    }
+
+    fun lastWorkspace(hostId: String): String? = plain.getString("ws.$hostId", null)
+
+    fun rememberWorkspace(hostId: String, workspaceId: String) {
+        plain.edit().putString("ws.$hostId", workspaceId).apply()
+    }
+
+    fun lastSession(hostId: String): String? = plain.getString("sess.$hostId", null)
+
+    fun rememberSession(hostId: String, sessionId: String?) {
+        plain.edit().apply {
+            if (sessionId == null) remove("sess.$hostId") else putString("sess.$hostId", sessionId)
+        }.apply()
+    }
+
+    fun draft(sessionId: String): String = plain.getString("draft.$sessionId", "").orEmpty()
+
+    fun saveDraft(sessionId: String, text: String) {
+        plain.edit().apply {
+            if (text.isBlank()) remove("draft.$sessionId") else putString("draft.$sessionId", text)
+        }.apply()
+    }
+
+    fun themeMode(): String = plain.getString(KEY_THEME, "system") ?: "system"
+
+    fun setThemeMode(mode: String) {
+        plain.edit().putString(KEY_THEME, mode).apply()
+    }
+
+    fun themePreset(): String = plain.getString(KEY_THEME_PRESET, "mist") ?: "mist"
+
+    fun setThemePreset(preset: String) {
+        plain.edit().putString(KEY_THEME_PRESET, preset).apply()
+    }
+
+    fun fontScale(): String = plain.getString(KEY_FONT_SCALE, "normal") ?: "normal"
+
+    fun setFontScale(scale: String) {
+        plain.edit().putString(KEY_FONT_SCALE, scale).apply()
+    }
+
+    fun customThemeId(): String? = plain.getString(KEY_CUSTOM_THEME, null)
+
+    fun setCustomThemeId(id: String?) {
+        plain.edit().apply {
+            if (id == null) remove(KEY_CUSTOM_THEME) else putString(KEY_CUSTOM_THEME, id)
+        }.apply()
+    }
+
+    fun sessionViewMode(): String = plain.getString(KEY_SESSION_VIEW_MODE, "all") ?: "all"
+
+    fun setSessionViewMode(mode: String) {
+        plain.edit().putString(KEY_SESSION_VIEW_MODE, if (mode == "workspace") "workspace" else "all").apply()
+    }
+
+    fun autoArchiveDays(): Int = plain.getInt(KEY_AUTO_ARCHIVE_DAYS, 0)
+
+    fun setAutoArchiveDays(days: Int) {
+        plain.edit().putInt(KEY_AUTO_ARCHIVE_DAYS, days).apply()
+    }
+
+    fun hapticsEnabled(): Boolean = plain.getBoolean(KEY_HAPTICS_ENABLED, true)
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        plain.edit().putBoolean(KEY_HAPTICS_ENABLED, enabled).apply()
+    }
+
+    fun soundEffectsEnabled(): Boolean = plain.getBoolean(KEY_SOUND_EFFECTS_ENABLED, true)
+
+    fun setSoundEffectsEnabled(enabled: Boolean) {
+        plain.edit().putBoolean(KEY_SOUND_EFFECTS_ENABLED, enabled).apply()
+    }
+
+    fun glassTranslucency(): Float = plain.getFloat(KEY_GLASS_TRANSLUCENCY, 0.55f).coerceIn(0f, 1f)
+
+    fun setGlassTranslucency(value: Float) {
+        plain.edit().putFloat(KEY_GLASS_TRANSLUCENCY, value.coerceIn(0f, 1f)).apply()
+    }
+
+    fun backdropVividness(): Float = plain.getFloat(KEY_BACKDROP_VIVIDNESS, 0.90f).coerceIn(0.2f, 1f)
+
+    fun setBackdropVividness(value: Float) {
+        plain.edit().putFloat(KEY_BACKDROP_VIVIDNESS, value.coerceIn(0.2f, 1f)).apply()
+    }
+
+    fun touchRippleEnabled(): Boolean = plain.getBoolean(KEY_TOUCH_RIPPLE_ENABLED, true)
+
+    fun setTouchRippleEnabled(enabled: Boolean) {
+        plain.edit().putBoolean(KEY_TOUCH_RIPPLE_ENABLED, enabled).apply()
+    }
+
+    fun loadSeenSessions(): Map<String, Long> =
+        seenPrefs.all.mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }.toMap()
+
+    fun markSessionSeen(sessionId: String, updatedAt: Long) {
+        if (sessionId.isBlank() || updatedAt <= 0L) return
+        val existing = seenPrefs.getLong(sessionId, 0L)
+        if (updatedAt > existing) {
+            seenPrefs.edit().putLong(sessionId, updatedAt).apply()
+        }
+    }
+
+    fun seedSeenSessionsIfEmpty(sessions: Map<String, Long>): Map<String, Long> {
+        val current = loadSeenSessions()
+        if (current.isNotEmpty() || sessions.isEmpty()) return current
+        seenPrefs.edit().apply {
+            sessions.forEach { (id, ts) ->
+                if (id.isNotBlank() && ts > 0L) putLong(id, ts)
+            }
+        }.apply()
+        return sessions.filter { it.key.isNotBlank() && it.value > 0L }
+    }
+
+    fun forgetPin(hostId: String) {
+        plain.edit().remove("pin.$hostId").apply()
+    }
+
+    suspend fun connect(hostId: String, fingerprint: String): List<String> = io {
+        val caps = persisted { bridge.connectHost(hostId, fingerprint, listener) }
+        plain.edit().putString(KEY_LAST_HOST, hostId).apply()
+        caps
+    }
+
+    suspend fun disconnect() = io { bridge.disconnect() }
+
+    suspend fun call(endpoint: String, args: JSONObject): Any? = io {
+        val raw = bridge.callEndpointJson(endpoint, args.toString())
+        org.json.JSONTokener(raw).nextValue().takeUnless { it == JSONObject.NULL }
+    }
+
+    suspend fun openStream(endpoint: String, args: JSONObject): String = io {
+        bridge.openStreamJson(endpoint, args.toString())
+    }
+
+    suspend fun closeStream(streamId: String) = io { runCatching { bridge.closeStream(streamId) } }
+
+    suspend fun prompt(sessionId: String, text: String): String = io { bridge.prompt(sessionId, text) }
+
+    suspend fun cancel(sessionId: String) = io { bridge.cancelTurn(sessionId) }
+
+    private fun <T> persisted(block: () -> T): T {
+        try {
+            return block()
+        } finally {
+            bridge.exportCredentialsJson()?.let { secure.edit().putString(KEY_CREDS, it).apply() }
+        }
+    }
+
+    // Runs on a Rust runtime worker: only hand data over, never call back into the bridge.
+    private val listener = object : HostEventListener {
+        override fun onEvent(event: FfiHostEvent) {
+            val data = runCatching { JSONObject(event.dataJson) }.getOrNull() ?: return
+            val streamId = data.optString("streamId")
+            when (event.event) {
+                "harness.remote.frame" -> if (data.optBoolean("hasValue")) {
+                    val v = data.opt("value")
+                    val obj = when (v) {
+                        is JSONObject -> v
+                        is org.json.JSONArray -> JSONObject().put("items", v)
+                        else -> null
+                    }
+                    obj?.let { _incoming.tryEmit(Incoming.Frame(streamId, it)) }
+                }
+                "harness.remote.stream.closed" ->
+                    _incoming.tryEmit(Incoming.StreamClosed(streamId, data.optString("reason")))
+            }
+        }
+
+        override fun onDisconnected(reason: String) {
+            _incoming.tryEmit(Incoming.Disconnected(reason))
+        }
+    }
+
+    private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) {
+        try {
+            block()
+        } catch (e: PocketException.Failure) {
+            throw PocketFailure(e.code, e.detail)
+        }
+    }
+
+    private companion object {
+        const val KEY_CREDS = "credentials"
+        const val KEY_SERVER = "server"
+        const val PLACEHOLDER_SERVER = "https://relay.example.com"
+        const val KEY_LAST_HOST = "last_host"
+        const val KEY_THEME = "theme_mode"
+        const val KEY_THEME_PRESET = "theme_preset"
+        const val KEY_CUSTOM_THEME = "custom_theme_id"
+        const val KEY_FONT_SCALE = "font_scale"
+        const val KEY_SESSION_VIEW_MODE = "session_view_mode"
+        const val KEY_AUTO_ARCHIVE_DAYS = "auto_archive_days"
+        const val KEY_HAPTICS_ENABLED = "haptics_enabled"
+        const val KEY_SOUND_EFFECTS_ENABLED = "sound_effects_enabled"
+        const val KEY_GLASS_TRANSLUCENCY = "glass_translucency"
+        const val KEY_BACKDROP_VIVIDNESS = "backdrop_vividness"
+        const val KEY_TOUCH_RIPPLE_ENABLED = "touch_ripple_enabled"
+        const val BuildConfigVersion = "1.2.2"
+
+        fun openSecurePrefs(context: Context): android.content.SharedPreferences {
+            fun create() = EncryptedSharedPreferences.create(
+                context,
+                "pocket_secure",
+                MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+            return runCatching { create() }.getOrElse {
+                runCatching { context.deleteSharedPreferences("pocket_secure") }
+                runCatching { create() }.getOrElse {
+                    context.getSharedPreferences("pocket_secure_fallback", Context.MODE_PRIVATE)
+                }
+            }
+        }
+    }
+}

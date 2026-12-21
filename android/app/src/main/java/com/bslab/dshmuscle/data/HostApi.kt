@@ -1,0 +1,443 @@
+package com.bslab.dshmuscle.data
+
+import com.bslab.dshmuscle.PocketRepository
+import com.bslab.dshmuscle.data.Json.objects
+import com.bslab.dshmuscle.data.Json.str
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+data class ImageAttachment(val mediaType: String, val base64: String, val name: String?)
+
+/** Typed wrappers over the DSH host endpoints DSH Pocket uses. */
+class HostApi(private val repo: PocketRepository) {
+    private fun obj(vararg pairs: Pair<String, Any?>) = JSONObject().apply { pairs.forEach { (k, v) -> if (v != null) put(k, v) } }
+    private fun req(vararg pairs: Pair<String, Any?>) = obj("request" to obj(*pairs))
+
+    suspend fun listSessions(): Any? = repo.call("session/list", obj("_request" to JSONObject()))
+
+    /** The computer refuses a session without a workspace (or explicit cwd) over remote access. */
+    suspend fun createSession(workspaceId: String, agentPreset: String?): String =
+        (repo.call("session/create", req("workspaceId" to workspaceId, "agentPreset" to agentPreset)) as? JSONObject).str("sessionId").orEmpty()
+
+    suspend fun createWorkspace(path: String): Workspace? =
+        Workspace.parse((repo.call("workspace/create", req("path" to path)) as? JSONObject)?.optJSONObject("workspace"))
+
+    suspend fun renameWorkspace(id: String, title: String) = repo.call("workspace/rename", req("workspaceId" to id, "title" to title))
+
+    /** Drops the registration only; the folder and its sessions stay on the computer. */
+    suspend fun deleteWorkspace(id: String) = repo.call("workspace/delete", req("workspaceId" to id))
+
+    suspend fun pinSession(id: String, pin: Boolean): List<String> =
+        (repo.call(if (pin) "workspace/pinSession" else "workspace/unpinSession", req("sessionId" to id)) as? JSONObject)
+            ?.optJSONArray("pinnedSessionIds").strings()
+
+    suspend fun unarchiveSession(id: String): List<String> =
+        (repo.call("workspace/unarchiveSession", req("sessionId" to id)) as? JSONObject)?.optJSONArray("archivedSessionIds").strings()
+
+    suspend fun listDirectory(path: String?): DirLevel = DirLevel.parse(repo.call("directoryPicker/list", obj("path" to path)) as? JSONObject)
+
+    suspend fun createDirectory(parent: String, name: String): String =
+        repo.call("directoryPicker/createDirectory", obj("path" to parent, "name" to name)) as? String
+            ?: throw IllegalStateException("电脑没有返回新文件夹的路径")
+
+    suspend fun renameSession(id: String, title: String) = repo.call("session/rename", req("sessionId" to id, "title" to title))
+
+    suspend fun forkSession(id: String): String =
+        (repo.call("session/fork", req("sessionId" to id)) as? JSONObject).str("sessionId").orEmpty()
+
+    suspend fun archiveSession(id: String): List<String> =
+        (repo.call("workspace/archiveSession", req("sessionId" to id, "stopActivity" to true)) as? JSONObject)
+            ?.optJSONArray("archivedSessionIds").strings()
+
+    suspend fun search(query: String): List<Pair<String, String>> =
+        (repo.call("session/search", req("query" to query)) as? JSONObject)
+            ?.optJSONArray("items").objects().map { it.str("sessionId").orEmpty() to it.str("snippet").orEmpty() }
+
+    suspend fun projections(id: String): Projections =
+        Projections.parse(repo.call("session/projections", req("sessionId" to id)) as? JSONObject)
+
+    suspend fun models(): ModelCatalog = ModelCatalog.parse(
+        runCatching { repo.call("models/catalog", JSONObject()) }
+            .getOrElse { repo.call("session/modelCatalog", JSONObject()) },
+    )
+
+    suspend fun selectModel(id: String, choice: ModelChoice) = repo.call(
+        "session/selectModel",
+        req("sessionId" to id, "provider" to choice.provider, "model" to choice.model, "reasoningEffort" to choice.effort),
+    )
+
+    suspend fun permissionPresets(): List<PermissionPreset> =
+        (repo.call("permissionPresets/catalog", JSONObject()) as? JSONObject)?.optJSONArray("options").objects()
+            .map { PermissionPreset(it.str("value").orEmpty(), it.str("name") ?: it.str("value").orEmpty(), it.str("description")) }
+
+    suspend fun agentPresets(): List<Preset> =
+        (repo.call("agentPresets/list", JSONObject()) as? JSONObject)?.optJSONArray("presets").objects()
+            .filter { it.str("broken") == null }
+            .map { Preset(it.str("id").orEmpty(), it.str("name") ?: it.str("id").orEmpty(), it.str("description"), it.optBoolean("isDefault")) }
+
+    suspend fun selectAgentPreset(id: String, preset: String) =
+        repo.call("agentPresets/select", obj("agentId" to id, "agentPreset" to preset))
+
+    suspend fun commands(id: String): List<SlashCommand> =
+        (repo.call("commands/list", obj("agentId" to id)) as? JSONArray).objects().mapNotNull {
+            val name = it.str("name") ?: return@mapNotNull null
+            SlashCommand(name, it.str("description"), it.optJSONObject("input") != null)
+        }
+
+    /** Returns the command's text output, or null on a silent success. */
+    suspend fun execute(id: String, line: String): String? {
+        val value = repo.call("commands/execute", obj("agentId" to id, "line" to line, "submittedAttachments" to JSONArray())) as? JSONObject
+        val result = value?.optJSONObject("result")
+        val text = result.str("text")
+        if (result?.optString("kind") == "error") throw IllegalStateException(text ?: "命令执行失败")
+        return text
+    }
+
+    suspend fun prompt(
+        id: String,
+        text: String,
+        images: List<ImageAttachment>,
+        fileReceiptIds: List<String> = emptyList(),
+        steer: Boolean,
+        requestId: String = UUID.randomUUID().toString(),
+    ): String {
+        val content = JSONArray()
+        if (text.isNotBlank()) content.put(obj("type" to "text", "text" to text))
+        images.forEach { content.put(obj("type" to "image", "mediaType" to it.mediaType, "data" to it.base64, "name" to it.name)) }
+        fileReceiptIds.forEach { content.put(obj("type" to "file", "receiptId" to it)) }
+        repo.call(
+            "session/prompt",
+            req("requestId" to requestId, "sessionId" to id, "mode" to if (steer) "steer" else "queue", "content" to content,
+                "clientTimeZone" to java.util.TimeZone.getDefault().id),
+        )
+        return requestId
+    }
+
+    suspend fun uploadPromptFile(sessionId: String, name: String, base64Data: String, sizeBytes: Long): StagedFile {
+        val raw = repo.call(
+            "fileUploads/upload",
+            obj("agentId" to sessionId, "request" to obj("name" to name, "data" to base64Data)),
+        ) as? JSONObject
+        val receipt = raw?.optJSONObject("receipt") ?: raw
+        val id = receipt.str("receiptId") ?: receipt.str("id") ?: throw IllegalStateException("文件上传未返回凭据")
+        return StagedFile(receiptId = id, name = receipt.str("name") ?: name, bytes = sizeBytes)
+    }
+
+    suspend fun cancel(id: String) = repo.call("session/cancel", req("sessionId" to id))
+
+    /** Edits, removes, or steers a still-queued prompt (`session/updateQueue`). */
+    suspend fun updateQueue(
+        sessionId: String,
+        itemId: String,
+        editText: String? = null,
+        remove: Boolean = false,
+        steer: Boolean = false,
+    ) {
+        val action = when {
+            remove -> obj("kind" to "remove")
+            steer -> obj("kind" to "steer")
+            else -> obj(
+                "kind" to "edit",
+                "content" to JSONArray().put(obj("type" to "text", "text" to (editText ?: ""))),
+            )
+        }
+        repo.call("session/updateQueue", req("sessionId" to sessionId, "itemId" to itemId, "action" to action))
+    }
+
+    /** Submits host restart auto-resume decisions (`sessionAutoResume/decide`). */
+    suspend fun decideAutoResume(resume: List<String> = emptyList(), dismiss: List<String> = emptyList()) {
+        repo.call(
+            "sessionAutoResume/decide",
+            obj("resume" to JSONArray(resume), "dismiss" to JSONArray(dismiss)),
+        )
+    }
+
+    /** Sends a follow-up / steer message to a continuable subagent (`subagents/prompt`). */
+    suspend fun promptSubagent(
+        parentSessionId: String,
+        childSessionId: String,
+        text: String,
+        steer: Boolean = false,
+    ): String {
+        val requestId = UUID.randomUUID().toString()
+        val content = JSONArray().put(obj("type" to "text", "text" to text))
+        repo.call(
+            "subagents/prompt",
+            req(
+                "requestId" to requestId,
+                "parentSessionId" to parentSessionId,
+                "childSessionId" to childSessionId,
+                "mode" to "continuable",
+                "delivery" to if (steer) "steer" else "queue",
+                "content" to content,
+                "clientTimeZone" to java.util.TimeZone.getDefault().id,
+            ),
+        )
+        return requestId
+    }
+
+    /** Interrupts a running subagent (`subagents/interruptByParent` with fallback to `subagents/interruptByUser`). */
+    suspend fun interruptSubagent(parentSessionId: String, childSessionId: String) {
+        runCatching {
+            repo.call(
+                "subagents/interruptByParent",
+                obj("childSessionId" to childSessionId, "parentSessionId" to parentSessionId, "mode" to "continuable"),
+            )
+        }.onFailure {
+            repo.call("subagents/interruptByUser", obj("childSessionId" to childSessionId))
+        }
+    }
+
+    /** Transcribes a canonical 16 kHz mono PCM16 WAV via DSH native `speech/transcribe`. */
+    suspend fun transcribeSpeech(wavBase64: String): String {
+        val raw = repo.call(
+            "speech/transcribe",
+            req("audioBase64" to wavBase64),
+        ) as? JSONObject
+        return raw.str("text")?.trim().orEmpty()
+    }
+
+    suspend fun historyPage(sessionId: String, throughSeq: Long, beforeSeq: Long, maxMessages: Int = 100): HistoryPage {
+        val address = obj("kind" to "session", "sessionId" to sessionId)
+        val raw = repo.call(
+            "session/page",
+            req("address" to address, "throughSeq" to throughSeq, "beforeSeq" to beforeSeq, "maxMessages" to maxMessages),
+        ) as? JSONObject
+        return HistoryPage.parse(raw)
+    }
+
+    suspend fun listWorkspaceFiles(sessionId: String, path: String = ""): WorkspaceListing {
+        val wire = if (path.isBlank()) "." else path
+        val raw = repo.call("workspaceFiles/list", obj("workspaceFileScopeId" to sessionId, "path" to wire)) as? JSONObject
+        return WorkspaceListing.parse(raw, fallbackPath = path)
+    }
+
+    suspend fun readWorkspaceFile(sessionId: String, path: String, offset: Int = 1, limit: Int = 400): WorkspaceFileText {
+        val raw = repo.call(
+            "workspaceFiles/read",
+            obj(
+                "workspaceFileScopeId" to sessionId,
+                "path" to path,
+                "range" to obj("offset" to offset, "limit" to limit),
+            ),
+        ) as? JSONObject
+        return WorkspaceFileText.parse(raw, path = path, fallbackOffset = offset)
+    }
+
+    suspend fun readWorkspaceBytes(sessionId: String, path: String, offset: Long, length: Int): WorkspaceBytesChunk {
+        val raw = repo.call(
+            "workspaceFiles/readBytes",
+            obj(
+                "workspaceFileScopeId" to sessionId,
+                "path" to path,
+                "options" to obj("range" to obj("offset" to offset, "length" to length)),
+            ),
+        ) as? JSONObject
+        return WorkspaceBytesChunk.parse(raw)
+    }
+
+    // ---- DSH Desktop Linkage (@file, goals, schedules, jobs, MCP, devices) ---
+
+    suspend fun fileReferences(sessionId: String, query: String): List<FileRefCandidate> =
+        FileRefCandidate.parseList(repo.call("fileReferences/list", obj("agentId" to sessionId, "query" to query)))
+
+    suspend fun goal(sessionId: String): GoalInfo? =
+        GoalInfo.parse(repo.call("goals/get", obj("agentId" to sessionId)))
+
+    suspend fun goalAction(sessionId: String, goalId: String, revision: Int, verb: String): GoalInfo? =
+        GoalInfo.parse(
+            repo.call(
+                "goals/$verb",
+                obj("agentId" to sessionId, "ref" to obj("id" to goalId, "revision" to revision)),
+            ),
+        )
+
+    suspend fun createGoal(
+        sessionId: String,
+        objective: String,
+        maxRounds: Int? = null,
+    ): GoalInfo? =
+        GoalInfo.parse(
+            repo.call(
+                "goals/create",
+                obj(
+                    "agentId" to sessionId,
+                    "objective" to objective,
+                    "maxRounds" to maxRounds?.takeIf { it > 0 },
+                ),
+            ),
+        )
+
+    suspend fun editGoal(
+        sessionId: String,
+        goalId: String,
+        revision: Int,
+        objective: String,
+        maxRounds: Int? = null,
+    ): GoalInfo? =
+        GoalInfo.parse(
+            repo.call(
+                "goals/edit",
+                obj(
+                    "agentId" to sessionId,
+                    "ref" to obj("id" to goalId, "revision" to revision),
+                    "objective" to objective,
+                    "maxRounds" to maxRounds?.takeIf { it > 0 },
+                ),
+            ),
+        )
+
+    suspend fun schedules(): List<ScheduleItem> =
+        ScheduleItem.parseList(repo.call("schedule/catalog", JSONObject()))
+
+    suspend fun runSchedule(id: String) =
+        repo.call("schedule/run", req("id" to id))
+
+    suspend fun editSchedule(
+        id: String,
+        title: String? = null,
+        prompt: String? = null,
+        enabled: Boolean? = null,
+    ) = repo.call(
+        "schedule/edit",
+        req(
+            "id" to id,
+            "title" to title,
+            "prompt" to prompt,
+            "enabled" to enabled,
+        ),
+    )
+
+    suspend fun deleteSchedule(id: String) =
+        repo.call("schedule/delete", req("id" to id))
+
+    suspend fun scheduleHistory(id: String): List<ScheduleRunRecord> =
+        ScheduleRunRecord.parseList(repo.call("schedule/history", req("id" to id)))
+
+    suspend fun translateReasoning(text: String, targetLang: String = "zh-CN"): String {
+        val raw = repo.call(
+            "cotTranslation/translate",
+            obj("text" to text, "targetLang" to targetLang),
+        )
+        return when (raw) {
+            is String -> raw
+            is JSONObject -> raw.str("translation") ?: raw.str("translatedText") ?: raw.str("text").orEmpty()
+            else -> ""
+        }
+    }
+
+    suspend fun renderOfficeToPdf(sessionId: String, path: String): ByteArray? {
+        val raw = repo.call(
+            "officeToPdf/render",
+            obj("agentId" to sessionId, "workspaceFileScopeId" to sessionId, "path" to path),
+        )
+        val b64 = when (raw) {
+            is String -> raw.takeIf { it.isNotBlank() }
+            is JSONObject -> raw.str("pdfBase64") ?: raw.str("base64") ?: raw.str("data")
+            else -> null
+        } ?: return null
+        return runCatching {
+            val clean = b64.substringAfter("base64,", b64).trim()
+            android.util.Base64.decode(clean, android.util.Base64.DEFAULT)
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
+    suspend fun killJob(sessionId: String, jobId: String) =
+        repo.call("job/kill", req("sessionId" to sessionId, "jobId" to jobId))
+
+    suspend fun restartMcp(name: String) =
+        repo.call("mcpManager/restart", obj("name" to name))
+
+    suspend fun devices(): List<LinkedDevice> =
+        LinkedDevice.parseList(repo.call("deviceHub/list", JSONObject()))
+
+    suspend fun logoutDevice(deviceId: String) =
+        repo.call("deviceHub/requestLogout", obj("deviceId" to deviceId))
+
+    // ---- Quotas (appAuth/*) -------------------------------------------------
+
+    suspend fun subscriptionQuotas(): List<SubscriptionQuota> {
+        val raw = repo.call("appAuth/list", JSONObject())
+        val items = when (raw) {
+            is JSONArray -> raw.objects()
+            is JSONObject -> (raw.optJSONArray("subscriptions") ?: raw.optJSONArray("items")).objects()
+            else -> emptyList()
+        }
+        val signedIn = items.mapNotNull { o ->
+            val p = o.str("provider") ?: o.str("id") ?: return@mapNotNull null
+            val ok = o.optBoolean("signedIn", true) || o.str("status") == "signed_in"
+            if (ok) p else null
+        }.ifEmpty { listOf("anthropic", "openai", "google") }
+
+        val out = mutableListOf<SubscriptionQuota>()
+        for (provider in signedIn.distinct()) {
+            runCatching { repo.call("appAuth/usage", obj("provider" to provider)) }
+                .getOrNull()
+                ?.let { SubscriptionQuota.parse(provider, it) }
+                ?.let { out += it }
+        }
+        return out
+    }
+
+    // ---- Remote Terminal (terminal/*) ---------------------------------------
+
+    suspend fun listTerminals(sessionId: String): List<TerminalSession> =
+        TerminalSession.parseList(repo.call("terminal/list", obj("sessionId" to sessionId)))
+
+    suspend fun createTerminal(sessionId: String, id: String, cols: Int = 80, rows: Int = 24): TerminalSession {
+        val raw = repo.call(
+            "terminal/create",
+            obj("agentId" to sessionId, "request" to obj("id" to id, "cols" to cols, "rows" to rows)),
+        ) as? JSONObject
+        return TerminalSession.parse(raw) ?: TerminalSession(id, "终端", "shell", false)
+    }
+
+    suspend fun writeTerminal(sessionId: String, terminalId: String, attachmentId: String, data: String) {
+        repo.call(
+            "terminal/write",
+            obj("agentId" to sessionId, "id" to terminalId, "attachmentId" to attachmentId, "data" to data),
+        )
+    }
+
+    suspend fun closeTerminal(sessionId: String, terminalId: String) {
+        repo.call("terminal/close", obj("agentId" to sessionId, "id" to terminalId))
+    }
+
+    // ---- Host Settings (settings/* for dsh-suggest-ghost etc.) --------------
+
+    suspend fun describeSettings(): Any? = repo.call("settings/describe", JSONObject())
+
+    suspend fun mutateSettingsSet(
+        namespace: String,
+        path: List<String>,
+        value: Any?,
+        expectedRevision: Int? = null,
+    ): JSONObject? {
+        val op = obj(
+            "op" to "set",
+            "path" to JSONArray(path),
+            "value" to value,
+        )
+        val args = obj(
+            "namespace" to namespace,
+            "ops" to JSONArray().put(op),
+            "expectedRevision" to expectedRevision,
+        )
+        return repo.call("settings/mutate", args) as? JSONObject
+    }
+
+    suspend fun respond(clientId: String, eventId: String, outcome: JSONObject) =
+        repo.call("\$events/result", obj("clientId" to clientId, "eventId" to eventId, "outcome" to outcome))
+
+    fun approve(allow: Boolean) = if (allow) obj("kind" to "result", "value" to "allowed-once") else obj("kind" to "result", "value" to "rejected")
+
+    fun answers(answers: List<Triple<String, List<String>, String?>>) = obj(
+        "kind" to "result",
+        "value" to obj("answers" to JSONArray().apply {
+            answers.forEach { (id, selected, custom) -> put(obj("id" to id, "selected" to JSONArray(selected), "custom" to custom)) }
+        }),
+    )
+
+    fun declineQuestion() = obj("kind" to "rejected", "error" to obj("name" to "UserQuestionError", "message" to "declined"))
+}

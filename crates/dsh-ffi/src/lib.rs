@@ -1,0 +1,290 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use dsh_core::{
+    DEFAULT_PRIMARY_RELAY, DEFAULT_STANDBY_RELAY, DshError, PocketClient, StoredCredentials,
+};
+use dsh_core::relay::DISCONNECTED_EVENT;
+use serde_json::Value;
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum PocketError {
+    #[error("{detail}")]
+    Failure { code: String, detail: String },
+}
+
+impl From<DshError> for PocketError {
+    fn from(err: DshError) -> Self {
+        let code = match &err {
+            DshError::InvalidServerUrl(_) => "INVALID_SERVER_URL",
+            DshError::Network(_) => "NETWORK_ERROR",
+            DshError::Api { code, .. } => code.as_str(),
+            DshError::Crypto { code, .. } => code.as_str(),
+            DshError::Protocol { code, .. } => code.as_str(),
+            DshError::HostFingerprintMismatch { .. } => "HOST_FINGERPRINT_MISMATCH",
+            DshError::Rpc { code, .. } => code.as_str(),
+            DshError::NotAuthenticated(_) => "NOT_AUTHENTICATED",
+            DshError::Disconnected(_) => "DISCONNECTED",
+            DshError::Timeout(_) => "TIMEOUT",
+        };
+        Self::Failure {
+            code: code.to_string(),
+            detail: err.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RelayPreset {
+    pub label: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiHostSummary {
+    pub device_id: String,
+    pub name: String,
+    pub platform: String,
+    pub online: bool,
+    pub harness_version: Option<String>,
+    pub fingerprint: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiHostEvent {
+    pub event: String,
+    pub data_json: String,
+}
+
+/// Callback implemented in Kotlin to receive real-time streaming chat/approval events.
+#[uniffi::export(callback_interface)]
+pub trait HostEventListener: Send + Sync {
+    fn on_event(&self, event: FfiHostEvent);
+    fn on_disconnected(&self, reason: String);
+}
+
+#[uniffi::export]
+pub fn default_relay_presets() -> Vec<RelayPreset> {
+    vec![
+        RelayPreset {
+            label: "自建主力节点 (杭州轻量)".into(),
+            url: DEFAULT_PRIMARY_RELAY.into(),
+        },
+        RelayPreset {
+            label: "自建备用节点 (杭州 ECS)".into(),
+            url: DEFAULT_STANDBY_RELAY.into(),
+        },
+    ]
+}
+
+#[derive(uniffi::Object)]
+pub struct PocketBridge {
+    client: Arc<PocketClient>,
+    rt: tokio::runtime::Runtime,
+    /// Bumped per connect so a replaced session's listener goes quiet.
+    generation: Arc<AtomicU64>,
+}
+
+/// All methods block: call them off the Android main thread, and never from
+/// inside a `HostEventListener` callback (it runs on a runtime worker).
+#[uniffi::export]
+impl PocketBridge {
+    #[uniffi::constructor]
+    pub fn new(
+        server_url: Option<String>,
+        device_name: String,
+        client_version: String,
+    ) -> Result<Arc<Self>, PocketError> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(2)
+            .build()
+            .map_err(|e| PocketError::Failure {
+                code: "RUNTIME_INIT".into(),
+                detail: e.to_string(),
+            })?;
+        let client = PocketClient::new(server_url.as_deref(), &device_name, &client_version)?;
+        Ok(Arc::new(Self {
+            client: Arc::new(client),
+            rt,
+            generation: Arc::new(AtomicU64::new(0)),
+        }))
+    }
+
+    pub fn server_origin(&self) -> String {
+        self.rt.block_on(self.client.server_origin())
+    }
+
+    pub fn switch_server(&self, server_url: String) -> Result<String, PocketError> {
+        self.rt
+            .block_on(self.client.switch_server(&server_url))
+            .map_err(Into::into)
+    }
+
+    pub fn check_health(&self) -> Result<(), PocketError> {
+        self.rt
+            .block_on(self.client.check_health())
+            .map_err(Into::into)
+    }
+
+    /// Logs in with email & password; returns serialized `StoredCredentials` JSON.
+    /// The refresh token rotates on use and reusing an old one revokes the device,
+    /// so persist `export_credentials_json()` again after every successful call.
+    pub fn login_with_password(
+        &self,
+        email: String,
+        password: String,
+    ) -> Result<String, PocketError> {
+        let creds = self
+            .rt
+            .block_on(self.client.login_with_password(&email, &password))?;
+        serde_json::to_string(&creds).map_err(|e| PocketError::Failure {
+            code: "SERIALIZE_ERROR".into(),
+            detail: e.to_string(),
+        })
+    }
+
+    pub fn restore_credentials_json(&self, creds_json: String) -> Result<(), PocketError> {
+        let creds: StoredCredentials =
+            serde_json::from_str(&creds_json).map_err(|e| PocketError::Failure {
+                code: "INVALID_CREDENTIALS_JSON".into(),
+                detail: e.to_string(),
+            })?;
+        self.rt
+            .block_on(self.client.restore_credentials(creds))
+            .map_err(Into::into)
+    }
+
+    pub fn export_credentials_json(&self) -> Option<String> {
+        self.rt
+            .block_on(self.client.export_credentials())
+            .and_then(|c| serde_json::to_string(&c).ok())
+    }
+
+    pub fn list_hosts(&self) -> Result<Vec<FfiHostSummary>, PocketError> {
+        let hosts = self.rt.block_on(self.client.list_hosts())?;
+        Ok(hosts
+            .into_iter()
+            .map(|h| FfiHostSummary {
+                device_id: h.device_id,
+                name: h.name,
+                platform: h.platform,
+                online: h.online,
+                harness_version: h.harness_version,
+                fingerprint: h.fingerprint,
+            })
+            .collect())
+    }
+
+    pub fn inspect_host(&self, host_device_id: String) -> Result<FfiHostSummary, PocketError> {
+        let h = self.rt.block_on(self.client.inspect_host(&host_device_id))?;
+        Ok(FfiHostSummary {
+            device_id: h.device_id,
+            name: h.name,
+            platform: h.platform,
+            online: h.online,
+            harness_version: h.harness_version,
+            fingerprint: h.fingerprint,
+        })
+    }
+
+    pub fn connect_host(
+        &self,
+        host_device_id: String,
+        expected_fingerprint: Option<String>,
+        listener: Box<dyn HostEventListener>,
+    ) -> Result<Vec<String>, PocketError> {
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let caps = self.rt.block_on(
+            self.client
+                .connect_host(&host_device_id, expected_fingerprint.as_deref()),
+        )?;
+        let mut rx = self.rt.block_on(self.client.subscribe_events())?;
+        let current = self.generation.clone();
+        self.rt.spawn(async move {
+            loop {
+                let item = rx.recv().await;
+                if current.load(Ordering::SeqCst) != generation {
+                    break;
+                }
+                match item {
+                    Ok(ev) if ev.event == DISCONNECTED_EVENT => {
+                        let reason = ev.data.get("reason").and_then(Value::as_str).unwrap_or("连接已断开");
+                        listener.on_disconnected(reason.to_string());
+                        break;
+                    }
+                    Ok(ev) => {
+                        let data_json =
+                            serde_json::to_string(&ev.data).unwrap_or_else(|_| "null".into());
+                        listener.on_event(FfiHostEvent {
+                            event: ev.event,
+                            data_json,
+                        });
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        listener.on_disconnected("加密连接已关闭".into());
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(caps)
+    }
+
+    pub fn disconnect(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.rt.block_on(self.client.disconnect());
+    }
+
+    pub fn prompt(&self, session_id: String, text: String) -> Result<String, PocketError> {
+        self.rt
+            .block_on(self.client.prompt(&session_id, &text))
+            .map_err(Into::into)
+    }
+
+    pub fn cancel_turn(&self, session_id: String) -> Result<(), PocketError> {
+        self.rt
+            .block_on(self.client.cancel_turn(&session_id))
+            .map_err(Into::into)
+    }
+
+    /// Calls any DSH Host RPC endpoint (`session/list`, `session/send`, `models/catalog`, `$events/result`, etc.).
+    pub fn call_endpoint_json(
+        &self,
+        endpoint: String,
+        args_json: String,
+    ) -> Result<String, PocketError> {
+        let args: Value = serde_json::from_str(&args_json).map_err(|e| PocketError::Failure {
+            code: "INVALID_ARGS_JSON".into(),
+            detail: e.to_string(),
+        })?;
+        let res = self.rt.block_on(self.client.call_endpoint(&endpoint, args))?;
+        serde_json::to_string(&res).map_err(|e| PocketError::Failure {
+            code: "SERIALIZE_ERROR".into(),
+            detail: e.to_string(),
+        })
+    }
+
+    pub fn open_stream_json(
+        &self,
+        endpoint: String,
+        args_json: String,
+    ) -> Result<String, PocketError> {
+        let args: Value = serde_json::from_str(&args_json).map_err(|e| PocketError::Failure {
+            code: "INVALID_ARGS_JSON".into(),
+            detail: e.to_string(),
+        })?;
+        self.rt
+            .block_on(self.client.open_stream(&endpoint, args))
+            .map_err(Into::into)
+    }
+
+    pub fn close_stream(&self, stream_id: String) -> Result<(), PocketError> {
+        self.rt
+            .block_on(self.client.close_stream(&stream_id))
+            .map_err(Into::into)
+    }
+}

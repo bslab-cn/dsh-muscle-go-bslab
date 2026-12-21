@@ -1,0 +1,17 @@
+/target
+**/*.rs.bk
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties
+.DS_Store
+.idea/
+.gradle/
+local.properties
+android/app/src/main/jniLibs/
+android/app/src/main/java/uniffi/
+android/build/
+android/app/build/
+android/.kotlin/
+dist/

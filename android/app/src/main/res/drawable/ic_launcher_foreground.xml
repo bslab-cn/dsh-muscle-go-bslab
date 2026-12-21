@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- A rounded pocket with a spark: the phone end of a private tunnel. -->
+    <path
+        android:fillColor="#8EA2FF"
+        android:pathData="M34,38h40a6,6 0,0 1,6 6v14c0,14 -11,26 -26,26s-26,-12 -26,-26v-14a6,6 0,0 1,6 -6z" />
+    <path
+        android:fillColor="#0D1017"
+        android:pathData="M40,46h28v10c0,8 -6,14 -14,14s-14,-6 -14,-14z" />
+    <path
+        android:fillColor="#6FE3C1"
+        android:pathData="M54,49l2.6,5.4 5.4,2.6 -5.4,2.6 -2.6,5.4 -2.6,-5.4 -5.4,-2.6 5.4,-2.6z" />
+</vector>
