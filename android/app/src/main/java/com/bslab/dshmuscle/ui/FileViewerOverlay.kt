@@ -9,6 +9,7 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.webkit.WebView
 import android.widget.ImageView
 import android.widget.VideoView
 import androidx.compose.material3.Slider
@@ -163,8 +164,10 @@ fun ImagePreviewOverlay(
 ) {
     val p = LocalPalette.current
     val path = preview.file.absolutePath
+    val isSvg = path.lowercase().endsWith(".svg")
     var decodedDrawable by remember(path) { mutableStateOf<android.graphics.drawable.Drawable?>(null) }
     var decodedBitmap by remember(path) { mutableStateOf<Bitmap?>(null) }
+    var svgHtml by remember(path) { mutableStateOf<String?>(null) }
     var loading by remember(path) { mutableStateOf(true) }
     var decodeError by remember(path) { mutableStateOf<String?>(null) }
     var scale by remember(path) { mutableFloatStateOf(1f) }
@@ -175,12 +178,57 @@ fun ImagePreviewOverlay(
         decodeError = null
         decodedDrawable = null
         decodedBitmap = null
+        svgHtml = null
         val lower = path.lowercase()
         val isAnimatedCandidate = lower.endsWith(".gif") || lower.endsWith(".webp")
         val maxEdge = 3072
         withContext(Dispatchers.IO) {
             runCatching {
-                if (Build.VERSION.SDK_INT >= 28) {
+                if (isSvg) {
+                    val maxSvgBytes = 2L * 1024L * 1024L
+                    if (preview.file.length() > maxSvgBytes) {
+                        throw IllegalStateException("SVG 文件过大，请用外部应用打开")
+                    }
+                    val raw = preview.file.readText(Charsets.UTF_8)
+                    val safeSvg = raw.replace(Regex("(?is)<script\\b[^>]*>.*?</script>"), "")
+                    svgHtml = """
+                        <!DOCTYPE html>
+                        <html>
+                        <head>
+                          <meta charset="utf-8" />
+                          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes" />
+                          <style>
+                            html, body {
+                              margin: 0;
+                              padding: 16px;
+                              width: 100%;
+                              height: 100%;
+                              box-sizing: border-box;
+                              display: flex;
+                              align-items: center;
+                              justify-content: center;
+                              background-color: #11151d;
+                              background-image:
+                                linear-gradient(45deg, rgba(255,255,255,0.06) 25%, transparent 25%),
+                                linear-gradient(-45deg, rgba(255,255,255,0.06) 25%, transparent 25%),
+                                linear-gradient(45deg, transparent 75%, rgba(255,255,255,0.06) 75%),
+                                linear-gradient(-45deg, transparent 75%, rgba(255,255,255,0.06) 75%);
+                              background-size: 24px 24px;
+                              background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+                            }
+                            svg {
+                              max-width: 92vw;
+                              max-height: 82vh;
+                              width: auto;
+                              height: auto;
+                              display: block;
+                            }
+                          </style>
+                        </head>
+                        <body>$safeSvg</body>
+                        </html>
+                    """.trimIndent()
+                } else if (Build.VERSION.SDK_INT >= 28) {
                     val src = ImageDecoder.createSource(preview.file)
                     val d = ImageDecoder.decodeDrawable(src) { decoder, info, _ ->
                         val w = info.size.width
@@ -233,16 +281,18 @@ fun ImagePreviewOverlay(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Text(
-                "存相册",
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.White.copy(alpha = 0.16f))
-                    .clickable(onClick = onSaveGallery)
-                    .padding(horizontal = 9.dp, vertical = 6.dp),
-            )
+            if (!isSvg) {
+                Text(
+                    "存相册",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .clickable(onClick = onSaveGallery)
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                )
+            }
             Text(
                 "分享",
                 style = MaterialTheme.typography.labelMedium,
@@ -308,6 +358,28 @@ fun ImagePreviewOverlay(
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                     )
                 }
+                isSvg && svgHtml != null -> AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            settings.javaScriptEnabled = false
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                        }
+                    },
+                    update = { webView ->
+                        val html = svgHtml ?: return@AndroidView
+                        if (webView.tag != path) {
+                            webView.tag = path
+                            webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
+                )
                 else -> AndroidView(
                     factory = { ctx ->
                         ImageView(ctx).apply { scaleType = ImageView.ScaleType.FIT_CENTER }

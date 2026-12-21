@@ -27,7 +27,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v1.2.2)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v1.2.6)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK" />
   </a>
   &nbsp;
   <a href="deploy/README.md">

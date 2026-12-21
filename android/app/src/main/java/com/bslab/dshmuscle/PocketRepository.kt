@@ -184,6 +184,12 @@ class PocketRepository(context: Context) {
         plain.edit().putBoolean(KEY_TOUCH_RIPPLE_ENABLED, enabled).apply()
     }
 
+    fun conciseMode(): Boolean = plain.getBoolean(KEY_CONCISE_MODE, false)
+
+    fun setConciseMode(enabled: Boolean) {
+        plain.edit().putBoolean(KEY_CONCISE_MODE, enabled).apply()
+    }
+
     fun loadSeenSessions(): Map<String, Long> =
         seenPrefs.all.mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }.toMap()
 
@@ -290,7 +296,8 @@ class PocketRepository(context: Context) {
         const val KEY_GLASS_TRANSLUCENCY = "glass_translucency"
         const val KEY_BACKDROP_VIVIDNESS = "backdrop_vividness"
         const val KEY_TOUCH_RIPPLE_ENABLED = "touch_ripple_enabled"
-        const val BuildConfigVersion = "1.2.2"
+        const val KEY_CONCISE_MODE = "concise_mode"
+        const val BuildConfigVersion = "1.2.6"
 
         fun openSecurePrefs(context: Context): android.content.SharedPreferences {
             fun create() = EncryptedSharedPreferences.create(

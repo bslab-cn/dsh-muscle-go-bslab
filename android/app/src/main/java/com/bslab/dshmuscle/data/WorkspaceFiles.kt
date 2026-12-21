@@ -85,6 +85,8 @@ fun isImagePath(path: String): Boolean {
     return lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp") || lower.endsWith(".gif")
 }
 
+fun isSvgPath(path: String): Boolean = path.lowercase().endsWith(".svg")
+
 fun isVideoPath(path: String): Boolean {
     val lower = path.lowercase()
     return lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm") || lower.endsWith(".mkv") || lower.endsWith(".m4v")
@@ -122,6 +124,7 @@ fun guessMimeType(name: String): String {
         lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
         lower.endsWith(".webp") -> "image/webp"
         lower.endsWith(".gif") -> "image/gif"
+        lower.endsWith(".svg") -> "image/svg+xml"
         lower.endsWith(".zip") -> "application/zip"
         lower.endsWith(".docx") -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         lower.endsWith(".xlsx") -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

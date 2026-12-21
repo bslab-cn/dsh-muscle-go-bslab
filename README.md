@@ -27,7 +27,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v1.2.2)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v1.2.6)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK" />
   </a>
   &nbsp;
   <a href="deploy/README.md">
@@ -102,9 +102,9 @@ https://github.com/user-attachments/assets/192fa564-da30-423b-b4c8-55566dde3805
 <details>
 <summary><strong>📦 展开查看其余功能</strong></summary>
 
-- **多工作区与会话管理**：全部会话平铺与未读高亮、置顶、归档、重命名、分叉、全文搜索、长按/选段自由划词引用、交互式快捷选择卡、下一步预测胶囊。
+- **多工作区与会话管理**：全部会话平铺与未读高亮、置顶折叠与一键清空、归档、重命名、分叉、全文搜索、长按/选段自由划词引用、对话简洁/详细双显示模式、交互式快捷选择卡、下一步预测胶囊。
 - **工程与运维**：子智能体 / Swarm 运行状态监控、连续工具调用单框滚动、红绿代码 Diff、远程终端、电脑维护页、后台作业/定时任务/MCP 联动、连接保活一键诊断。
-- **输出与分享**：本会话产出物文件墙、原生中文朗读（TTS）、回复高清长图导出、系统分享菜单一键投递文件。
+- **输出与分享**：本会话产出物文件墙、内置高清 SVG 矢量图预览、原生中文朗读（TTS）、回复高清长图导出、系统分享菜单一键投递文件。
 - **个性化**：多套浅深双模配色、自定义主题包导入与从电脑一键同步、原生桌面小组件。
 
 </details>

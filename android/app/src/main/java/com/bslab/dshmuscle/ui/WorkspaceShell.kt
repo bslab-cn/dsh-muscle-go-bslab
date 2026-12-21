@@ -287,21 +287,43 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
 
                         if (state.sessionViewMode != "workspace") {
                             if (pinned.isNotEmpty()) {
+                                val pinnedOpen = expanded["__pinned__"] ?: true
                                 item(key = "all-pinned-h") {
-                                    Text("置顶", style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 4.dp))
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            "${if (pinnedOpen) "▾" else "▸"} 置顶 (${pinned.size})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = p.muted,
+                                            modifier = Modifier.weight(1f).clickable { haptics?.tick(); expanded["__pinned__"] = !pinnedOpen },
+                                        )
+                                        Text(
+                                            "清空",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = p.accent,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable { haptics?.click(); vm.clearAutoPins() }
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
                                 }
-                                items(pinned.sortedByDescending { it.updatedAt }, key = { "ap-" + it.id }) { row ->
-                                    DrawerSessionRow(
-                                        row = row,
-                                        active = row.id == activeSessionId,
-                                        unread = isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt),
-                                        snippet = null,
-                                        folder = ws.owner(row.id)?.title,
-                                        waiting = pending[row.id]?.size ?: 0,
-                                        pinned = true,
-                                        archived = false,
-                                        actions = actions,
-                                    )
+                                if (pinnedOpen) {
+                                    items(pinned.sortedByDescending { it.updatedAt }, key = { "ap-" + it.id }) { row ->
+                                        DrawerSessionRow(
+                                            row = row,
+                                            active = row.id == activeSessionId,
+                                            unread = isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt),
+                                            snippet = null,
+                                            folder = ws.owner(row.id)?.title,
+                                            waiting = pending[row.id]?.size ?: 0,
+                                            pinned = true,
+                                            archived = false,
+                                            actions = actions,
+                                        )
+                                    }
                                 }
                             }
                             val flat = live.filter { it.id !in pinnedIds }.sortedByDescending { it.updatedAt }
@@ -370,11 +392,33 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
                         }
 
                         if (pinned.isNotEmpty()) {
+                            val pinnedOpen = expanded["__pinned__"] ?: true
                             item(key = "pinned-h") {
-                                Text("置顶", style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 4.dp))
+                                Row(
+                                    Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "${if (pinnedOpen) "▾" else "▸"} 置顶 (${pinned.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = p.muted,
+                                        modifier = Modifier.weight(1f).clickable { haptics?.tick(); expanded["__pinned__"] = !pinnedOpen },
+                                    )
+                                    Text(
+                                        "清空",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = p.accent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { haptics?.click(); vm.clearAutoPins() }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
                             }
-                            items(pinned, key = { "p-" + it.id }) { row ->
-                                DrawerSessionRow(row, row.id == activeSessionId, isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt), null, ws.owner(row.id)?.title, pending[row.id]?.size ?: 0, true, false, actions)
+                            if (pinnedOpen) {
+                                items(pinned, key = { "p-" + it.id }) { row ->
+                                    DrawerSessionRow(row, row.id == activeSessionId, isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt), null, ws.owner(row.id)?.title, pending[row.id]?.size ?: 0, true, false, actions)
+                                }
                             }
                         }
 

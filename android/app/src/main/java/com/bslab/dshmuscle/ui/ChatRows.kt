@@ -77,6 +77,7 @@ private val BubbleBot = RoundedCornerShape(6.dp, 20.dp, 20.dp, 20.dp)
 @Composable
 fun ChatRow(
     item: ChatItem,
+    conciseMode: Boolean = false,
     speakingKey: String? = null,
     onCopied: () -> Unit = {},
     onQuote: (String) -> Unit = {},
@@ -89,11 +90,11 @@ fun ChatRow(
         is ChatItem.User -> UserBubble(item, onCopied, onQuote)
         is ChatItem.Assistant -> AssistantBubble(
             text = item.text,
-            reasoning = item.reasoning,
+            reasoning = if (conciseMode) "" else item.reasoning,
             streaming = false,
             interrupted = item.interrupted,
             speaking = speakingKey == item.key,
-            telemetry = item.telemetry,
+            telemetry = if (conciseMode) null else item.telemetry,
             onCopied = onCopied,
             onQuote = onQuote,
             onOpenFile = onOpenFile,
@@ -103,9 +104,9 @@ fun ChatRow(
         )
         is ChatItem.Draft -> AssistantBubble(
             text = item.text,
-            reasoning = item.reasoning,
+            reasoning = if (conciseMode) "" else item.reasoning,
             streaming = true,
-            tool = item.tool,
+            tool = if (conciseMode) null else item.tool,
             streamStartedAtMs = item.startedAtMs,
             streamFirstTokenAtMs = item.firstTokenAtMs,
             streamEstTokens = item.estimatedOutputTokens,

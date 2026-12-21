@@ -77,6 +77,7 @@ import com.bslab.dshmuscle.data.WorkspaceListing
 import com.bslab.dshmuscle.data.WorkspaceState
 import com.bslab.dshmuscle.data.guessMimeType
 import com.bslab.dshmuscle.data.isImagePath
+import com.bslab.dshmuscle.data.isSvgPath
 import com.bslab.dshmuscle.data.isVideoPath
 import com.bslab.dshmuscle.data.isLikelyTextPath
 import com.bslab.dshmuscle.ui.FontScale
@@ -161,6 +162,7 @@ data class UiState(
     val glassTranslucency: Float = 0.55f,
     val backdropVividness: Float = 0.90f,
     val touchRippleEnabled: Boolean = true,
+    val conciseMode: Boolean = false,
     val sessionViewMode: String = "all",
     val autoArchiveDays: Int = 0,
     val hapticsEnabled: Boolean = true,
@@ -313,6 +315,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var terminalStream: String? = null
     private var terminalAttachmentId: String? = null
     private val terminalBuffer = StringBuilder()
+    private val viewedAutoPinNotified = LinkedHashMap<String, Long>()
     private var clientId: String? = null
     private var followJob: Job? = null
     private var downloadJob: Job? = null
@@ -358,6 +361,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             val savedGlass = repo.glassTranslucency()
             val savedVividness = repo.backdropVividness()
             val savedRipple = repo.touchRippleEnabled()
+            val savedConcise = repo.conciseMode()
             val savedSeen = repo.loadSeenSessions()
             val packs = withContext(Dispatchers.IO) { themeStore.list() }
             val validCustomId = savedCustomId?.takeIf { id -> packs.any { it.id == id } }
@@ -372,6 +376,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     glassTranslucency = savedGlass,
                     backdropVividness = savedVividness,
                     touchRippleEnabled = savedRipple,
+                    conciseMode = savedConcise,
                     sessionViewMode = savedViewMode,
                     autoArchiveDays = savedArchiveDays,
                     hapticsEnabled = savedHaptics,
@@ -696,6 +701,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(touchRippleEnabled = enabled) }
     }
 
+    fun setConciseMode(enabled: Boolean) {
+        repo.setConciseMode(enabled)
+        _state.update { it.copy(conciseMode = enabled) }
+    }
+
     private fun syncSeenWithSessions(sessions: List<SessionRow>) {
         val s = _state.value
         if (!s.seenSeeded && sessions.isNotEmpty()) {
@@ -710,6 +720,56 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         if (activeRow.updatedAt > prevSeen) {
             repo.markSessionSeen(activeId, activeRow.updatedAt)
             _state.update { it.copy(seenSessionAt = it.seenSessionAt + (activeId to activeRow.updatedAt)) }
+        }
+        notifyAutoPinViewedIfNeeded(activeId, activeRow.updatedAt)
+    }
+
+    private fun notifyActiveSessionAutoPinViewedIfNeeded() {
+        val s = _state.value
+        val activeId = s.chat?.sessionId ?: return
+        val updatedAt = s.sessions.firstOrNull { it.id == activeId }?.updatedAt ?: 0L
+        notifyAutoPinViewedIfNeeded(activeId, updatedAt)
+    }
+
+    private fun notifyAutoPinViewedIfNeeded(sessionId: String, updatedAt: Long) {
+        val s = _state.value
+        if (s.link != Link.Online) return
+        if (sessionId !in s.workspaces.pinned) return
+        if (s.requests.any { it.sessionId == sessionId }) return
+        val running = s.sessions.firstOrNull { it.id == sessionId }?.running == true ||
+            (s.chat?.sessionId == sessionId && s.chat.running)
+        if (running) return
+        val stamp = if (updatedAt > 0L) updatedAt else (s.sessions.firstOrNull { it.id == sessionId }?.updatedAt ?: 0L)
+        if (viewedAutoPinNotified[sessionId] == stamp) return
+        viewModelScope.launch {
+            val out = runCatching { api.execute(sessionId, "/autopin viewed $sessionId") }.getOrNull() ?: return@launch
+            viewedAutoPinNotified[sessionId] = stamp
+            if (viewedAutoPinNotified.size > 128) {
+                val oldest = viewedAutoPinNotified.keys.firstOrNull()
+                if (oldest != null) viewedAutoPinNotified.remove(oldest)
+            }
+            if (out.contains("\"unpinned\":true")) {
+                _state.update { cur ->
+                    cur.copy(workspaces = cur.workspaces.copy(pinned = cur.workspaces.pinned.filterNot { it == sessionId }))
+                }
+            }
+        }
+    }
+
+    fun clearAutoPins() = launchSafe {
+        val s = _state.value
+        val targetId = s.chat?.sessionId ?: s.workspaces.pinned.firstOrNull() ?: s.sessions.firstOrNull()?.id ?: return@launchSafe
+        val out = runCatching { api.execute(targetId, "/autopin clear") }.getOrNull()
+        if (out != null) {
+            toast(out.lineSequence().firstOrNull()?.take(48) ?: "已清空自动置顶")
+        } else {
+            // Fallback: if host doesn't have /autopin plugin, unpin currently pinned sessions directly.
+            var latest = s.workspaces.pinned
+            for (sid in s.workspaces.pinned) {
+                latest = runCatching { api.pinSession(sid, false) }.getOrElse { latest }
+            }
+            _state.update { it.copy(workspaces = it.workspaces.copy(pinned = latest)) }
+            toast("已清空置顶")
         }
     }
 
@@ -2012,7 +2072,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 if (row.updatedAt > prev) s.copy(seenSessionAt = s.seenSessionAt + (row.id to row.updatedAt)) else s
             }
         }
-        if (_state.value.chat?.sessionId == row.id) return
+        if (_state.value.chat?.sessionId == row.id) {
+            notifyAutoPinViewedIfNeeded(row.id, row.updatedAt)
+            return
+        }
         clearSessionTransientState()
         engine.reset()
         _state.value.host?.let { repo.rememberSession(it.deviceId, row.id) }
@@ -2033,6 +2096,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 updateChat(row.id) { it.copy(commands = c) }
                 probeHostCapabilities(row.id, c)
             }
+            notifyAutoPinViewedIfNeeded(row.id, row.updatedAt)
             runCatching { api.goal(row.id) }.onSuccess { g -> updateChat(row.id) { it.copy(goal = g) } }
             openJobsWatch(row.id)
             refreshQuotas(silent = true)
@@ -2433,7 +2497,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(download = null) }
                 when {
                     asTheme -> importThemePack(Uri.fromFile(dest))
-                    isImagePath(dest.name) -> _state.update { it.copy(imagePreview = ImagePreview(dest, fileName)) }
+                    isImagePath(dest.name) || isSvgPath(dest.name) -> _state.update { it.copy(imagePreview = ImagePreview(dest, fileName)) }
                     isVideoPath(dest.name) -> _state.update { it.copy(videoPreview = VideoPreview(dest, fileName)) }
                     dest.name.lowercase().endsWith(".apk") -> installApkFile(dest)
                     else -> openLocalFile(dest)
@@ -2847,6 +2911,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     if (!wasLoaded && _state.value.workspaces.loaded) {
                         archiveStaleSessions(manual = false)
                     }
+                    notifyActiveSessionAutoPinViewedIfNeeded()
                 }
                 jobsStream -> _state.value.chat?.sessionId?.let { sid ->
                     updateChat(sid) { it.copy(jobs = BgJob.parseList(event.value)) }

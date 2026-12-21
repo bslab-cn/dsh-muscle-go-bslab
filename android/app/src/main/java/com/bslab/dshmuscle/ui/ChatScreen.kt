@@ -97,7 +97,21 @@ private sealed interface DisplayRow {
     }
 }
 
-private fun groupRows(rows: List<ChatItem>, turnRunning: Boolean): List<DisplayRow> {
+private fun groupRows(rows: List<ChatItem>, turnRunning: Boolean, conciseMode: Boolean = false): List<DisplayRow> {
+    if (conciseMode) {
+        val out = mutableListOf<DisplayRow>()
+        for (row in rows) {
+            when (row) {
+                is ChatItem.User -> out += DisplayRow.Single(row)
+                is ChatItem.Deliverable -> out += DisplayRow.Single(row)
+                is ChatItem.Outcome -> if (row.error) out += DisplayRow.Single(row)
+                is ChatItem.Assistant -> if (row.text.isNotBlank() || row.interrupted) out += DisplayRow.Single(row)
+                is ChatItem.Draft -> if (row.text.isNotBlank()) out += DisplayRow.Single(row)
+                is ChatItem.Tool -> Unit
+            }
+        }
+        return out
+    }
     val out = mutableListOf<DisplayRow>()
     val toolBuf = mutableListOf<ChatItem.Tool>()
     var pendingTool: String? = null
@@ -234,7 +248,9 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
         Link.Connecting, Link.Reconnecting -> p.amber
         Link.Offline -> p.danger
     }
-    val displayRows = remember(chat.rows, chat.running) { groupRows(chat.rows, chat.running) }
+    val displayRows = remember(chat.rows, chat.running, state.conciseMode) {
+        groupRows(chat.rows, chat.running, state.conciseMode)
+    }
     val changesSummary = remember(chat.rows) { extractSessionChanges(chat.rows) }
     val sessionArtifacts = remember(chat.rows) { extractSessionArtifacts(chat.rows) }
     var editingQueued by remember { mutableStateOf<QueuedPromptItem?>(null) }
@@ -513,6 +529,7 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
                             }
                             ChatRow(
                                 item = renderItem,
+                                conciseMode = state.conciseMode,
                                 speakingKey = state.speakingKey,
                                 onCopied = { vm.notifyCopied() },
                                 onQuote = { raw ->
@@ -543,9 +560,13 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
                     }
                 }
                 val lastDisplay = displayRows.lastOrNull()
-                val alreadyActive = (lastDisplay is DisplayRow.ToolGroup && lastDisplay.isActiveTail) ||
-                    (lastDisplay is DisplayRow.ReasoningGroup && lastDisplay.live) ||
-                    chat.rows.lastOrNull() is ChatItem.Draft
+                val alreadyActive = if (state.conciseMode) {
+                    lastDisplay is DisplayRow.Single && lastDisplay.item is ChatItem.Draft
+                } else {
+                    (lastDisplay is DisplayRow.ToolGroup && lastDisplay.isActiveTail) ||
+                        (lastDisplay is DisplayRow.ReasoningGroup && lastDisplay.live) ||
+                        chat.rows.lastOrNull() is ChatItem.Draft
+                }
                 if (chat.running && !alreadyActive) item(key = "thinking") { Thinking() }
             }
 

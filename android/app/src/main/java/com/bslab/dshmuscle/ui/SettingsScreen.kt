@@ -250,6 +250,44 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     HorizontalDivider(color = p.stroke)
 
+                    // Chat display mode: Concise vs Detailed (ideal for mobile reading on the go)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("对话显示模式", style = MaterialTheme.typography.bodyMedium, color = p.text)
+                        Text(
+                            "简洁版只看输入、最终结果与交付文件，隐藏思考与工具调用；详细版展示完整过程",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.muted,
+                        )
+                        SegmentedBar(
+                            items = listOf(true to "简洁版", false to "详细版"),
+                            selected = if (state.conciseMode) true to "简洁版" else false to "详细版",
+                            label = { it.second },
+                            onSelect = { (concise, _) -> vm.setConciseMode(concise) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    HorizontalDivider(color = p.stroke)
+
+                    // Default sidebar grouping preference
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("侧栏默认排布", style = MaterialTheme.typography.bodyMedium, color = p.text)
+                        Text(
+                            "设定左侧会话栏的默认视图，出门切换工作区更顺手",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.muted,
+                        )
+                        SegmentedBar(
+                            items = listOf("all" to "全部会话", "workspace" to "按工作区"),
+                            selected = if (state.sessionViewMode == "workspace") "workspace" to "按工作区" else "all" to "全部会话",
+                            label = { it.second },
+                            onSelect = { (mode, _) -> vm.setSessionViewMode(mode) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    HorizontalDivider(color = p.stroke)
+
                     // Glass translucency slider
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
