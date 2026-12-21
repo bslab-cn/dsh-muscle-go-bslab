@@ -48,4 +48,4 @@ git commit -m "chore: release DSH Muscle Go v${VERSION}" >/dev/null
 
 echo "OK: Clean public release repository exported to: $OUT (v${VERSION})"
 echo "    Commits: $(git rev-list --count HEAD) (clean single-commit history)"
-echo "    Next: cd \"$OUT\" && git remote add origin git@github.com:bslab-cn/dsh-muscle-go.git && git push -u origin main"
+echo "    Next: cd \"$OUT\" && git remote add origin git@github.com:bslab-cn/dsh-muscle-go-bslab.git && git push -u origin main"

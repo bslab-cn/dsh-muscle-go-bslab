@@ -11,11 +11,11 @@
 <p>安装包仅 <strong>6.0 MB</strong>（解压 <strong>7.8 MB</strong>），不套重壳、冷启秒开；实打实解决连接不稳、长 Session 等待、外网传大文件、手机直开成果、现场拍录喂 AI 与<strong>手机秒变电脑实时副屏（多屏切换 / 触控板直控 / 红圈标注直发 AI / 语音控电脑 / 一键息屏锁屏）</strong>。免费开源、端到端加密、零遥测、不绑中转。</p>
 
 <p>
-  <a href="https://github.com/bslab-cn/dsh-muscle-go/releases/latest">
-    <img src="https://img.shields.io/github/v/release/bslab-cn/dsh-muscle-go?style=for-the-badge&color=10b981&label=Release" alt="Latest Release" />
+  <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
+    <img src="https://img.shields.io/github/v/release/bslab-cn/dsh-muscle-go-bslab?style=for-the-badge&color=10b981&label=Release" alt="Latest Release" />
   </a>
-  <a href="https://github.com/bslab-cn/dsh-muscle-go/releases">
-    <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
+  <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases">
+    <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go-bslab/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
   </a>
   <img src="https://img.shields.io/badge/APK-6.0%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.0 MB" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
@@ -26,7 +26,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/bslab-cn/dsh-muscle-go/releases/latest">
+  <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
     <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v1.2.6)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK" />
   </a>
   &nbsp;
@@ -93,7 +93,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 
 ## 3 步开始使用
 
-1. **下载安装**：前往 [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go/releases/latest) 下载正式签名的 `dsh-muscle-go.apk`（附带 `dsh-muscle-go.apk.sha256` 可用于 `shasum -a 256 -c` 核验完整性）。
+1. **下载安装**：前往 [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) 下载正式签名的 `dsh-muscle-go.apk`（附带 `dsh-muscle-go.apk.sha256` 可用于 `shasum -a 256 -c` 核验完整性）。
 2. **准备电脑端通道**：在 DeepSeek Harness 电脑端安装开源插件 `ds-harness-remote`，任选连接方式：
    - **同局域网 / Tailscale**：零中转直接连接；
    - **外网高速自建中转**：参照 [`deploy/README.md`](deploy/README.md) 5 分钟 Docker 部署，外网速度只受你自己的服务器带宽限制。

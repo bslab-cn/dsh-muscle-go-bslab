@@ -98,7 +98,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     var confirmingLogout by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
-    var updateRepo by remember { mutableStateOf("bslab-cn/dsh-muscle-go") }
+    var updateRepo by remember { mutableStateOf("bslab-cn/dsh-muscle-go-bslab") }
     var updateChecking by remember { mutableStateOf(false) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var updateUrl by remember { mutableStateOf<String?>(null) }

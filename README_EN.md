@@ -11,11 +11,11 @@
 <p>Just <strong>6.0 MB APK</strong> (<strong>7.8 MB unzipped</strong>). Instant reconnect with no endless spinners, instant long-session loads, full-speed WAN file pulls limited only by your relay bandwidth, direct in-app viewing for every deliverable, <strong>built-in live desktop secondary screen (multi-monitor, direct touch/trackpad, circle-to-ask AI, voice control &amp; remote sleep/lock)</strong>, and instant camera/audio capture. Free, open source, end-to-end encrypted, zero telemetry.</p>
 
 <p>
-  <a href="https://github.com/bslab-cn/dsh-muscle-go/releases/latest">
-    <img src="https://img.shields.io/github/v/release/bslab-cn/dsh-muscle-go?style=for-the-badge&color=10b981&label=Release" alt="Latest Release" />
+  <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
+    <img src="https://img.shields.io/github/v/release/bslab-cn/dsh-muscle-go-bslab?style=for-the-badge&color=10b981&label=Release" alt="Latest Release" />
   </a>
-  <a href="https://github.com/bslab-cn/dsh-muscle-go/releases">
-    <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
+  <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases">
+    <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go-bslab/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
   </a>
   <img src="https://img.shields.io/badge/APK-6.0%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.0 MB" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
@@ -26,7 +26,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/bslab-cn/dsh-muscle-go/releases/latest">
+  <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
     <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v1.2.6)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK" />
   </a>
   &nbsp;
@@ -93,7 +93,7 @@ Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. 
 
 ## Quick Start (3 Steps)
 
-1. **Install the APK**: Download the signed `dsh-muscle-go.apk` (with `dsh-muscle-go.apk.sha256`) from [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go/releases/latest) and verify via `shasum -a 256 -c dsh-muscle-go.apk.sha256`.
+1. **Install the APK**: Download the signed `dsh-muscle-go.apk` (with `dsh-muscle-go.apk.sha256`) from [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) and verify via `shasum -a 256 -c dsh-muscle-go.apk.sha256`.
 2. **Set Up Your Host**: Install the open-source `ds-harness-remote` plugin on your DeepSeek Harness desktop host, then connect via **LAN / Tailscale** or deploy your own relay in 5 minutes with [`deploy/README.md`](deploy/README.md).
 3. **Pair & Go**: Scan a QR code, paste a `dshmuscle://pair?...` URI, or enter your relay URL and verify the host public-key fingerprint on first connect.
 
