@@ -19,7 +19,7 @@ cargo run -q -p dsh-ffi --bin uniffi-bindgen -- generate \
 cd android
 [[ -f local.properties ]] || echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties
 ./gradlew --no-daemon --no-build-cache assembleRelease
-cp app/build/outputs/apk/release/app-release.apk "$ROOT/dist/dsh-muscle-go.apk"
-(cd "$ROOT/dist" && shasum -a 256 dsh-muscle-go.apk > dsh-muscle-go.apk.sha256)
-ls -lh "$ROOT/dist/dsh-muscle-go.apk"
-cat "$ROOT/dist/dsh-muscle-go.apk.sha256"
+cp app/build/outputs/apk/release/app-release.apk "$ROOT/dist/dsh-muscle-go-bslab.apk"
+(cd "$ROOT/dist" && shasum -a 256 dsh-muscle-go-bslab.apk > dsh-muscle-go-bslab.apk.sha256)
+ls -lh "$ROOT/dist/dsh-muscle-go-bslab.apk"
+cat "$ROOT/dist/dsh-muscle-go-bslab.apk.sha256"

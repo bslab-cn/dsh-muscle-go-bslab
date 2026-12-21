@@ -65,17 +65,17 @@ jobs:
           cd android
           ./gradlew --no-daemon --no-build-cache assembleRelease
           mkdir -p ../dist
-          cp app/build/outputs/apk/release/app-release.apk ../dist/dsh-muscle-go.apk
+          cp app/build/outputs/apk/release/app-release.apk ../dist/dsh-muscle-go-bslab.apk
           cd ../dist
-          sha256sum dsh-muscle-go.apk > dsh-muscle-go.apk.sha256
+          sha256sum dsh-muscle-go-bslab.apk > dsh-muscle-go-bslab.apk.sha256
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: dsh-muscle-go-apk
+          name: dsh-muscle-go-bslab-apk
           path: |
-            dist/dsh-muscle-go.apk
-            dist/dsh-muscle-go.apk.sha256
+            dist/dsh-muscle-go-bslab.apk
+            dist/dsh-muscle-go-bslab.apk.sha256
 
       - name: Publish GitHub Release (only when release keystore secrets are configured)
         if: startsWith(github.ref, 'refs/tags/v') && env.HAS_RELEASE_KEYSTORE == 'true'
@@ -83,5 +83,5 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            dist/dsh-muscle-go.apk
-            dist/dsh-muscle-go.apk.sha256
+            dist/dsh-muscle-go-bslab.apk
+            dist/dsh-muscle-go-bslab.apk.sha256

@@ -19,7 +19,7 @@ class MuscleWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val hostName = prefs.getString(KEY_HOST_NAME, null).orEmpty().ifBlank { "DSH Muscle Go" }
+        val hostName = prefs.getString(KEY_HOST_NAME, null).orEmpty().ifBlank { "DSH Muscle Go -bslab" }
         val online = prefs.getBoolean(KEY_ONLINE, false)
         val statusText = prefs.getString(KEY_STATUS_TEXT, null).orEmpty().ifBlank {
             if (online) "在线" else "待连接"

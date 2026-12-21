@@ -1,11 +1,15 @@
 <div align="center">
 
-<img src="docs/assets/banner.png" alt="DSH Muscle Go Banner" width="100%" />
+<img src="docs/assets/banner.png" alt="DSH Muscle Go -bslab Banner" width="100%" />
 
 <br />
 <br />
+
+<h1>DSH Muscle Go -bslab</h1>
 
 **简体中文** · [English](README_EN.md) · [更新日志](CHANGELOG.md) · [BSLab 官网](https://bslab.cn)
+
+<sub><em>原仓库 <code>dsh-muscle-go</code> 已统一更名为 <code>dsh-muscle-go-bslab</code>（BSLab 系列）；旧链接自动 301 跳转，底层包名 <code>com.bslab.dshmuscle</code> 不变，已装手机可直接覆盖升级。</em></sub>
 
 <h3>同类跨端重壳动辄 200–300 MB，这个纯原生只要 6.0 MB——专治转圈断连、长会话慢、外网拉不动文件，还内置电脑副屏直控与画圈问 AI。</h3>
 <p>安装包仅 <strong>6.0 MB</strong>（解压 <strong>7.8 MB</strong>），不套重壳、冷启秒开；实打实解决连接不稳、长 Session 等待、外网传大文件、手机直开成果、现场拍录喂 AI 与<strong>手机秒变电脑实时副屏（多屏切换 / 触控板直控 / 红圈标注直发 AI / 语音控电脑 / 一键息屏锁屏）</strong>。免费开源、端到端加密、零遥测、不绑中转。</p>
@@ -27,7 +31,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v1.2.6)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v1.2.7)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK" />
   </a>
   &nbsp;
   <a href="deploy/README.md">
@@ -47,7 +51,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 
 <br />
 
-<img src="docs/assets/showcase.png" alt="DSH Muscle Go Android 实机截屏" width="100%" />
+<img src="docs/assets/showcase.png" alt="DSH Muscle Go -bslab Android 实机截屏" width="100%" />
 
 ---
 
@@ -63,13 +67,13 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 6. **看不到也控不了电脑屏幕**：需要核对电脑桌面窗口、随手点一下报错弹窗或把界面圈给 AI 改时，还得另外装远程桌面软件来回切；
 7. **现场素材不好喂给 AI**：想随手拍张照、录段视频或录段原声直接发给 AI 很别扭，还容易串会话。
 
-**DSH Muscle Go** 甩掉一切跨端重壳，纯原生重写，**整包仅 6.0 MB（解压 7.8 MB）**，只交付你掏出手机那一刻能直接感知的结果。
+**DSH Muscle Go -bslab** 甩掉一切跨端重壳，纯原生重写，**整包仅 6.0 MB（解压 7.8 MB）**，只交付你掏出手机那一刻能直接感知的结果。
 
 ---
 
 ## 7 个直接能感知的结果
 
-| 使用场景 | 常见跨端重壳的体验 | 换成 DSH Muscle Go 后的结果 |
+| 使用场景 | 常见跨端重壳的体验 | 换成 DSH Muscle Go -bslab 后的结果 |
 | :--- | :--- | :--- |
 | **1. 体积与启动** | 动辄 200–300 MB，冷启慢、内存吃紧 | **全功能 APK 仅 6.0 MB（解压 7.8 MB）**，比同类重壳小几十倍；点开即用，极低内存常驻 |
 | **2. 连接与切会话** | 切会话、切后台动不动一直转圈 | **秒连、稳在线，切回前台与切换会话直接接着干活**；局域网 / Tailscale / 自建中转随时切 |
@@ -93,7 +97,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 
 ## 3 步开始使用
 
-1. **下载安装**：前往 [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) 下载正式签名的 `dsh-muscle-go.apk`（附带 `dsh-muscle-go.apk.sha256` 可用于 `shasum -a 256 -c` 核验完整性）。
+1. **下载安装**：前往 [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) 下载正式签名的 `dsh-muscle-go-bslab.apk`（附带 `dsh-muscle-go-bslab.apk.sha256` 可用于 `shasum -a 256 -c` 核验完整性）。
 2. **准备电脑端通道**：在 DeepSeek Harness 电脑端安装开源插件 `ds-harness-remote`，任选连接方式：
    - **同局域网 / Tailscale**：零中转直接连接；
    - **外网高速自建中转**：参照 [`deploy/README.md`](deploy/README.md) 5 分钟 Docker 部署，外网速度只受你自己的服务器带宽限制。
@@ -123,7 +127,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 ```bash
 ./scripts/build-android.sh
 ```
-构建产物输出至 `dist/dsh-muscle-go.apk` 与 `dist/dsh-muscle-go.apk.sha256`。正式签名支持环境变量 `DSH_KEYSTORE_PATH`、`DSH_KEYSTORE_PASSWORD`、`DSH_KEY_ALIAS`、`DSH_KEY_PASSWORD`，或本地 `android/keystore.properties` / `~/.dsh-muscle-go/keystore.properties`（已列入 `.gitignore`）。
+构建产物输出至 `dist/dsh-muscle-go-bslab.apk` 与 `dist/dsh-muscle-go-bslab.apk.sha256`。正式签名支持环境变量 `DSH_KEYSTORE_PATH`、`DSH_KEYSTORE_PASSWORD`、`DSH_KEY_ALIAS`、`DSH_KEY_PASSWORD`，或本地 `android/keystore.properties` / `~/.dsh-muscle-go/keystore.properties`（已列入 `.gitignore`）。
 
 </details>
 
@@ -132,4 +136,4 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 ## 隐私、安全与开源协议
 
 - **零遥测**：无任何广告、统计或追踪 SDK；登录凭证与令牌均本地加密存储，详见 [PRIVACY.md](PRIVACY.md) 与 [SECURITY.md](SECURITY.md)。
-- **独立性与开源协议**：DSH Muscle Go（`com.bslab.dshmuscle`）由 [BSLab 宝世数字实验室](https://bslab.cn) 独立开发，以 **GNU AGPL-3.0** 协议开源（[LICENSE](LICENSE)），非 DeepSeek 官方产品，亦非其他移动客户端的换壳或打包版本。通信协议遵循 MIT 开源的 **ds-harness-remote** 规范（[LICENSE-ds-harness-remote](LICENSE-ds-harness-remote)），完整致谢见 [NOTICE.md](NOTICE.md)。
+- **独立性与开源协议**：DSH Muscle Go -bslab（`com.bslab.dshmuscle`）由 [BSLab 宝世数字实验室](https://bslab.cn) 独立开发，以 **GNU AGPL-3.0** 协议开源（[LICENSE](LICENSE)），非 DeepSeek 官方产品，亦非其他移动客户端的换壳或打包版本。通信协议遵循 MIT 开源的 **ds-harness-remote** 规范（[LICENSE-ds-harness-remote](LICENSE-ds-harness-remote)），完整致谢见 [NOTICE.md](NOTICE.md)。

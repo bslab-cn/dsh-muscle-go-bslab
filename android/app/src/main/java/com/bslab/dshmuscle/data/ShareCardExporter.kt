@@ -68,7 +68,7 @@ object ShareCardExporter {
         }
 
         val titleLayout = StaticLayout.Builder.obtain(
-            sessionTitle.ifBlank { "DSH Muscle Go" }, 0, sessionTitle.ifBlank { "DSH Muscle Go" }.length, titlePaint, contentWidth,
+            sessionTitle.ifBlank { "DSH Muscle Go -bslab" }, 0, sessionTitle.ifBlank { "DSH Muscle Go -bslab" }.length, titlePaint, contentWidth,
         ).setAlignment(Layout.Alignment.ALIGN_NORMAL).setLineSpacing(6f, 1f).build()
 
         val bodyLayout = StaticLayout.Builder.obtain(
@@ -123,7 +123,7 @@ object ShareCardExporter {
 
         canvas.drawLine(x, y, width - x, y, dividerPaint)
         y += 38f
-        canvas.drawText("DSH Muscle Go", x, y, footerPaint)
+        canvas.drawText("DSH Muscle Go -bslab", x, y, footerPaint)
 
         val dir = File(context.cacheDir, "downloads").apply { mkdirs() }
         val outFile = File(dir, "dsh-share-${System.currentTimeMillis()}.png")

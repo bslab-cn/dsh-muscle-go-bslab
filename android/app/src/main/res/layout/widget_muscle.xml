@@ -15,7 +15,7 @@
         android:id="@+id/widget_icon"
         android:layout_width="40dp"
         android:layout_height="40dp"
-        android:contentDescription="DSH Muscle Go"
+        android:contentDescription="DSH Muscle Go -bslab"
         android:scaleType="fitCenter"
         android:src="@drawable/ic_launcher_whale_fg" />
 
@@ -48,7 +48,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="DSH Muscle Go"
+                android:text="DSH Muscle Go -bslab"
                 android:textColor="#FFF1F5F9"
                 android:textSize="14sp"
                 android:textStyle="bold" />

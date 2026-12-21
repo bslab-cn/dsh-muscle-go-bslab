@@ -200,7 +200,7 @@ object Notifier {
         Notification.Builder(context, CH_LINK)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("已连接 $host")
-            .setContentText("DSH Muscle Go 正在后台保持端到端加密隧道")
+            .setContentText("DSH Muscle Go -bslab 正在后台保持端到端加密隧道")
             .setContentIntent(openActivityIntent(context, null, ID_LINK))
             .setOngoing(true)
             .setOnlyAlertOnce(true)

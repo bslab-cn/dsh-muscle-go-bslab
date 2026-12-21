@@ -602,7 +602,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("DSH Muscle Go v$appVersion", style = MaterialTheme.typography.titleMedium, color = p.text)
+                    Text("DSH Muscle Go -bslab v$appVersion", style = MaterialTheme.typography.titleMedium, color = p.text)
                     Text(
                         "独立从零开发的原生第三方开源客户端（AGPL-3.0），兼容 MIT 开源协议的 ds-harness-remote 远程协议。非 DeepSeek 官方产品，亦非 DSH Go 衍生版。",
                         style = MaterialTheme.typography.labelMedium,

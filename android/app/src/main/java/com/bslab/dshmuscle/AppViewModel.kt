@@ -483,7 +483,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun exportReplyCard(markdownBody: String, darkTheme: Boolean) = launchSafe {
-        val title = _state.value.chat?.title ?: "DSH Muscle Go"
+        val title = _state.value.chat?.title ?: "DSH Muscle Go -bslab"
         val file = withContext(Dispatchers.Default) {
             ShareCardExporter.renderReplyCardPng(app, title, markdownBody, darkTheme)
         }
@@ -2253,7 +2253,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun syncWidget() {
         val s = _state.value
-        val hostName = s.host?.name ?: "DSH Muscle Go"
+        val hostName = s.host?.name ?: "DSH Muscle Go -bslab"
         val online = s.link == Link.Online
         val runningCount = s.sessions.count { it.running }.coerceAtLeast(if (s.chat?.running == true) 1 else 0)
         val pendingApprovals = s.requests.count { it is HostRequest.Approval }
