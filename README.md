@@ -39,6 +39,18 @@
 
 ---
 
+## 实机演示与截屏
+
+> 以下为 **Android 14 环境**运行正式签名 `v1.2.2`（`6.0 MB` APK）的实录演示，覆盖秒连不转圈、长会话首屏秒开、每轮真实 `tok/s` 与缓存账单、外网高速拉取并内置播放视频、手机直接点开安装 APK、现场拍录喂 AI 与多模型额度续航预测：
+
+https://github.com/user-attachments/assets/e7775617-806b-4554-b7fa-ef95aba6c075
+
+<br />
+
+<img src="docs/assets/showcase.png" alt="DSH Muscle Go Android 实机截屏" width="100%" />
+
+---
+
 ## 为什么做这个客户端？
 
 手机远程控电脑跑 AI，真正影响体验的从来不是花哨皮肤，而是**轻、快、不断、能直接干活**。常规跨端重壳客户端在日常使用里绕不开 6 个硬伤：

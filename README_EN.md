@@ -39,6 +39,18 @@
 
 ---
 
+## Live Android Demo & Screenshots
+
+> Captured on **Android 14** running the signed `v1.2.2` release (`6.0 MB` APK) — demonstrating fast reconnect without endless spinners, instant long-session loads, per-turn `tok/s` & cache hit receipts, full-speed remote file pulls with built-in video playback, direct in-app APK installation, instant camera/audio capture, and quota endurance forecasting:
+
+https://github.com/user-attachments/assets/e7775617-806b-4554-b7fa-ef95aba6c075
+
+<br />
+
+<img src="docs/assets/showcase.png" alt="DSH Muscle Go Android Screenshots" width="100%" />
+
+---
+
 ## Why DSH Muscle Go?
 
 Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. Typical cross-platform shell clients suffer from 6 everyday frustrations:
