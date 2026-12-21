@@ -43,7 +43,7 @@
 
 > Captured on **Android 14** running the signed `v1.2.2` release (`6.0 MB` APK) — demonstrating fast reconnect without endless spinners, instant long-session loads, per-turn `tok/s` & cache hit receipts, full-speed remote file pulls with built-in video playback, direct in-app APK installation, instant camera/audio capture, and quota endurance forecasting:
 
-https://github.com/user-attachments/assets/e7775617-806b-4554-b7fa-ef95aba6c075
+https://github.com/user-attachments/assets/192fa564-da30-423b-b4c8-55566dde3805
 
 <br />
 

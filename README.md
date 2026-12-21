@@ -43,7 +43,7 @@
 
 > 以下为 **Android 14 环境**运行正式签名 `v1.2.2`（`6.0 MB` APK）的实录演示，覆盖秒连不转圈、长会话首屏秒开、每轮真实 `tok/s` 与缓存账单、外网高速拉取并内置播放视频、手机直接点开安装 APK、现场拍录喂 AI 与多模型额度续航预测：
 
-https://github.com/user-attachments/assets/e7775617-806b-4554-b7fa-ef95aba6c075
+https://github.com/user-attachments/assets/192fa564-da30-423b-b4c8-55566dde3805
 
 <br />
 
