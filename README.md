@@ -1,43 +1,89 @@
-# DSH Muscle Go
+<div align="center">
 
-轻量、硬核、零臃肿的 DeepSeek Harness 独立原生安卓客户端（Rust 通信底座 + Kotlin Jetpack Compose 界面）。
+<img src="docs/assets/banner.png" alt="DSH Muscle Go Banner" width="100%" />
 
-> **独立性声明**：DSH Muscle Go（包名 `com.bslab.dshmuscle`）是由 BSLab（宝世数字实验室）以 GNU AGPL-3.0 协议公开发布的独立第三方开源客户端，非 DeepSeek 官方产品，亦非其他移动客户端的换壳或打包版本。
+<br />
+<br />
+
+**简体中文** · [English](README_EN.md) · [更新日志](CHANGELOG.md) · [BSLab 官网](https://bslab.cn)
+
+<h3>专治手机远程用 DSH 的 5 个真痛点：不转圈、长会话秒开、外网满速拉文件、成果直接点开看、随手拍录喂 AI。</h3>
+<p>6.0 MB 纯原生 Rust 底座 + Kotlin Compose，删掉一切拖慢速度的跨端壳子，用工程手段把连接、加载、传输、交付和输入链路逐条打穿。免费开源、零遥测、不绑中转。</p>
+
+<p>
+  <a href="https://github.com/bslab-cn/dsh-muscle-go/releases/latest">
+    <img src="https://img.shields.io/github/v/release/bslab-cn/dsh-muscle-go?style=for-the-badge&color=10b981&label=Release" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/bslab-cn/dsh-muscle-go/releases">
+    <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
+  </a>
+  <img src="https://img.shields.io/badge/APK-6.0%20MB-34d399?style=for-the-badge" alt="APK Size 6.0 MB" />
+  <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-AGPL--3.0-f59e0b?style=for-the-badge" alt="AGPL-3.0" />
+  </a>
+  <img src="https://img.shields.io/badge/Telemetry-Zero-a78bfa?style=for-the-badge" alt="Zero Telemetry" />
+</p>
+
+<p>
+  <a href="https://github.com/bslab-cn/dsh-muscle-go/releases/latest">
+    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v1.2.2)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK" />
+  </a>
+  &nbsp;
+  <a href="deploy/README.md">
+    <img src="https://img.shields.io/badge/5%20%E5%88%86%E9%92%9F%20Docker%20%E8%87%AA%E5%BB%BA%E4%B8%AD%E8%BD%AC-0f172a?style=for-the-badge&logo=docker&logoColor=38bdf8" height="38" alt="Docker 自建中转" />
+  </a>
+</p>
+
+</div>
 
 ---
 
-## 核心对比
+## 为什么做这个客户端？
 
-| 维度 | DSH Muscle Go（v1.2.2） | 传统跨端套壳客户端 |
-| --- | --- | --- |
-| 安装包体积 | **约 6.0 MB** | 约 79 MB |
-| 技术架构 | 原生 Rust 底座 + Kotlin Jetpack Compose | 跨端运行时 / WebView 壳 |
-| 通信加密 | `Noise_IK_25519_ChaChaPoly_SHA256` 端到端加密 | 依赖传输层或平台中转 |
-| 冷启动与内存 | 毫秒级冷启动，低内存常驻 | 启动较慢，常驻内存较高 |
-| 桌面小组件 | 纯原生 `AppWidgetProvider`，零额外依赖 | 需桥接层或缺失 |
-| 隐私与遥测 | 零遥测、零统计 SDK、零广告 | 视实现而定 |
+手机远程控电脑跑 AI，极客根本不关心花里胡哨的皮肤，真正在意的是**掏出手机那一刻能不能干活**。之前用常规手机端，天天踩 5 个死穴：
+
+1. **连接极不稳定，动不动一直转圈圈**，切个会话或切回前台就卡死；
+2. **长 Session 读半天打不开**，几十轮的工程会话点进去干等十几秒甚至超时；
+3. **外网基本拉不动文件**，单线程一帧一帧等往返，拉张大图或视频直接卡死；
+4. **AI 做完的成果在手机上打不开**，大图爆显存、视频播不了、表格挤成乱码、编好的 APK 装不了，最后还得跑回电脑看；
+5. **想随手拍张照、录段视频或录段原声喂给 AI 麻烦得要命**，传着传着还容易串会话。
+
+**DSH Muscle Go** 就是把这 5 个卡点一条一条拆到底层重写后的结果——不堆壳子，**6.0 MB 纯原生**，直接给你能落地的速度与稳定性。
 
 ---
 
-## 核心特性（v1.2.2）
+## 实打实的 5 项工程优化与最终结果
 
-- **原生轻量架构**：Rust 核心底座（Noise IK 端到端加密 + DSHF 分片）配合 Jetpack Compose 原生界面，全功能安装包约 **6.0 MB**，冷启动迅速、内存占用低，长会话首屏秒开（首屏分页 + 请求错峰）。
-- **每轮性能遥测与流式实时速率**：每轮任务底部提供紧凑等宽遥测胶囊（生成速度 `tok/s`、缓存命中率色温、总 Token 与耗时），自动剔除工具执行与审批等待时间；点击展开完整账单（新输入 / 缓存命中 / 缓存写入 / 输出与思考 Token / 首字延迟 TTFT / 步数与工具次数）；流式生成期间实时显示估算速率与计时，额度面板同步统计整会话累计缓存命中率。
-- **龟兔赛跑额度与续航预测**：实时读取多模型订阅与号池 5 小时 / 周池真实余量，进度条内嵌时间基准线（🐇 余量 vs 🐢 时间进度）并预测当前消耗节奏下的续航时长。
-- **4 路 FIFO 流水线传输 + 同 WiFi 局域网直连加速**：支持最高 50 MB 大文件与媒体分块传输，上传下载采用 4 路并发流水线预取消除高延迟空转；手机与电脑同处局域网时自动无感切换直连下载，失败即平滑回退加密中继。
-- **原生多模态附件输入**：输入框一键调起系统相机拍照、录像、相册多选与原生原声录音，支持图文/音视频混合发送、内置视频播放器与超大图异步防爆显存解码。
-- **全链路端到端加密**：遵循 MIT 开源的 `ds-harness-remote` 协议规范，采用 `Noise_IK_25519_ChaChaPoly_SHA256` 握手与主机公钥指纹固定（TOFU），中转服务器无法解密任何对话内容。
-- **锁屏实况进度与一键审批**：后台任务运行期间在通知栏与锁屏展示实时进度，待审批操作支持直接一键通过或拒绝，点击直达对应会话；内置连接保活一键诊断。
-- **电脑副屏画圈指哪打哪与语音控电脑**：支持主副屏切换、直触 / 触控板双模式、快捷键直灌、窗口快切、画面直接圈选标注截屏问 AI，以及一键息屏/亮屏/锁屏与语音下发 Freefall 指令（含演练模式提醒）。
-- **子智能体 / Swarm 监控**：实时查看子智能体与 Swarm 协作节点运行状态、任务进展与汇总结果。
-- **桌面小组件（Widget）**：提供 4×1 / 4×2 自适应原生桌面小组件，实时显示主机名、在线状态、运行中任务与待审批数；点击主体直达聊天，点击右侧「副屏」按钮直达电脑副屏。
-- **完整的移动工作台**：
-  - 多工作区与会话管理（全部会话平铺与未读高亮、重连/回前台静默刷新、置顶、归档、重命名、分叉、搜索、历史分页）；
-  - 实时流式输出、连续工具调用单框滚动与思考过程自动收折、红绿代码 Diff 对比、竖屏 Markdown 逐行卡片表格与传统网格表一键切换；
-  - 本会话产出物文件墙、原生中文语音朗读（TTS）与轻音效、回复高清长图导出、长按/选段自由划词引用、交互式快捷选择卡与下一步预测胶囊；
-  - 预设中文人话、四档线性马达脆震（轻触 / 点击 / 确认 / 拒绝）、工作区文件浏览与排版预览、远程终端与电脑维护页；
-  - 通用液态玻璃与指尖光晕涟漪、内置 7 套双模主题、全动态日夜视频壁纸（静音防抢音频焦点）、DSH Go schema 1 动态主题包导入及从电脑一键同步主题；
-  - 剪贴板一键配对，支持扫码配对、局域网直连、Tailscale 组网与 5 分钟 Docker 自建中转切换。
+| 痛点场景 | 常见做法的结果 | DSH Muscle Go 的做法 | 最终你能得到的结果 |
+| :--- | :--- | :--- | :--- |
+| **1. 连不上、切会话一直转圈** | 订阅竞态取消、回前台失联、卡死转圈 | Rust 原生 Noise IK 隧道 + 消除切会话订阅竞态 + 前台保活与重连/回前台静默刷新 + 支持局域网 / Tailscale / 自建中转切换 | **秒连、不莫名转圈，切后台切会话回来立刻接着干活** |
+| **2. 长 Session 加载极慢** | 一次灌入整条历史 + 并发抢占接口，点开干等 | 首屏仅拉最近 30 条 + 附带请求错峰 + 配额 90s 节流 + 向上按需分页 | **几十轮的超长会话点开首屏秒出，立刻能看、能发指令** |
+| **3. 外网拉文件基本不可用** | 单路串行分块，5G/外网高延迟下全程空转 | **4 路并发 FIFO 流水线预取** + 768KB 安全分片 + **同 WiFi 自动无感切局域网直连** | **外网跑满你中转服务器的带宽上限（中转有多快拉多快），同 WiFi 直接局域网满速；支持 50 MB 大文件且随时一键取消** |
+| **4. 产出成果在手机上看不了** | 只有纯路径文本，大图崩、视频放不了、表格错乱 | **本会话产出物文件墙** + 大图 ≤3072px 异步防爆显存解码 + **内置视频播放器** + 竖屏 Markdown 逐行卡片表格 + **APK 直达系统安装器** | **AI 做完的图片、分镜、视频、文档、代码、甚至编译出的 APK，在软件里直接点开看、直接播、直接装，不用回电脑** |
+| **5. 现场素材不好喂给 AI** | 只能切回相册翻文件，音视频发不出或跨会话串台 | 输入框直接调起系统相机**拍照 / 独立录像 / 统一相册 / 原声录音** + 跨会话上传与回显严格隔离 | **遇到报错、实物、屏幕或想法，随手拍/录/说直接混发给电脑端 AI，绝不串会话** |
+
+---
+
+## 顺手做透的硬核效率能力
+
+解决完上面 5 个底层刚需之后，我们还把重度日常真用得上的工程工具一并集成进来了：
+
+- **⚡ 每轮性能遥测 & 流式实时速率**：每轮任务结束自动在回复底部给出精确 `tok/s`（**自动剔除工具执行与人工审批等待时间**）、缓存命中率色温（`≥80%` 绿 / `40–79%` 琥珀）与总耗时；点击展开模型名、新输入 / 缓存命中 / 缓存写入、输出与思考 Token、首字延迟（TTFT）与步数账单；生成中同步跳动实时估算速率，顶部额度面板统计整会话累计缓存命中率。
+- **🐇 vs 🐢 龟兔赛跑额度续航**：直读多模型 5 小时 / 周池真实余量，进度条叠加时间基准线，直接算按当前消耗节奏还能撑多久。
+- **🎯 电脑副屏直控 + 锁屏一键审批**：支持多屏切换、触控/触控板双模式、直接在电脑画面上画圈标注问 AI、语音直发 Freefall 指令、电脑一键息屏/亮屏/锁屏；后台运行中在锁屏显示实时进度，高危工具审批锁屏一键放行或拒绝。
+- **🔒 全链路端到端加密，拒绝锁死**：严格实现 `Noise_IK_25519_ChaChaPoly_SHA256` 端到端加密与主机公钥指纹固定（TOFU），支持局域网直连、Tailscale 与 5 分钟 Docker 自建中转，中转节点全程只见密文、无法解密任何对话或文件。
+- **📱 极客友好小体积**：全功能仅 **6.0 MB**（相比 ~79 MB 跨端套壳瘦身 92%），冷启动快、后台内存占用低，附带原生 4×1 / 4×2 桌面小组件，零遥测、零统计 SDK、零广告。
+
+---
+
+## 3 步用起来
+
+1. **下载正式版 APK**：前往 [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go/releases/latest) 下载 `dsh-muscle-go.apk`（附带 `dsh-muscle-go.apk.sha256`，可用 `shasum -a 256 -c` 核验）。
+2. **电脑端配好通道**：在 DeepSeek Harness 电脑端安装开源插件 `ds-harness-remote`，按你的网络任选一种：
+   - **同局域网 / Tailscale**：零中转直接连；
+   - **外网稳定高速自建中转**：参照 [`deploy/README.md`](deploy/README.md) 5 分钟 Docker 跑起来，外网拉文件速度完全取决于你的服务器带宽。
+3. **扫码或剪贴板一键配对**：在 App 登录页扫码、粘贴 `dshmuscle://pair?...` 或填入中转地址登录，首次核对主机公钥指纹即可直接干活。
 
 ---
 
@@ -45,26 +91,25 @@
 
 ```mermaid
 flowchart LR
-    subgraph Phone["Android 客户端（DSH Muscle Go）"]
-        UI["Jetpack Compose 界面"]
-        Widget["原生桌面小组件\nAppWidgetProvider"]
-        Notif["锁屏实况通知\n一键审批"]
-        Rust["Rust 通信底座\nNoise IK + DSHF 分片"]
+    subgraph Phone["Android 原生端（DSH Muscle Go · 6.0 MB）"]
+        UI["Kotlin Jetpack Compose\n首屏30条秒开 · 成果直开 · 拍录直传 · 遥测"]
+        Pipe["4 路 FIFO 流水线 + 同 WiFi 局域网直连"]
+        Rust["Rust 通信底座\nNoise IK 端到端加密 + DSHF 分片"]
+        UI --> Pipe
         UI --> Rust
-        Widget --> UI
-        Notif --> Rust
+        Pipe --> Rust
     end
 
-    subgraph Net["加密传输层"]
-        Relay["自建中转 / 局域网 / Tailscale\n（密文透传，无法解密）"]
+    subgraph Net["传输通道（不绑死）"]
+        Relay["自建中转 / 局域网直连 / Tailscale\n（密文透传，中转无法解密）"]
     end
 
     subgraph PC["电脑端（DeepSeek Harness）"]
         Plugin["ds-harness-remote 插件"]
         Agent["Agent / 子智能体 / Swarm"]
-        Screen["电脑副屏 / 终端 / 文件"]
+        Files["工作区文件 / 产出物 / 副屏 / 终端"]
         Plugin --> Agent
-        Plugin --> Screen
+        Plugin --> Files
     end
 
     Rust <-->|"Noise_IK_25519_ChaChaPoly_SHA256"| Relay
@@ -73,57 +118,38 @@ flowchart LR
 
 ---
 
-## 下载与快速上手
+<details>
+<summary><strong>📦 展开查看其余完整功能（工作台 / 运维 / 辅助功能）</strong></summary>
 
-前往 [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go/releases) 下载最新版 `dsh-muscle-go.apk`（附带 `dsh-muscle-go.apk.sha256` 校验文件），3 步连接你的电脑：
+- **会话与检索**：全部会话平铺与未读高亮、置顶、归档、重命名、分叉、全文搜索、长按/选段自由划词引用、交互式快捷选择卡、下一步预测胶囊。
+- **开发与运维**：子智能体 / Swarm 状态监控、连续工具调用单框滚动、红绿代码 Diff、远程终端、电脑维护页、后台作业/定时任务/MCP 联动、连接保活一键诊断。
+- **输出与分享**：原生中文朗读（TTS）、回复高清长图导出、系统分享菜单直接投递文件到工作区。
+- **个性选项**：多套浅深双模配色与自定义主题包导入/电脑一键同步、原生 4×1 / 4×2 桌面小组件、触感反馈开关。
 
-1. **电脑端安装远程插件**：在你的 DeepSeek Harness 电脑端安装开源的 `ds-harness-remote` 插件。
-2. **选择连接方式**：
-   - **扫码 / 局域网 / Tailscale**：在同一局域网或 Tailscale 网络内直接配对；
-   - **自建中转（5 分钟 Docker 部署）**：参照 [`deploy/README.md`](deploy/README.md) 部署自建中转容器并填入中转地址（如 `https://relay.example.com`）。
-3. **登录并核对指纹**：在 App 登录页扫码、剪贴板粘贴配对链接或输入中转地址与账号密码，首次连接核对主机公钥指纹即可开始使用。
+</details>
 
----
-
-## 从源码构建
+<details>
+<summary><strong>🛠️ 展开查看从源码自行构建（Rust + Android）</strong></summary>
 
 ### 环境要求
-
 - Rust 工具链 + `cargo-ndk` + `aarch64-linux-android` target
 - Android SDK（API 36）与 NDK（推荐 28.x）
 - JDK 17
 
-### 构建步骤
-
+### 一键构建
 ```bash
-# 一键编译 Rust 动态库、生成 UniFFI Kotlin 绑定并打包 Release APK
 ./scripts/build-android.sh
 ```
+输出 `dist/dsh-muscle-go.apk` 与 `dist/dsh-muscle-go.apk.sha256`。
 
-输出产物位于 `dist/dsh-muscle-go.apk`，同时生成 `dist/dsh-muscle-go.apk.sha256` 校验文件。
+### 正式签名配置
+支持 CI 环境变量 `DSH_KEYSTORE_PATH`、`DSH_KEYSTORE_PASSWORD`、`DSH_KEY_ALIAS`、`DSH_KEY_PASSWORD`，或本地 `android/keystore.properties` / `~/.dsh-muscle-go/keystore.properties`（已列入 `.gitignore`）。架构对接详见 [docs/UI-HANDOFF.md](docs/UI-HANDOFF.md)。
 
-### 正式发布签名配置
-
-构建脚本优先读取环境变量（推荐用于 CI/CD）：
-
-- `DSH_KEYSTORE_PATH`
-- `DSH_KEYSTORE_PASSWORD`
-- `DSH_KEY_ALIAS`
-- `DSH_KEY_PASSWORD`
-
-本地构建也可将以上字段写入 `android/keystore.properties` 或 `~/.dsh-muscle-go/keystore.properties`（字段名：`storeFile`、`storePassword`、`keyAlias`、`keyPassword`），密钥文件已列入 `.gitignore`，不会被提交。
+</details>
 
 ---
 
-## 隐私与安全
+## 隐私、安全与开源协议
 
-- 零遥测、零统计 SDK、零广告；
-- 所有账号凭证与主机指纹均通过 Android `EncryptedSharedPreferences` 本地加密保存；
-- 详情请参阅 [PRIVACY.md](PRIVACY.md) 与 [SECURITY.md](SECURITY.md)。
-
----
-
-## 开源协议与致谢
-
-- 本项目整体以 **GNU AGPL-3.0** 协议开源，全文见 [LICENSE](LICENSE)。
-- 遵循 **ds-harness-remote**（MIT 协议，见 [LICENSE-ds-harness-remote](LICENSE-ds-harness-remote)）公开通信协议规范实现，更多声明见 [NOTICE.md](NOTICE.md)。
+- **零遥测**：无任何广告、统计或追踪 SDK；凭证与轮换令牌采用 Android `EncryptedSharedPreferences` 本地加密存储，详见 [PRIVACY.md](PRIVACY.md) 与 [SECURITY.md](SECURITY.md)。
+- **独立性与协议**：DSH Muscle Go（`com.bslab.dshmuscle`）由 [BSLab 宝世数字实验室](https://bslab.cn) 独立开发，以 **GNU AGPL-3.0** 协议开源（[LICENSE](LICENSE)），非 DeepSeek 官方产品，亦非其他移动客户端的换壳或打包版本。通信层遵循 MIT 开源的 **ds-harness-remote** 协议（[LICENSE-ds-harness-remote](LICENSE-ds-harness-remote)），详情见 [NOTICE.md](NOTICE.md)。
