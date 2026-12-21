@@ -7,8 +7,8 @@
 
 [简体中文](README.md) · **English** · [Changelog](CHANGELOG.md) · [BSLab Website](https://bslab.cn)
 
-<h3>Built to fix the 5 real bottlenecks of controlling DeepSeek Harness from Android.</h3>
-<p>No endless connection spinners. No waiting 15 seconds for long sessions. Full-speed WAN file pulls limited only by your relay bandwidth. Open every artifact directly in-app. Snap photos, video, or raw audio straight to your desktop agent — all in a <strong>6.0 MB pure-native Rust + Kotlin</strong> APK.</p>
+<h3>6.0 MB pure native vs typical 200–300 MB cross-platform shells — built for speed, reliability, and real mobile work.</h3>
+<p>Just <strong>6.0 MB APK</strong> (<strong>7.8 MB unzipped</strong>). Instant reconnect with no endless spinners, instant long-session loads, full-speed WAN file pulls limited only by your relay bandwidth, direct in-app viewing for every deliverable, and instant camera/audio capture straight to your desktop agent. Free, open source, end-to-end encrypted, zero telemetry.</p>
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go/releases/latest">
@@ -17,7 +17,7 @@
   <a href="https://github.com/bslab-cn/dsh-muscle-go/releases">
     <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
   </a>
-  <img src="https://img.shields.io/badge/APK-6.0%20MB-34d399?style=for-the-badge" alt="APK Size 6.0 MB" />
+  <img src="https://img.shields.io/badge/APK-6.0%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.0 MB" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-AGPL--3.0-f59e0b?style=for-the-badge" alt="AGPL-3.0" />
@@ -39,83 +39,54 @@
 
 ---
 
-## Why This Exists
+## Why DSH Muscle Go?
 
-Engineers using a phone to drive desktop AI agents don't care about cosmetic eye candy — they care whether the app **actually works when they pull it out of their pocket**. Typical mobile clients hit 5 hard walls in daily work:
+Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. Typical cross-platform shell clients suffer from 6 everyday frustrations:
 
-1. **Flaky connections & infinite spinners** whenever you switch sessions or return from the background;
-2. **Painfully slow long sessions** where opening a 40-turn thread hangs or times out;
-3. **Unusable remote file transfers over cellular/WAN** because single-stream chunking stalls on round-trip latency;
-4. **Deliverables trapped on the desktop** — huge images crash GPU textures, videos won't play, tables break on narrow screens, and freshly built APKs can't be installed directly;
-5. **Clunky multimodal capture** when you just want to snap a photo, record a clip, or send raw audio straight into a session without cross-session mix-ups.
+1. **Massive 200–300 MB footprint** — slow cold starts, heavy memory usage, and frequent background kills;
+2. **Flaky links & endless spinners** whenever you switch sessions or come back from the background;
+3. **Slow long sessions** that hang for seconds or time out on multi-turn engineering threads;
+4. **Unusable WAN file pulls** that stall or fail over cellular networks;
+5. **Artifacts trapped on desktop** — giant images crash, videos won't play, tables wrap poorly, and compiled APKs can't be installed directly;
+6. **Clunky field capture** when you want to snap a photo, shoot a quick video, or send raw audio straight into the active session.
 
-**DSH Muscle Go** re-engineers those 5 bottlenecks from the wire layer up in **Rust + native Kotlin Compose** (6.0 MB APK, zero telemetry, zero vendor lock-in).
-
----
-
-## 5 Concrete Engineering Fixes & Real Outcomes
-
-| Bottleneck | Typical Behavior | What DSH Muscle Go Does | Real Outcome for You |
-| :--- | :--- | :--- | :--- |
-| **1. Flaky Links & Endless Spinners** | Subscription cancel races when switching threads; stalled reconnects | Native Rust Noise IK tunnel + race-free session switching + foreground keep-alive + silent refresh on reconnect/resume + LAN / Tailscale / custom relay switching | **Connects fast, stays alive, and resumes immediately when you switch back** |
-| **2. Slow Long-Session Loads** | Pulls full thread history & concurrent metadata in one burst | Fetches latest 30 items first + staggers secondary requests + 90s quota throttling + on-demand upward pagination | **Long engineering threads open instantaneously — read and prompt right away** |
-| **3. Broken WAN File Pulls** | Sequential single-chunk round trips stall on 5G / WAN RTT | **4-way concurrent FIFO prefetch pipeline** + safe 768 KB relay chunks + **automatic zero-config LAN direct acceleration** on same Wi-Fi | **WAN transfers saturate your relay's real bandwidth (up to 50 MB, cancel anytime); same Wi-Fi switches silently to full-speed LAN** |
-| **4. Artifacts You Can't Open on Mobile** | Raw file paths only; giant images OOM; videos & APKs unusable | **Per-session Artifact Wall** + async ≤3072 px GPU-safe image decode + **built-in video player** + portrait card-mode Markdown tables + **one-tap APK installer** | **Inspect generated images, storyboards, videos, docs, code, and install freshly compiled APKs directly inside the app** |
-| **5. Friction Sending Field Media** | Dig through file pickers; media uploads bleed across sessions | Composer triggers system camera **photo / video capture, unified gallery & raw audio recording** with strict per-session upload & echo isolation | **Snap a bug, shoot a clip, or send raw voice straight to your desktop agent — zero cross-session leaks** |
+**DSH Muscle Go** drops the cross-platform shell completely — shipping as a **6.0 MB native APK (7.8 MB unzipped)** focused purely on fast, dependable daily work.
 
 ---
 
-## Built-In Power-User Utilities
+## 6 Outcomes You Feel Immediately
 
-- **⚡ Per-Turn Telemetry & Live Stream Rate**: Compact monospace receipt at the end of every turn showing real `tok/s` (**excluding tool execution & human approval pauses**), color-coded cache hit %, total tokens, and wall time — tap to inspect model, uncached/cache-read/cache-write breakdown, reasoning tokens, TTFT, and steps. Live estimated `~tok/s` runs while streaming; cumulative session cache hit % appears in the quota sheet.
-- **🐇 vs 🐢 Quota Pace & Endurance Forecast**: Live 5h/weekly quota pools with an embedded time-elapsed marker and burn-rate endurance prediction.
-- **🎯 Remote Desktop Control & Lock-Screen Approval**: Multi-monitor switching, touch/trackpad modes, circle-to-ask screen annotation, voice Freefall commands, remote screen sleep/wake/lock, and lock-screen one-tap tool approvals.
-- **🔒 End-to-End Encrypted & Relay-Independent**: `Noise_IK_25519_ChaChaPoly_SHA256` with TOFU host key pinning; works over LAN, Tailscale, or a 5-minute self-hosted Docker relay that never sees plaintext.
-- **📱 6.0 MB Native Footprint**: 92% smaller than ~79 MB cross-platform wrappers, millisecond cold start, native 4×1 / 4×2 home widgets, zero telemetry, zero ads.
+| Everyday Scenario | Typical Cross-Platform Shell | With DSH Muscle Go |
+| :--- | :--- | :--- |
+| **1. Footprint & Launch** | 200–300 MB heavy shell, slow boot, high RAM | **6.0 MB APK (7.8 MB unzipped)** — tens of times smaller, instant startup, minimal memory footprint |
+| **2. Connection Stability** | Endless spinners on reconnect or thread switch | **Connects fast and stays alive** — switch sessions or return from background and keep working; swap freely between LAN, Tailscale, and self-hosted relays |
+| **3. Long Sessions** | Multi-turn threads lag or time out on open | **Long sessions open instantly** — read the latest output and send prompts right away, load older history on demand |
+| **4. Remote File Pulls** | Stalls on cellular / WAN networks | **Saturates your relay's real bandwidth over WAN** (as fast as your relay can push), and automatically shifts to full-speed LAN on the same Wi-Fi; supports 50 MB transfers with instant cancel |
+| **5. Opening Deliverables** | File paths only; giant images, videos & APKs fail | **Inspect large images, play generated videos, read formatted docs & mobile-friendly tables, and install freshly built APKs directly inside the app** |
+| **6. Field Media Input** | Dig through system pickers; cross-session mix-ups | **Snap photos, shoot video, pick media, or record raw audio straight from the composer** into your desktop agent with strict per-session isolation |
+
+---
+
+## Power-User Tools Included
+
+- **⚡ Per-Turn Speed & Cache Telemetry**: Compact monospace summary under each completed reply showing true `tok/s` (excluding tool execution and approval pauses), color-coded cache hit %, and duration — tap to inspect the full token & latency receipt. Live stream rate ticks while generating, and cumulative session cache hit % appears in the quota sheet.
+- **🐇 vs 🐢 Quota Pace & Endurance**: Real-time 5-hour / weekly quota pools with a live time baseline and burn-rate endurance forecast.
+- **🎯 Remote Desktop & Lock-Screen Approvals**: Multi-monitor switching, direct touch / trackpad modes, circle-to-ask screen annotation, voice desktop commands, remote sleep/wake/lock, and one-tap lock-screen tool approvals.
+- **🔒 End-to-End Encrypted & Relay-Independent**: Full end-to-end encryption with host public-key pinning; works over LAN, Tailscale, or a 5-minute self-hosted Docker relay that never sees plaintext.
+- **📱 Native & Private**: Native 4×1 / 4×2 home widgets for live status & pending approvals; zero telemetry, zero analytics SDKs, zero ads.
 
 ---
 
 ## Quick Start (3 Steps)
 
-1. **Install APK**: Download the signed `dsh-muscle-go.apk` (and `dsh-muscle-go.apk.sha256`) from [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go/releases/latest) and verify with `shasum -a 256 -c dsh-muscle-go.apk.sha256`.
-2. **Prepare Your Host**: Install the open-source `ds-harness-remote` plugin in DeepSeek Harness, then connect via **LAN / Tailscale** or deploy your own relay in 5 minutes with [`deploy/README.md`](deploy/README.md).
-3. **Pair & Verify**: Scan QR, paste `dshmuscle://pair?...`, or enter your relay URL and verify the host public-key fingerprint (TOFU).
-
----
-
-## Architecture
-
-```mermaid
-flowchart LR
-    subgraph Phone["Native Android Client (DSH Muscle Go · 6.0 MB)"]
-        UI["Kotlin Jetpack Compose\nFast 30-msg Open · Artifact Viewer · Snap/Mic · Telemetry"]
-        Pipe["4-Way FIFO Pipeline + Automatic LAN Direct"]
-        Rust["Rust Core\nNoise IK E2EE + DSHF Framing"]
-        UI --> Pipe
-        UI --> Rust
-        Pipe --> Rust
-    end
-
-    subgraph Net["Transport (No Lock-In)"]
-        Relay["Self-Hosted Relay / LAN Direct / Tailscale\n(Zero-Knowledge Ciphertext Forwarding)"]
-    end
-
-    subgraph PC["Desktop Host (DeepSeek Harness)"]
-        Plugin["ds-harness-remote Plugin"]
-        Agent["Agent / Subagents / Swarm"]
-        Files["Workspace Files / Deliverables / Screen / Terminal"]
-        Plugin --> Agent
-        Plugin --> Files
-    end
-
-    Rust <-->|"Noise_IK_25519_ChaChaPoly_SHA256"| Relay
-    Relay <-->|"E2E Encrypted Tunnel"| Plugin
-```
+1. **Install the APK**: Download the signed `dsh-muscle-go.apk` (with `dsh-muscle-go.apk.sha256`) from [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go/releases/latest) and verify via `shasum -a 256 -c dsh-muscle-go.apk.sha256`.
+2. **Set Up Your Host**: Install the open-source `ds-harness-remote` plugin on your DeepSeek Harness desktop host, then connect via **LAN / Tailscale** or deploy your own relay in 5 minutes with [`deploy/README.md`](deploy/README.md).
+3. **Pair & Go**: Scan a QR code, paste a `dshmuscle://pair?...` URI, or enter your relay URL and verify the host public-key fingerprint on first connect.
 
 ---
 
 <details>
-<summary><strong>🛠️ Build from Source (Rust + Android)</strong></summary>
+<summary><strong>🛠️ Build from Source</strong></summary>
 
 ### Prerequisites
 - Rust toolchain + `cargo-ndk` + `aarch64-linux-android` target
@@ -126,7 +97,7 @@ flowchart LR
 ```bash
 ./scripts/build-android.sh
 ```
-Outputs `dist/dsh-muscle-go.apk` and `dist/dsh-muscle-go.apk.sha256`. Configure `DSH_KEYSTORE_PATH`, `DSH_KEYSTORE_PASSWORD`, `DSH_KEY_ALIAS`, and `DSH_KEY_PASSWORD` for release signing (or local `android/keystore.properties` / `~/.dsh-muscle-go/keystore.properties`, both git-ignored).
+Outputs `dist/dsh-muscle-go.apk` and `dist/dsh-muscle-go.apk.sha256`. Release signing reads `DSH_KEYSTORE_PATH`, `DSH_KEYSTORE_PASSWORD`, `DSH_KEY_ALIAS`, and `DSH_KEY_PASSWORD` (or git-ignored local `android/keystore.properties` / `~/.dsh-muscle-go/keystore.properties`).
 
 </details>
 
@@ -134,5 +105,5 @@ Outputs `dist/dsh-muscle-go.apk` and `dist/dsh-muscle-go.apk.sha256`. Configure 
 
 ## Privacy, Security & License
 
-- **Zero Telemetry**: No ad, analytics, or crash SDKs; credentials and rotating refresh tokens are encrypted locally via Android `EncryptedSharedPreferences`. See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
-- **Independence & License**: DSH Muscle Go (`com.bslab.dshmuscle`) is independently developed by [BSLab (Baoshi Digital Lab)](https://bslab.cn) under **GNU AGPL-3.0** ([LICENSE](LICENSE)). It is not an official DeepSeek product or a repackaging of another client. Wire encryption and relay control frames follow the MIT-licensed **ds-harness-remote** protocol ([LICENSE-ds-harness-remote](LICENSE-ds-harness-remote)); see [NOTICE.md](NOTICE.md).
+- **Zero Telemetry**: No ads, analytics, or crash SDKs; credentials and tokens are stored encrypted locally on-device. See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
+- **Independence & License**: DSH Muscle Go (`com.bslab.dshmuscle`) is independently developed by [BSLab (Baoshi Digital Lab)](https://bslab.cn) under **GNU AGPL-3.0** ([LICENSE](LICENSE)). It is not an official DeepSeek product or a repackaging of another mobile client. Wire encryption and relay frames follow the MIT-licensed **ds-harness-remote** protocol ([LICENSE-ds-harness-remote](LICENSE-ds-harness-remote)); see [NOTICE.md](NOTICE.md).

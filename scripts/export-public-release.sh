@@ -14,6 +14,9 @@ mkdir -p "$OUT"
 cd "$ROOT"
 git archive --format=tar HEAD | tar -x -C "$OUT"
 
+# Keep internal developer handoff notes out of public release mirrors
+rm -f "$OUT/docs/UI-HANDOFF.md"
+
 # Safety audit: verify no keystores or signing secrets exist in exported tree
 if find "$OUT" \( -name "*.jks" -o -name "*.keystore" -o -name "keystore.properties" -o -name "local.properties" \) | grep -q .; then
   echo "ERROR: Keystore or local secret file found in exported tree!" >&2
