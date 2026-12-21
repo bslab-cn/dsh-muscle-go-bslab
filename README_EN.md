@@ -31,7 +31,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v1.2.7)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v1.2.8)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK" />
   </a>
   &nbsp;
   <a href="deploy/README.md">
@@ -91,7 +91,7 @@ Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. 
 - **🐇 vs 🐢 Quota Pace & Endurance**: Real-time 5-hour / weekly quota pools with a live time baseline and burn-rate endurance forecast.
 - **🎯 Remote Desktop & Lock-Screen Approvals**: Multi-monitor switching, direct touch / trackpad modes, circle-to-ask screen annotation, voice desktop commands, remote sleep/wake/lock, and one-tap lock-screen tool approvals.
 - **🔒 End-to-End Encrypted & Relay-Independent**: Full end-to-end encryption with host public-key pinning; works over LAN, Tailscale, or a 5-minute self-hosted Docker relay that never sees plaintext.
-- **📱 Native & Private**: Native 4×1 / 4×2 home widgets for live status & pending approvals; zero telemetry, zero analytics SDKs, zero ads.
+- **📱 Native & Private**: Native 4×1 / 4×2 home widgets for live status & pending approvals; built-in zero-dependency auto-update checks, background notifications, and SHA-256 verified one-tap in-app upgrades; zero telemetry, zero analytics SDKs, zero ads.
 
 ---
 

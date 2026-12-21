@@ -561,6 +561,10 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
                             Icon(Icons.settings, null, tint = p.muted, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(3.dp))
                             Text("设置", style = MaterialTheme.typography.labelMedium, color = p.text, maxLines = 1)
+                            if (state.availableUpdate != null) {
+                                Spacer(Modifier.width(3.dp))
+                                Dot(p.accent, size = 6)
+                            }
                         }
                     }
                 }
@@ -646,7 +650,19 @@ private fun WorkspaceDashboard(
             }
             LinkPill(state.link, vm::retryLink)
             BarIcon(Icons.bolt, "电脑联动") { vm.openLinkageHub() }
-            BarIcon(Icons.settings, "设置") { vm.openSettings() }
+            Box {
+                BarIcon(Icons.settings, "设置") { vm.openSettings() }
+                if (state.availableUpdate != null) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 10.dp, end = 10.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(p.accent),
+                    )
+                }
+            }
         }
         state.linkNote?.let {
             Text(it, color = p.amber, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))

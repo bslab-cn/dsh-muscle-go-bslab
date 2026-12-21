@@ -31,7 +31,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v1.2.7)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v1.2.8)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK" />
   </a>
   &nbsp;
   <a href="deploy/README.md">
@@ -91,7 +91,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 - **🐇 vs 🐢 额度进度与续航预测**：实时查看多模型 5 小时 / 周池余量，对比时间进度并预测当前消耗节奏下的可用续航。
 - **🎯 电脑副屏直控 & 锁屏一键审批**：多屏切换、触控/触控板双模式、直接在电脑画面上画圈标注问 AI、语音直控电脑、一键息屏/亮屏/锁屏；后台运行中在锁屏展示进度，待审批操作锁屏一键放行或拒绝。
 - **🔒 端到端加密与通道自由**：全程端到端加密并固定主机公钥指纹，支持局域网直连、Tailscale 与 5 分钟 Docker 自建中转，中转节点无法解密任何对话与文件。
-- **📱 零负担原生体验**：原生 4×1 / 4×2 桌面小组件实时看在线状态与待审批数；零遥测、零统计 SDK、零广告。
+- **📱 零负担原生体验**：原生 4×1 / 4×2 桌面小组件实时看在线状态与待审批数；内置零依赖自动检查更新、后台通知提醒与 SHA-256 校验一键覆盖升级；零遥测、零统计 SDK、零广告。
 
 ---
 

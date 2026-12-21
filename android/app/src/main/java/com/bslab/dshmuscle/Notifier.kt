@@ -108,12 +108,15 @@ object Notifier {
     const val CH_LINK = "link"
     const val CH_PROGRESS = "live_progress"
     const val CH_ALERT = "alert"
+    const val CH_UPDATE = "app_update"
 
     const val ID_LINK = 1
     const val ID_LIVE_PROGRESS = 2
+    const val ID_APP_UPDATE = 3
 
     const val EXTRA_SESSION_ID = "dsh_session_id"
     const val EXTRA_EVENT_ID = "dsh_event_id"
+    const val EXTRA_OPEN_UPDATE = "dsh_open_update"
 
     const val ACTION_APPROVE_ALLOW = "com.bslab.dshmuscle.action.APPROVE_ALLOW"
     const val ACTION_APPROVE_ALWAYS = "com.bslab.dshmuscle.action.APPROVE_ALWAYS"
@@ -140,6 +143,12 @@ object Notifier {
         nm.createNotificationChannel(
             NotificationChannel(CH_ALERT, "审批与回复提醒", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "工具审批（支持通知栏一键允许/拒绝）、提问与任务完成提醒"
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_UPDATE, "应用版本更新", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "发现新版本时提醒下载更新，可随时在设置中关闭"
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             },
         )
@@ -303,6 +312,40 @@ object Notifier {
     fun cancelApproval(context: Context, eventId: String) {
         runCatching {
             context.getSystemService(NotificationManager::class.java).cancel(approvalNotificationId(eventId))
+        }
+    }
+
+    fun notifyAppUpdate(context: Context, versionTag: String, summary: String) {
+        if (!canPost(context)) return
+        val intent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(EXTRA_OPEN_UPDATE, true)
+        val pi = PendingIntent.getActivity(
+            context,
+            ID_APP_UPDATE,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val body = summary.ifBlank { "点击应用内下载并自动校验一键升级" }
+        val n = Notification.Builder(context, CH_UPDATE)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("发现新版本 $versionTag")
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_RECOMMENDATION)
+            .build()
+        runCatching {
+            context.getSystemService(NotificationManager::class.java).notify(ID_APP_UPDATE, n)
+        }
+    }
+
+    fun cancelAppUpdate(context: Context) {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java).cancel(ID_APP_UPDATE)
         }
     }
 

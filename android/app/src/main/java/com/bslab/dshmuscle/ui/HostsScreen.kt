@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,7 +58,19 @@ fun HostsScreen(
             subtitle = listOfNotNull(state.account, state.server.removePrefix("https://")).joinToString(" · "),
         ) {
             BarIcon(Icons.refresh, "刷新", onRefresh)
-            BarIcon(Icons.settings, "设置", onSettings)
+            Box {
+                BarIcon(Icons.settings, "设置", onSettings)
+                if (state.availableUpdate != null) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 10.dp, end = 10.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(p.accent),
+                    )
+                }
+            }
         }
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = p.ink)
         else Spacer(Modifier.height(2.dp))

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.bslab.dshmuscle.data.AppUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -32,9 +33,10 @@ class PocketFailure(val code: String, message: String) : Exception(message)
  * device, so credentials are written back after every call that may refresh.
  */
 class PocketRepository(context: Context) {
-    private val secure = openSecurePrefs(context)
-    private val plain = context.getSharedPreferences("pocket", Context.MODE_PRIVATE)
-    private val seenPrefs = context.getSharedPreferences("pocket_seen", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val secure = openSecurePrefs(appContext)
+    private val plain = appContext.getSharedPreferences("pocket", Context.MODE_PRIVATE)
+    private val seenPrefs = appContext.getSharedPreferences("pocket_seen", Context.MODE_PRIVATE)
     private lateinit var bridge: PocketBridge
 
     private val _incoming = MutableSharedFlow<Incoming>(
@@ -52,7 +54,7 @@ class PocketRepository(context: Context) {
     /** Returns the signed-in account, or null when a login is needed. */
     suspend fun boot(): String? = io {
         val bootUrl = savedServer.ifBlank { PLACEHOLDER_SERVER }
-        bridge = PocketBridge(bootUrl, Build.MODEL ?: "Android", BuildConfigVersion)
+        bridge = PocketBridge(bootUrl, Build.MODEL ?: "Android", AppUpdater.currentVersionName(appContext))
         if (savedServer.isBlank()) return@io null
         val creds = secure.getString(KEY_CREDS, null) ?: return@io null
         runCatching { bridge.restoreCredentialsJson(creds) }.getOrNull() ?: return@io null
@@ -297,7 +299,6 @@ class PocketRepository(context: Context) {
         const val KEY_BACKDROP_VIVIDNESS = "backdrop_vividness"
         const val KEY_TOUCH_RIPPLE_ENABLED = "touch_ripple_enabled"
         const val KEY_CONCISE_MODE = "concise_mode"
-        const val BuildConfigVersion = "1.2.6"
 
         fun openSecurePrefs(context: Context): android.content.SharedPreferences {
             fun create() = EncryptedSharedPreferences.create(

@@ -16,7 +16,11 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.bslab.dshmuscle.data.AppReleaseInfo
+import com.bslab.dshmuscle.data.AppUpdater
 import com.bslab.dshmuscle.data.AutoResumeView
+import com.bslab.dshmuscle.data.UpdateCheckResult
+import com.bslab.dshmuscle.data.UpdatePrefs
 import com.bslab.dshmuscle.data.BgJob
 import com.bslab.dshmuscle.data.ChatEngine
 import com.bslab.dshmuscle.data.CustomThemePack
@@ -118,6 +122,7 @@ data class FileDownload(
     val total: Long?,
     val bytesPerSec: Long = 0L,
     val lanDirect: Boolean = false,
+    val statusText: String? = null,
 )
 data class ImagePreview(val file: File, val name: String)
 data class VideoPreview(val file: File, val name: String)
@@ -253,6 +258,16 @@ data class UiState(
     val pendingPairing: PairingPayload? = null,
     /** Active Office-to-PDF preview overlay (displayName, workspacePath). */
     val officePreview: Pair<String, String>? = null,
+    /** App self-update state (shared between Settings, UpdateDialog, and background checks). */
+    val autoUpdateEnabled: Boolean = true,
+    val updateRepo: String = AppUpdater.DEFAULT_REPO,
+    val ignoredUpdateVersion: String? = null,
+    val availableUpdate: AppReleaseInfo? = null,
+    val showUpdateDialog: Boolean = false,
+    val updateChecking: Boolean = false,
+    val updateStatusText: String? = null,
+    val updateStatusUrl: String? = null,
+    val updateVerifying: Boolean = false,
 ) {
     val activeCustomTheme: CustomThemePack?
         get() = activeCustomThemeId?.let { id -> customThemes.firstOrNull { it.id == id } }
@@ -320,6 +335,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var followJob: Job? = null
     private var downloadJob: Job? = null
     private var pendingInstallApk: File? = null
+    private val updatePrefs = UpdatePrefs(app)
+    private var updateAutoPromptedVersion: String? = null
+    private var updateCheckJob: Job? = null
+    private var periodicUpdateJob: Job? = null
     private var fileRefJob: Job? = null
     private var dirSearchJob: Job? = null
     private var reconnectJob: Job? = null
@@ -344,6 +363,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     init {
         Notifier.setup(app)
+        UpdateScheduler.sync(app)
         registerNetworkMonitor()
         viewModelScope.launch { repo.incoming.collect(::onIncoming) }
         viewModelScope.launch { NotificationActionBus.actions.collect(::onNotificationAction) }
@@ -363,6 +383,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             val savedRipple = repo.touchRippleEnabled()
             val savedConcise = repo.conciseMode()
             val savedSeen = repo.loadSeenSessions()
+            val savedAutoUpdate = updatePrefs.autoCheckEnabled
+            val savedUpdateRepo = updatePrefs.updateRepo
+            val savedIgnoredUpdate = updatePrefs.ignoredVersion?.let(AppUpdater::normalizeVersion)
+            val cachedUpdate = if (savedAutoUpdate) {
+                AppUpdater.cachedReleaseIfNewer(app)?.takeIf { it.version != savedIgnoredUpdate }
+            } else {
+                null
+            }
             val packs = withContext(Dispatchers.IO) { themeStore.list() }
             val validCustomId = savedCustomId?.takeIf { id -> packs.any { it.id == id } }
             val account = runCatching { repo.boot() }.getOrNull()
@@ -383,6 +411,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     soundEffectsEnabled = savedSound,
                     seenSessionAt = savedSeen,
                     seenSeeded = savedSeen.isNotEmpty(),
+                    autoUpdateEnabled = savedAutoUpdate,
+                    updateRepo = savedUpdateRepo,
+                    ignoredUpdateVersion = savedIgnoredUpdate,
+                    availableUpdate = cachedUpdate,
                     server = repo.serverOrigin(),
                     account = account,
                 )
@@ -392,6 +424,15 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             } else {
                 _state.update { it.copy(screen = Screen.Hosts) }
                 refreshHosts(autoConnect = true)
+            }
+        }
+        periodicUpdateJob = viewModelScope.launch {
+            delay(2_000L)
+            while (true) {
+                if (updatePrefs.autoCheckEnabled) {
+                    checkForAppUpdate(manual = false)
+                }
+                delay(AppUpdater.CHECK_INTERVAL_MS)
             }
         }
     }
@@ -443,12 +484,241 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         foreground = value
         if (value) {
             resume()
+            if (updatePrefs.autoCheckEnabled) {
+                checkForAppUpdate(manual = false)
+            }
             val pendingApk = pendingInstallApk
             if (pendingApk != null && pendingApk.exists() &&
                 (Build.VERSION.SDK_INT < 26 || app.packageManager.canRequestPackageInstalls())
             ) {
                 pendingInstallApk = null
                 installApkFile(pendingApk)
+            }
+        }
+    }
+
+    // ---- App updates --------------------------------------------------------
+
+    fun setAutoUpdateEnabled(enabled: Boolean) {
+        updatePrefs.autoCheckEnabled = enabled
+        _state.update { it.copy(autoUpdateEnabled = enabled) }
+        UpdateScheduler.sync(app)
+        if (enabled) {
+            checkForAppUpdate(manual = false)
+        } else {
+            Notifier.cancelAppUpdate(app)
+        }
+    }
+
+    fun setUpdateRepo(repo: String): Boolean {
+        val trimmed = repo.trim()
+        if (!AppUpdater.isValidGithubRepo(trimmed)) {
+            _state.update { it.copy(updateStatusText = "仓库格式不正确，请使用 owner/repo", updateStatusUrl = null) }
+            return false
+        }
+        val changed = trimmed != updatePrefs.updateRepo
+        updatePrefs.updateRepo = trimmed
+        if (changed) {
+            updateAutoPromptedVersion = null
+            Notifier.cancelAppUpdate(app)
+        }
+        _state.update { s ->
+            if (changed) {
+                s.copy(
+                    updateRepo = trimmed,
+                    availableUpdate = null,
+                    ignoredUpdateVersion = null,
+                    updateStatusText = null,
+                    updateStatusUrl = null,
+                )
+            } else {
+                s.copy(updateRepo = trimmed)
+            }
+        }
+        return true
+    }
+
+    fun ignoreAvailableUpdate() {
+        val release = _state.value.availableUpdate ?: return
+        updatePrefs.ignoredVersion = release.version
+        Notifier.cancelAppUpdate(app)
+        _state.update {
+            it.copy(
+                ignoredUpdateVersion = release.version,
+                availableUpdate = null,
+                showUpdateDialog = false,
+            )
+        }
+        toast("已忽略 ${release.tag}，有更高版本时仍会提醒")
+    }
+
+    fun clearIgnoredUpdateVersion() {
+        updatePrefs.ignoredVersion = null
+        updateAutoPromptedVersion = null
+        _state.update { it.copy(ignoredUpdateVersion = null) }
+        checkForAppUpdate(manual = true)
+    }
+
+    fun openUpdateDialog() {
+        Notifier.cancelAppUpdate(app)
+        _state.value.availableUpdate?.let { updateAutoPromptedVersion = it.version }
+        _state.update { it.copy(showUpdateDialog = true) }
+    }
+
+    fun openUpdateDialogFromNotification() {
+        Notifier.cancelAppUpdate(app)
+        val cached = _state.value.availableUpdate ?: AppUpdater.cachedReleaseIfNewer(app)
+        cached?.let { updateAutoPromptedVersion = it.version }
+        _state.update { s ->
+            s.copy(
+                availableUpdate = s.availableUpdate ?: cached,
+                showUpdateDialog = true,
+            )
+        }
+        if (cached == null) {
+            checkForAppUpdate(manual = true)
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _state.value.availableUpdate?.let { updateAutoPromptedVersion = it.version }
+        _state.update { it.copy(showUpdateDialog = false) }
+    }
+
+    fun checkForAppUpdate(manual: Boolean) {
+        if (!manual && !updatePrefs.autoCheckEnabled) return
+        if (!manual && updateCheckJob?.isActive == true) return
+        if (manual) updateCheckJob?.cancel()
+
+        updateCheckJob = viewModelScope.launch {
+            if (manual) {
+                _state.update {
+                    it.copy(
+                        updateChecking = true,
+                        updateStatusText = "正在查询 GitHub Releases…",
+                        updateStatusUrl = null,
+                    )
+                }
+            }
+            val currentVersion = AppUpdater.currentVersionName(app)
+            val result = AppUpdater.checkLatest(app, currentVersion, force = manual)
+            when (result) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    val release = result.release
+                    val ignored = updatePrefs.ignoredVersion?.let(AppUpdater::normalizeVersion)
+                    if (!manual && release.version == ignored) {
+                        return@launch
+                    }
+                    _state.update {
+                        it.copy(
+                            availableUpdate = release,
+                            updateChecking = false,
+                            updateStatusText = "发现新版本：${release.tag}",
+                            updateStatusUrl = release.htmlUrl,
+                            showUpdateDialog = if (manual) true else it.showUpdateDialog,
+                        )
+                    }
+                    if (!manual) {
+                        if (foreground) {
+                            if (updateAutoPromptedVersion != release.version && release.version != ignored) {
+                                updateAutoPromptedVersion = release.version
+                                _state.update { it.copy(showUpdateDialog = true) }
+                            }
+                        } else {
+                            val notified = updatePrefs.notifiedVersion?.let(AppUpdater::normalizeVersion)
+                            if (notified != release.version) {
+                                updatePrefs.notifiedVersion = release.version
+                                Notifier.notifyAppUpdate(app, release.tag, AppUpdater.shortSummary(release))
+                            }
+                        }
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _state.update {
+                        it.copy(
+                            availableUpdate = null,
+                            updateChecking = false,
+                            updateStatusText = if (manual) {
+                                result.latestRelease?.let { latest ->
+                                    "当前已是最新版本（v${result.currentVersion}，线上 ${latest.tag}）。"
+                                } ?: "当前已是最新版本（v${result.currentVersion}）。"
+                            } else it.updateStatusText,
+                            updateStatusUrl = if (manual) result.latestRelease?.htmlUrl else it.updateStatusUrl,
+                        )
+                    }
+                }
+                is UpdateCheckResult.Failed -> {
+                    if (manual) {
+                        _state.update {
+                            it.copy(
+                                updateChecking = false,
+                                updateStatusText = result.message,
+                                updateStatusUrl = null,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallAppUpdate(release: AppReleaseInfo) {
+        if (release.apkUrl.isNullOrBlank()) {
+            showError("该版本未附带可直接下载的 APK 安装包，请使用浏览器下载")
+            return
+        }
+        val label = release.apkName?.takeIf { it.isNotBlank() } ?: "dsh-muscle-go-bslab-${release.version}.apk"
+        Notifier.cancelAppUpdate(app)
+        _state.update { it.copy(showUpdateDialog = false) }
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    updateVerifying = false,
+                    download = FileDownload(label, 0L, release.apkSizeBytes, 0L),
+                )
+            }
+            try {
+                val apkFile = AppUpdater.downloadAndVerifyApk(
+                    context = app,
+                    release = release,
+                    onProgress = { received, total, bps ->
+                        _state.update {
+                            it.copy(download = FileDownload(label, received, total, bps))
+                        }
+                    },
+                    onVerifying = {
+                        _state.update {
+                            it.copy(
+                                updateVerifying = true,
+                                download = FileDownload(
+                                    name = label,
+                                    received = release.apkSizeBytes ?: 0L,
+                                    total = release.apkSizeBytes,
+                                    bytesPerSec = 0L,
+                                    statusText = "正在校验 SHA-256 完整性…",
+                                ),
+                            )
+                        }
+                    },
+                )
+                withContext(Dispatchers.IO) {
+                    apkFile.parentFile?.let { dir -> pruneDownloadCache(dir, keep = apkFile) }
+                }
+                _state.update { it.copy(download = null, updateVerifying = false) }
+                toast(if (release.sha256Url != null) "SHA-256 校验通过，正在启动安装器" else "下载完成，正在启动安装器")
+                installApkFile(apkFile)
+            } catch (_: CancellationException) {
+                // User cancelled or superseded by another download.
+            } catch (e: Throwable) {
+                _state.update { it.copy(updateVerifying = false) }
+                fail(e)
+            } finally {
+                _state.update { it.copy(updateVerifying = false) }
+                if (downloadJob == coroutineContext[Job]) {
+                    downloadJob = null
+                    _state.update { it.copy(download = null) }
+                }
             }
         }
     }
@@ -3071,6 +3341,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        periodicUpdateJob?.cancel()
+        updateCheckJob?.cancel()
         speechAndSound.release()
         networkCallback?.let { cb ->
             runCatching { app.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }

@@ -103,7 +103,7 @@ fun DownloadProgressBanner(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val stats = buildString {
+                val stats = download.statusText ?: buildString {
                     if (download.lanDirect) append("⚡ 局域网直连 · ")
                     append(formatFileSize(download.received))
                     if (download.total != null && download.total > 0) {
@@ -120,7 +120,11 @@ fun DownloadProgressBanner(
                         append("/s")
                     }
                 }
-                Text(stats, style = MaterialTheme.typography.labelSmall, color = if (download.lanDirect) p.mint else p.accent)
+                Text(
+                    stats,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (download.lanDirect || download.statusText != null) p.mint else p.accent,
+                )
             }
             if (onCancel != null) {
                 Spacer(Modifier.width(8.dp))
@@ -137,7 +141,7 @@ fun DownloadProgressBanner(
             }
         }
         val total = download.total
-        if (total != null && total > 0) {
+        if (download.statusText == null && total != null && total > 0) {
             LinearProgressIndicator(
                 progress = { (download.received.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
                 color = p.accent,

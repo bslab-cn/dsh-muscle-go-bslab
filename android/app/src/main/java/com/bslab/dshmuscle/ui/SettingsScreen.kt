@@ -2,22 +2,12 @@
 
 package com.bslab.dshmuscle.ui
 
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -65,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bslab.dshmuscle.AppViewModel
 import com.bslab.dshmuscle.UiState
+import com.bslab.dshmuscle.data.AppUpdater
 import com.bslab.dshmuscle.data.CustomThemePack
 import com.bslab.dshmuscle.data.LinkedDevice
 
@@ -73,20 +64,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     val p = LocalPalette.current
     val haptics = LocalHaptics.current
     val context = LocalContext.current
-    val appVersion = remember(context) {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= 33) {
-                context.packageManager.getPackageInfo(
-                    context.packageName,
-                    PackageManager.PackageInfoFlags.of(0),
-                ).versionName
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName
-            }
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.2.2"
-    }
-    val scope = rememberCoroutineScope()
+    val appVersion = remember(context) { AppUpdater.currentVersionName(context) }
     val previewDark = when (state.themeMode) {
         ThemeMode.System -> isSystemInDarkTheme()
         ThemeMode.Dark -> true
@@ -97,11 +75,6 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     var customServer by remember { mutableStateOf("") }
     var confirmingLogout by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
-    var showUpdateDialog by remember { mutableStateOf(false) }
-    var updateRepo by remember { mutableStateOf("bslab-cn/dsh-muscle-go-bslab") }
-    var updateChecking by remember { mutableStateOf(false) }
-    var updateStatus by remember { mutableStateOf<String?>(null) }
-    var updateUrl by remember { mutableStateOf<String?>(null) }
     var deletingTheme by remember { mutableStateOf<CustomThemePack?>(null) }
     var showRemoteThemes by remember { mutableStateOf(false) }
 
@@ -608,17 +581,72 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         style = MaterialTheme.typography.labelMedium,
                         color = p.muted,
                     )
+                    HorizontalDivider(color = p.stroke)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("自动检查更新", style = MaterialTheme.typography.bodyMedium, color = p.text)
+                            Text("每 6 小时匿名只读查询 GitHub Releases，含 ETag 缓存，零追踪", style = MaterialTheme.typography.labelMedium, color = p.muted)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(
+                            checked = state.autoUpdateEnabled,
+                            onCheckedChange = { enabled ->
+                                vm.setAutoUpdateEnabled(enabled)
+                                haptics?.tick()
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = p.ink,
+                                checkedTrackColor = p.accent,
+                            ),
+                        )
+                    }
+                    state.ignoredUpdateVersion?.let { ignored ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("已忽略新版本 v$ignored", style = MaterialTheme.typography.labelMedium, color = p.muted)
+                            Text(
+                                "恢复提醒",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(p.accent.copy(alpha = 0.14f))
+                                    .clickable { vm.clearIgnoredUpdateVersion() }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val hasUpdate = state.availableUpdate != null
                         OutlinedButton(
-                            onClick = { showUpdateDialog = true },
+                            onClick = {
+                                if (hasUpdate) {
+                                    vm.openUpdateDialog()
+                                } else {
+                                    vm.openUpdateDialog()
+                                    vm.checkForAppUpdate(manual = true)
+                                }
+                            },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, p.stroke),
+                            border = BorderStroke(1.dp, if (hasUpdate) p.accent else p.stroke),
                         ) {
-                            Text("检查更新", style = MaterialTheme.typography.labelMedium, color = p.accent)
+                            Text(
+                                state.availableUpdate?.let { "发现 ${it.tag}" } ?: "检查更新",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         OutlinedButton(
                             onClick = { showLicenseDialog = true },
@@ -731,88 +759,6 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             confirmButton = {
                 TextButton(onClick = { showLicenseDialog = false }) {
                     Text("关闭", color = p.accent)
-                }
-            },
-        )
-    }
-
-    if (showUpdateDialog) {
-        AlertDialog(
-            onDismissRequest = { showUpdateDialog = false },
-            containerColor = p.card,
-            title = { Text("检查 GitHub 新版本", color = p.text) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("当前版本：v$appVersion（com.bslab.dshmuscle）", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                    Field(
-                        value = updateRepo,
-                        onChange = { updateRepo = it.trim() },
-                        label = "GitHub 仓库（owner/repo）",
-                        modifier = Modifier.fillMaxWidth(),
-                        type = KeyboardType.Uri,
-                    )
-                    updateStatus?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = p.text)
-                    }
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    updateUrl?.let { url ->
-                        TextButton(onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            }
-                        }) {
-                            Text("前往下载", color = p.accent)
-                        }
-                    }
-                    TextButton(
-                        enabled = !updateChecking && updateRepo.contains("/"),
-                        onClick = {
-                            updateChecking = true
-                            updateStatus = "正在查询 GitHub Releases…"
-                            updateUrl = null
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val conn = (URL("https://api.github.com/repos/$updateRepo/releases/latest").openConnection() as HttpURLConnection).apply {
-                                            connectTimeout = 8000
-                                            readTimeout = 8000
-                                            setRequestProperty("Accept", "application/vnd.github+json")
-                                            setRequestProperty("User-Agent", "DSH-Muscle-Go/$appVersion")
-                                        }
-                                        val code = conn.responseCode
-                                        if (code == 404) {
-                                            "尚未在该仓库发布 Release（或仓库名待配置）。" to null
-                                        } else if (code !in 200..299) {
-                                            "查询失败（HTTP $code）" to null
-                                        } else {
-                                            val body = conn.inputStream.bufferedReader().use { it.readText() }
-                                            val j = JSONObject(body)
-                                            val tag = j.optString("tag_name", "")
-                                            val htmlUrl = j.optString("html_url", "https://github.com/$updateRepo/releases")
-                                            if (tag.isBlank() || tag.removePrefix("v") == appVersion.removePrefix("v")) {
-                                                "当前已是最新版本（$tag）。" to htmlUrl
-                                            } else {
-                                                "发现新版本：$tag" to htmlUrl
-                                            }
-                                        }
-                                    }.getOrElse { e -> "无法连接 GitHub：${com.bslab.dshmuscle.data.TextLocalization.localizeThrowable(e, "网络异常")}" to null }
-                                }
-                                updateStatus = res.first
-                                updateUrl = res.second
-                                updateChecking = false
-                            }
-                        },
-                    ) {
-                        Text(if (updateChecking) "查询中…" else "立即检查", color = p.accent)
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showUpdateDialog = false }) {
-                    Text("关闭", color = p.muted)
                 }
             },
         )

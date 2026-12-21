@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bslab.dshmuscle.ui.AppUpdateDialog
 import com.bslab.dshmuscle.ui.Backdrop
 import com.bslab.dshmuscle.ui.DiagnosticsSheet
 import com.bslab.dshmuscle.ui.DownloadProgressBanner
@@ -184,6 +185,17 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     s.trust?.let { TrustDialog(it, s.trustChanged, vm::confirmTrust, vm::rejectTrust) }
+                    if (s.showUpdateDialog) {
+                        AppUpdateDialog(
+                            state = s,
+                            onCheck = { vm.checkForAppUpdate(manual = true) },
+                            onUpdate = vm::downloadAndInstallAppUpdate,
+                            onIgnore = vm::ignoreAvailableUpdate,
+                            onSaveRepo = vm::setUpdateRepo,
+                            onClearIgnored = vm::clearIgnoredUpdateVersion,
+                            onDismiss = vm::dismissUpdateDialog,
+                        )
+                    }
                     val message = s.error ?: s.toast
                     if (message != null) {
                         val isError = s.error != null
@@ -221,6 +233,10 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(MuscleWidgetProvider.EXTRA_OPEN_REMOTE_SCREEN, false)) {
             vm.openRemoteScreen()
             intent.removeExtra(MuscleWidgetProvider.EXTRA_OPEN_REMOTE_SCREEN)
+        }
+        if (intent.getBooleanExtra(Notifier.EXTRA_OPEN_UPDATE, false)) {
+            vm.openUpdateDialogFromNotification()
+            intent.removeExtra(Notifier.EXTRA_OPEN_UPDATE)
         }
         intent.data?.takeIf { it.scheme.equals("dshmuscle", ignoreCase = true) }?.let { uri ->
             vm.handlePairingUri(uri.toString())
