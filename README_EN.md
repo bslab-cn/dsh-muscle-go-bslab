@@ -7,8 +7,8 @@
 
 [简体中文](README.md) · **English** · [Changelog](CHANGELOG.md) · [BSLab Website](https://bslab.cn)
 
-<h3>6.0 MB pure native vs typical 200–300 MB cross-platform shells — built for speed, reliability, and real mobile work.</h3>
-<p>Just <strong>6.0 MB APK</strong> (<strong>7.8 MB unzipped</strong>). Instant reconnect with no endless spinners, instant long-session loads, full-speed WAN file pulls limited only by your relay bandwidth, direct in-app viewing for every deliverable, and instant camera/audio capture straight to your desktop agent. Free, open source, end-to-end encrypted, zero telemetry.</p>
+<h3>6.0 MB pure native vs typical 200–300 MB cross-platform shells — fast links, instant sessions, full-speed pulls &amp; built-in live Mac secondary screen.</h3>
+<p>Just <strong>6.0 MB APK</strong> (<strong>7.8 MB unzipped</strong>). Instant reconnect with no endless spinners, instant long-session loads, full-speed WAN file pulls limited only by your relay bandwidth, direct in-app viewing for every deliverable, <strong>built-in live desktop secondary screen (multi-monitor, direct touch/trackpad, circle-to-ask AI, voice control &amp; remote sleep/lock)</strong>, and instant camera/audio capture. Free, open source, end-to-end encrypted, zero telemetry.</p>
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go/releases/latest">
@@ -41,9 +41,9 @@
 
 ## Live Android Demo & Screenshots
 
-> Captured on **Android 14** running the signed `v1.2.2` release (`6.0 MB` APK) — demonstrating fast reconnect without endless spinners, instant long-session loads, per-turn `tok/s` & cache hit receipts, full-speed remote file pulls with built-in video playback, direct in-app APK installation, instant camera/audio capture, and quota endurance forecasting:
+> Captured on **Android 14** running the signed `v1.2.6` release (`6.0 MB` APK) — demonstrating fast reconnect without endless spinners, instant long-session loads, full-speed remote file pulls with built-in video playback, direct in-app APK installation, **live desktop secondary screen with red-circle draw-to-ask AI**, instant camera/audio capture, per-turn `tok/s` receipts, and quota endurance forecasting:
 
-https://github.com/user-attachments/assets/192fa564-da30-423b-b4c8-55566dde3805
+https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 
 <br />
 
@@ -53,20 +53,21 @@ https://github.com/user-attachments/assets/192fa564-da30-423b-b4c8-55566dde3805
 
 ## Why DSH Muscle Go?
 
-Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. Typical cross-platform shell clients suffer from 6 everyday frustrations:
+Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. Typical cross-platform shell clients suffer from 7 everyday frustrations:
 
 1. **Massive 200–300 MB footprint** — slow cold starts, heavy memory usage, and frequent background kills;
 2. **Flaky links & endless spinners** whenever you switch sessions or come back from the background;
 3. **Slow long sessions** that hang for seconds or time out on multi-turn engineering threads;
 4. **Unusable WAN file pulls** that stall or fail over cellular networks;
 5. **Artifacts trapped on desktop** — giant images crash, videos won't play, tables wrap poorly, and compiled APKs can't be installed directly;
-6. **Clunky field capture** when you want to snap a photo, shoot a quick video, or send raw audio straight into the active session.
+6. **Blind chat with no desktop screen** — whenever you need to inspect a desktop window, dismiss a dialog, or circle a UI bug for your AI, you have to juggle a separate remote-desktop app;
+7. **Clunky field capture** when you want to snap a photo, shoot a quick video, or send raw audio straight into the active session.
 
 **DSH Muscle Go** drops the cross-platform shell completely — shipping as a **6.0 MB native APK (7.8 MB unzipped)** focused purely on fast, dependable daily work.
 
 ---
 
-## 6 Outcomes You Feel Immediately
+## 7 Outcomes You Feel Immediately
 
 | Everyday Scenario | Typical Cross-Platform Shell | With DSH Muscle Go |
 | :--- | :--- | :--- |
@@ -74,8 +75,9 @@ Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. 
 | **2. Connection Stability** | Endless spinners on reconnect or thread switch | **Connects fast and stays alive** — switch sessions or return from background and keep working; swap freely between LAN, Tailscale, and self-hosted relays |
 | **3. Long Sessions** | Multi-turn threads lag or time out on open | **Long sessions open instantly** — read the latest output and send prompts right away, load older history on demand |
 | **4. Remote File Pulls** | Stalls on cellular / WAN networks | **Saturates your relay's real bandwidth over WAN** (as fast as your relay can push), and automatically shifts to full-speed LAN on the same Wi-Fi; supports 50 MB transfers with instant cancel |
-| **5. Opening Deliverables** | File paths only; giant images, videos & APKs fail | **Inspect large images, play generated videos, read formatted docs & mobile-friendly tables, and install freshly built APKs directly inside the app** |
-| **6. Field Media Input** | Dig through system pickers; cross-session mix-ups | **Snap photos, shoot video, pick media, or record raw audio straight from the composer** into your desktop agent with strict per-session isolation |
+| **5. Opening Deliverables** | File paths only; giant images, videos & APKs fail | **Inspect large images & SVGs, play generated videos, read formatted docs & mobile-friendly tables, and install freshly built APKs directly inside the app** |
+| **6. Live Desktop Secondary Screen** | Chat-only blind control; requires extra remote-desktop apps | **Built-in live secondary screen for your Mac**: switch monitors, toggle HD/smooth, drive via direct touch or virtual trackpad + shortcuts, **draw red circles/arrows straight on the live desktop to ask AI**, voice-control desktop actions, and one-tap sleep/wake/lock |
+| **7. Field Media Input** | Dig through system pickers; cross-session mix-ups | **Snap photos, shoot video, pick media, or record raw audio straight from the composer** into your desktop agent with strict per-session isolation |
 
 ---
 
