@@ -49,7 +49,7 @@ data class WidgetDisplayState(
 
 /** Pure freshness, transition, and formatting rules for the home-screen widget. */
 object WidgetSnapshotPolicy {
-    const val DEFAULT_HOST_LABEL = "DSH Muscle Go -bslab"
+    const val DEFAULT_HOST_LABEL = "DSH Muscle Go · BSLab"
     const val STALE_AFTER_MS = 15L * 60_000L
     const val MAX_HOST_NAME_CHARS = 32
 

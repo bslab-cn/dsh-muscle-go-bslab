@@ -1002,7 +1002,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun exportReplyCard(markdownBody: String, darkTheme: Boolean) = launchSafe {
-        val title = _state.value.chat?.title ?: "DSH Muscle Go -bslab"
+        val title = _state.value.chat?.title ?: "DSH Muscle Go · BSLab"
         val file = withContext(Dispatchers.Default) {
             ShareCardExporter.renderReplyCardPng(app, title, markdownBody, darkTheme)
         }

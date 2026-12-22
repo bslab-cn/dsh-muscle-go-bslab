@@ -44,7 +44,7 @@ fi
 cd "$OUT"
 git init -b main >/dev/null
 git add -A
-git commit -m "chore: release DSH Muscle Go -bslab v${VERSION}" >/dev/null
+git commit -m "chore: release DSH Muscle Go · BSLab v${VERSION}" >/dev/null
 
 echo "OK: Clean public release repository exported to: $OUT (v${VERSION})"
 echo "    Commits: $(git rev-list --count HEAD) (clean single-commit history)"

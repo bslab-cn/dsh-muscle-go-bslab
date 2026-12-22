@@ -1,11 +1,11 @@
 <div align="center">
 
-<img src="docs/assets/banner.png" alt="DSH Muscle Go -bslab Banner" width="100%" />
+<img src="docs/assets/banner.png" alt="DSH Muscle Go · BSLab Banner" width="100%" />
 
 <br />
 <br />
 
-<h1>DSH Muscle Go -bslab</h1>
+<h1>DSH Muscle Go · BSLab</h1>
 
 **简体中文** · [English](README_EN.md) · [更新日志](CHANGELOG.md) · [BSLab 官网](https://bslab.cn)
 
@@ -51,7 +51,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 
 <br />
 
-<img src="docs/assets/showcase.png" alt="DSH Muscle Go -bslab Android 实机截屏" width="100%" />
+<img src="docs/assets/showcase.png" alt="DSH Muscle Go · BSLab Android 实机截屏" width="100%" />
 
 ---
 
@@ -67,13 +67,13 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 6. **看不到也控不了电脑屏幕**：需要核对电脑桌面窗口、随手点一下报错弹窗或把界面圈给 AI 改时，还得另外装远程桌面软件来回切；
 7. **现场素材不好喂给 AI**：想随手拍张照、录段视频或录段原声直接发给 AI 很别扭，还容易串会话。
 
-**DSH Muscle Go -bslab** 甩掉一切跨端重壳，纯原生重写，**整包仅 6.0 MB（解压 7.8 MB）**，只交付你掏出手机那一刻能直接感知的结果。
+**DSH Muscle Go · BSLab** 甩掉一切跨端重壳，纯原生重写，**整包仅 6.0 MB（解压 7.8 MB）**，只交付你掏出手机那一刻能直接感知的结果。
 
 ---
 
 ## 7 个直接能感知的结果
 
-| 使用场景 | 常见跨端重壳的体验 | 换成 DSH Muscle Go -bslab 后的结果 |
+| 使用场景 | 常见跨端重壳的体验 | 换成 DSH Muscle Go · BSLab 后的结果 |
 | :--- | :--- | :--- |
 | **1. 体积与启动** | 动辄 200–300 MB，冷启慢、内存吃紧 | **全功能 APK 仅 6.0 MB（解压 7.8 MB）**，比同类重壳小几十倍；点开即用，极低内存常驻 |
 | **2. 连接与切会话** | 切会话、切后台动不动一直转圈 | **秒连、稳在线，切回前台与切换会话直接接着干活**；局域网 / Tailscale / 自建中转随时切 |
@@ -136,4 +136,4 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 ## 隐私、安全与开源协议
 
 - **零遥测**：无任何广告、统计或追踪 SDK；登录凭证与令牌均本地加密存储，详见 [PRIVACY.md](PRIVACY.md) 与 [SECURITY.md](SECURITY.md)。
-- **独立性与开源协议**：DSH Muscle Go -bslab（`com.bslab.dshmuscle`）由 [BSLab 宝世数字实验室](https://bslab.cn) 独立开发，以 **GNU AGPL-3.0** 协议开源（[LICENSE](LICENSE)），非 DeepSeek 官方产品，亦非其他移动客户端的换壳或打包版本。通信协议遵循 MIT 开源的 **ds-harness-remote** 规范（[LICENSE-ds-harness-remote](LICENSE-ds-harness-remote)），完整致谢见 [NOTICE.md](NOTICE.md)。
+- **独立性与开源协议**：DSH Muscle Go · BSLab（`com.bslab.dshmuscle`）由 [BSLab 宝世数字实验室](https://bslab.cn) 独立开发，以 **GNU AGPL-3.0** 协议开源（[LICENSE](LICENSE)），非 DeepSeek 官方产品，亦非其他移动客户端的换壳或打包版本。通信协议遵循 MIT 开源的 **ds-harness-remote** 规范（[LICENSE-ds-harness-remote](LICENSE-ds-harness-remote)），完整致谢见 [NOTICE.md](NOTICE.md)。

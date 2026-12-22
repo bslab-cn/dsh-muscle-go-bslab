@@ -1,11 +1,11 @@
 <div align="center">
 
-<img src="docs/assets/banner.png" alt="DSH Muscle Go -bslab Banner" width="100%" />
+<img src="docs/assets/banner.png" alt="DSH Muscle Go · BSLab Banner" width="100%" />
 
 <br />
 <br />
 
-<h1>DSH Muscle Go -bslab</h1>
+<h1>DSH Muscle Go · BSLab</h1>
 
 [简体中文](README.md) · **English** · [Changelog](CHANGELOG.md) · [BSLab Website](https://bslab.cn)
 
@@ -51,11 +51,11 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 
 <br />
 
-<img src="docs/assets/showcase.png" alt="DSH Muscle Go -bslab Android Screenshots" width="100%" />
+<img src="docs/assets/showcase.png" alt="DSH Muscle Go · BSLab Android Screenshots" width="100%" />
 
 ---
 
-## Why DSH Muscle Go -bslab?
+## Why DSH Muscle Go · BSLab?
 
 Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. Typical cross-platform shell clients suffer from 7 everyday frustrations:
 
@@ -67,13 +67,13 @@ Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. 
 6. **Blind chat with no desktop screen** — whenever you need to inspect a desktop window, dismiss a dialog, or circle a UI bug for your AI, you have to juggle a separate remote-desktop app;
 7. **Clunky field capture** when you want to snap a photo, shoot a quick video, or send raw audio straight into the active session.
 
-**DSH Muscle Go -bslab** drops the cross-platform shell completely — shipping as a **6.0 MB native APK (7.8 MB unzipped)** focused purely on fast, dependable daily work.
+**DSH Muscle Go · BSLab** drops the cross-platform shell completely — shipping as a **6.0 MB native APK (7.8 MB unzipped)** focused purely on fast, dependable daily work.
 
 ---
 
 ## 7 Outcomes You Feel Immediately
 
-| Everyday Scenario | Typical Cross-Platform Shell | With DSH Muscle Go -bslab |
+| Everyday Scenario | Typical Cross-Platform Shell | With DSH Muscle Go · BSLab |
 | :--- | :--- | :--- |
 | **1. Footprint & Launch** | 200–300 MB heavy shell, slow boot, high RAM | **6.0 MB APK (7.8 MB unzipped)** — tens of times smaller, instant startup, minimal memory footprint |
 | **2. Connection Stability** | Endless spinners on reconnect or thread switch | **Connects fast and stays alive** — switch sessions or return from background and keep working; swap freely between LAN, Tailscale, and self-hosted relays |
@@ -124,4 +124,4 @@ Outputs `dist/dsh-muscle-go-bslab.apk` and `dist/dsh-muscle-go-bslab.apk.sha256`
 ## Privacy, Security & License
 
 - **Zero Telemetry**: No ads, analytics, or crash SDKs; credentials and tokens are stored encrypted locally on-device. See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
-- **Independence & License**: DSH Muscle Go -bslab (`com.bslab.dshmuscle`) is independently developed by [BSLab (Baoshi Digital Lab)](https://bslab.cn) under **GNU AGPL-3.0** ([LICENSE](LICENSE)). It is not an official DeepSeek product or a repackaging of another mobile client. Wire encryption and relay frames follow the MIT-licensed **ds-harness-remote** protocol ([LICENSE-ds-harness-remote](LICENSE-ds-harness-remote)); see [NOTICE.md](NOTICE.md).
+- **Independence & License**: DSH Muscle Go · BSLab (`com.bslab.dshmuscle`) is independently developed by [BSLab (Baoshi Digital Lab)](https://bslab.cn) under **GNU AGPL-3.0** ([LICENSE](LICENSE)). It is not an official DeepSeek product or a repackaging of another mobile client. Wire encryption and relay frames follow the MIT-licensed **ds-harness-remote** protocol ([LICENSE-ds-harness-remote](LICENSE-ds-harness-remote)); see [NOTICE.md](NOTICE.md).

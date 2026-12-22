@@ -126,12 +126,12 @@ fun LoginScreen(
             ) {
                 Image(
                     painter = painterResource(R.drawable.ic_launcher_whale_fg),
-                    contentDescription = "DSH Muscle Go -bslab",
+                    contentDescription = "DSH Muscle Go · BSLab",
                     modifier = Modifier.fillMaxSize(),
                 )
             }
             Column {
-                Text("DSH Muscle Go -bslab", style = MaterialTheme.typography.headlineSmall, color = p.text, fontWeight = FontWeight.Bold)
+                Text("DSH Muscle Go · BSLab", style = MaterialTheme.typography.headlineSmall, color = p.text, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(2.dp))
                 Text(
                     "独立第三方开源客户端 · 端到端加密直连电脑",

@@ -53,7 +53,7 @@ docker compose logs -f caddy
 
 ## 生成手机端配对链接与二维码
 
-DSH Muscle Go -bslab 支持导入 `dshmuscle://pair` 配对链接、JSON 文本或直接 URL。你可以在电脑端通过以下命令生成配对链接：
+DSH Muscle Go · BSLab 支持导入 `dshmuscle://pair` 配对链接、JSON 文本或直接 URL。你可以在电脑端通过以下命令生成配对链接：
 
 ```bash
 SERVER="https://relay.example.com"
