@@ -6,6 +6,8 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.Person
+import android.app.RemoteInput
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -132,10 +134,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     )
                     return
                 }
-                if (Notifier.isDeviceKeyguardLocked(context)) {
-                    // Fail closed: keep the card untouched and do not execute while locked.
-                    return
-                }
                 val allow = action == Notifier.ACTION_APPROVE_ALLOW
                 val result = NotificationActionBus.dispatch(
                     NotificationAction.Approve(
@@ -146,11 +144,88 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 )
                 Notifier.handleDispatchOutcomeForApproval(context, token, result)
             }
+            Notifier.ACTION_TEST_DISMISS -> {
+                Notifier.cancelTestNotification(context)
+            }
+            Notifier.ACTION_TEST_PHRASE -> {
+                val phrase = intent.getStringExtra(Notifier.EXTRA_QUICK_PHRASE).orEmpty().ifBlank { "同意继续" }
+                Notifier.sendTestNotification(context = context, replyEcho = "已一键点击「$phrase」")
+            }
+            Notifier.ACTION_QUICK_PHRASE -> {
+                val phrase = intent.getStringExtra(Notifier.EXTRA_QUICK_PHRASE).orEmpty().trim()
+                val sessionId = intent.getStringExtra(Notifier.EXTRA_SESSION_ID).orEmpty()
+                val hostId = intent.getStringExtra(Notifier.EXTRA_HOST_ID)
+                val notifId = intent.getIntExtra(Notifier.EXTRA_NOTIFICATION_ID, -1)
+                val origTitle = intent.getStringExtra(Notifier.EXTRA_REPLY_TITLE).orEmpty()
+                val origBody = intent.getStringExtra(Notifier.EXTRA_REPLY_BODY).orEmpty()
+                if (phrase.isBlank() || sessionId.isBlank()) return
+                val result = NotificationActionBus.dispatch(
+                    NotificationAction.Reply(
+                        sessionId = sessionId,
+                        hostId = hostId,
+                        text = phrase,
+                    ),
+                )
+                Notifier.updateDirectReplyResult(
+                    context = context,
+                    notificationId = notifId,
+                    title = origTitle,
+                    originalBody = origBody,
+                    replyText = phrase,
+                    sessionId = sessionId,
+                    hostId = hostId,
+                    accepted = result == ApprovalDecisionResult.ACCEPTED,
+                )
+            }
+            Notifier.ACTION_DISMISS_ALERT -> {
+                val notifId = intent.getIntExtra(Notifier.EXTRA_NOTIFICATION_ID, -1)
+                if (notifId >= 0) {
+                    Notifier.cancelAlertNotification(context, notifId)
+                }
+            }
+            Notifier.ACTION_TEST_REPLY -> {
+                val replyText = RemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(Notifier.KEY_DIRECT_REPLY)
+                    ?.toString()
+                    ?.trim()
+                    .orEmpty()
+                Notifier.sendTestNotification(
+                    context = context,
+                    replyEcho = if (replyText.isNotBlank()) replyText else "（空内容）",
+                )
+            }
+            Notifier.ACTION_DIRECT_REPLY -> {
+                val replyText = RemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(Notifier.KEY_DIRECT_REPLY)
+                    ?.toString()
+                    ?.trim()
+                    .orEmpty()
+                val sessionId = intent.getStringExtra(Notifier.EXTRA_SESSION_ID).orEmpty()
+                val hostId = intent.getStringExtra(Notifier.EXTRA_HOST_ID)
+                val notifId = intent.getIntExtra(Notifier.EXTRA_NOTIFICATION_ID, -1)
+                val origTitle = intent.getStringExtra(Notifier.EXTRA_REPLY_TITLE).orEmpty()
+                val origBody = intent.getStringExtra(Notifier.EXTRA_REPLY_BODY).orEmpty()
+                if (replyText.isBlank() || sessionId.isBlank()) return
+                val result = NotificationActionBus.dispatch(
+                    NotificationAction.Reply(
+                        sessionId = sessionId,
+                        hostId = hostId,
+                        text = replyText,
+                    ),
+                )
+                Notifier.updateDirectReplyResult(
+                    context = context,
+                    notificationId = notifId,
+                    title = origTitle,
+                    originalBody = origBody,
+                    replyText = replyText,
+                    sessionId = sessionId,
+                    hostId = hostId,
+                    accepted = result == ApprovalDecisionResult.ACCEPTED,
+                )
+            }
             Notifier.ACTION_INTERRUPT -> {
                 val token = Notifier.readInterruptToken(intent) ?: return
-                if (Notifier.isDeviceKeyguardLocked(context)) {
-                    return
-                }
                 val result = NotificationActionBus.dispatch(NotificationAction.Interrupt(token))
                 if (result == ApprovalDecisionResult.NO_CONSUMER ||
                     result == ApprovalDecisionResult.NO_ACTIVE_CONNECTION
@@ -179,13 +254,11 @@ class LinkService : Service() {
         } else {
             startForeground(Notifier.ID_LINK, n)
         }
-        LocalIslandHost.start(this)
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         Notifier.clearLiveProgress(this)
-        LocalIslandHost.stop(this)
         super.onDestroy()
     }
 
@@ -206,13 +279,18 @@ class LinkService : Service() {
 
 object Notifier {
     const val CH_LINK = "link"
-    const val CH_PROGRESS = "live_progress"
-    const val CH_ALERT = "alert"
+    const val CH_PROGRESS = "live_progress_v3"
+    private const val LEGACY_CH_PROGRESS = "live_progress"
+    private const val LEGACY_CH_PROGRESS_V2 = "live_progress_v2"
+    private const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
+    const val CH_ALERT = "alert_v2"
+    private const val LEGACY_CH_ALERT = "alert"
     const val CH_UPDATE = "app_update"
 
     const val ID_LINK = 1
     const val ID_LIVE_PROGRESS = 2
     const val ID_APP_UPDATE = 3
+    private const val ID_TEST_NOTIFICATION = 5
 
     const val EXTRA_SESSION_ID = "dsh_session_id"
     const val EXTRA_EVENT_ID = "dsh_event_id"
@@ -220,6 +298,11 @@ object Notifier {
     const val EXTRA_CONNECTION_GEN = "dsh_connection_gen"
     const val EXTRA_INTERRUPT_RUN_STARTED_AT_MS = "dsh_interrupt_run_started_at_ms"
     const val EXTRA_OPEN_UPDATE = "dsh_open_update"
+    const val EXTRA_NOTIFICATION_ID = "dsh_notification_id"
+    const val EXTRA_REPLY_TITLE = "dsh_reply_title"
+    const val EXTRA_REPLY_BODY = "dsh_reply_body"
+    const val EXTRA_QUICK_PHRASE = "dsh_quick_phrase"
+    const val KEY_DIRECT_REPLY = "dsh_direct_reply_text"
 
     const val ACTION_APPROVE_ALLOW = NotificationPrivacyPolicy.ACTION_ALLOW
     const val ACTION_APPROVE_DENY = NotificationPrivacyPolicy.ACTION_DENY
@@ -228,6 +311,12 @@ object Notifier {
     const val ACTION_APPROVE_MODIFY = NotificationPrivacyPolicy.ACTION_MODIFY
     const val ACTION_WIDGET_OPEN_QUEUE = "com.bslab.dshmuscle.action.WIDGET_OPEN_QUEUE"
     const val ACTION_INTERRUPT = NotificationPrivacyPolicy.ACTION_INTERRUPT
+    const val ACTION_DIRECT_REPLY = "com.bslab.dshmuscle.action.DIRECT_REPLY"
+    const val ACTION_QUICK_PHRASE = "com.bslab.dshmuscle.action.QUICK_PHRASE"
+    const val ACTION_DISMISS_ALERT = "com.bslab.dshmuscle.action.DISMISS_ALERT"
+    const val ACTION_TEST_REPLY = "com.bslab.dshmuscle.action.TEST_REPLY"
+    const val ACTION_TEST_PHRASE = "com.bslab.dshmuscle.action.TEST_PHRASE"
+    const val ACTION_TEST_DISMISS = "com.bslab.dshmuscle.action.TEST_DISMISS"
 
     private const val ID_LIVE_PROGRESS_FINISH = 4
     private const val INTERRUPT_REQUEST_CODE = 9_001
@@ -246,17 +335,23 @@ object Notifier {
                 lockscreenVisibility = Notification.VISIBILITY_SECRET
             },
         )
+        runCatching { nm.deleteNotificationChannel(LEGACY_CH_PROGRESS) }
+        runCatching { nm.deleteNotificationChannel(LEGACY_CH_PROGRESS_V2) }
         nm.createNotificationChannel(
-            NotificationChannel(CH_PROGRESS, "任务实况进度", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "解锁后查看 AI 执行步骤、待办进度与运行耗时（锁屏仅显示脱敏摘要）"
-                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            NotificationChannel(CH_PROGRESS, "任务实况进度", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "锁屏与后台显示 AI 真实任务进度与运行耗时，支持直接中断执行"
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setSound(null, null)
+                enableVibration(false)
+                enableLights(false)
                 setShowBadge(false)
             },
         )
+        runCatching { nm.deleteNotificationChannel(LEGACY_CH_ALERT) }
         nm.createNotificationChannel(
             NotificationChannel(CH_ALERT, "审批与回复提醒", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "工具审批（解锁后同意一次/拒绝/修改/查看）、提问与任务完成提醒（仅显示脱敏摘要）"
-                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                description = "工具审批（锁屏可直接同意一次/拒绝/修改）、提问与任务完成提醒"
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             },
         )
         nm.createNotificationChannel(
@@ -284,6 +379,14 @@ object Notifier {
                         it != NotificationManager.IMPORTANCE_NONE
                     } == true
             }.getOrDefault(false)
+
+    /** Reports whether Android 16+ promoted ongoing (Live Updates) permission is granted. */
+    fun canPostPromotedLiveUpdates(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 36) return false
+        return runCatching {
+            context.getSystemService(NotificationManager::class.java)?.canPostPromotedNotifications() == true
+        }.getOrDefault(false)
+    }
 
     private fun buildPublicVersion(
         context: Context,
@@ -418,13 +521,7 @@ object Notifier {
     private fun buildProtectedAction(
         label: String,
         pendingIntent: PendingIntent,
-    ): Notification.Action {
-        val builder = Notification.Action.Builder(null as Icon?, label, pendingIntent)
-        if (Build.VERSION.SDK_INT >= 31) {
-            builder.setAuthenticationRequired(true)
-        }
-        return builder.build()
-    }
+    ): Notification.Action = Notification.Action.Builder(null as Icon?, label, pendingIntent).build()
 
     fun handleDispatchOutcomeForApproval(
         context: Context,
@@ -477,6 +574,7 @@ object Notifier {
             .setContentIntent(openActivityIntent(context, null, ID_LINK))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setGroup("dsh_service_link")
             .setVisibility(Notification.VISIBILITY_SECRET)
             .setPublicVersion(buildPublicVersion(context, CH_LINK, NotificationAlertKind.LINK, Notification.CATEGORY_SERVICE))
             .setCategory(Notification.CATEGORY_SERVICE)
@@ -514,37 +612,53 @@ object Notifier {
         hostId: String,
         connectionGen: Long,
         sessionId: String,
+        title: String,
+        detail: String,
         startedAtMs: Long,
         progressDone: Int,
         progressTotal: Int,
         viewPi: PendingIntent,
     ): Notification.Builder {
         val hasValidTotal = QuickApprovalPolicy.isSafeProgressCountValid(progressDone, progressTotal)
-        val safeTitle = QuickApprovalPolicy.formatProgressTitle(progressDone, progressTotal)
-        val safeBody = QuickApprovalPolicy.formatProgressBody(progressDone, progressTotal)
-        val publicProgress = Notification.Builder(context, CH_PROGRESS)
-            .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle(safeTitle)
-            .setContentText(safeBody)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setOnlyAlertOnce(true)
-            .setCategory(Notification.CATEGORY_PROGRESS)
-            .build()
+        val fallbackTitle = QuickApprovalPolicy.formatProgressTitle(progressDone, progressTotal)
+        val fallbackBody = QuickApprovalPolicy.formatProgressBody(progressDone, progressTotal)
+        val cleanTitle = title.trim().replace(Regex("\\s+"), " ").take(48)
+        val displayTitle = when {
+            cleanTitle.isNotBlank() && hasValidTotal -> "$cleanTitle · $progressDone/$progressTotal"
+            cleanTitle.isNotBlank() -> cleanTitle
+            else -> fallbackTitle
+        }
+        val displayBody = detail.trim().replace(Regex("\\s+"), " ").take(120).ifBlank { fallbackBody }
+
         val builder = Notification.Builder(context, CH_PROGRESS)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle(safeTitle)
-            .setContentText(safeBody)
+            .setContentTitle(displayTitle)
+            .setContentText(displayBody)
             .setContentIntent(viewPi)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setPublicVersion(publicProgress)
+            .setGroup("dsh_live_progress")
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setUsesChronometer(true)
             .setShowWhen(true)
             .setWhen(startedAtMs)
 
-        if (hasValidTotal) {
+        if (Build.VERSION.SDK_INT >= 36) {
+            val shortChip = QuickApprovalPolicy.formatProgressShortChip(progressDone, progressTotal)
+            builder.setShortCriticalText(shortChip)
+            builder.addExtras(Bundle().apply { putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true) })
+            val progressStyle = Notification.ProgressStyle().apply {
+                if (hasValidTotal) {
+                    addProgressSegment(Notification.ProgressStyle.Segment(progressTotal))
+                    setProgress(progressDone)
+                    setStyledByProgress(true)
+                } else {
+                    setProgressIndeterminate(true)
+                }
+            }
+            builder.setStyle(progressStyle)
+        } else if (hasValidTotal) {
             builder.setProgress(progressTotal, progressDone, false)
         } else {
             builder.setProgress(0, 0, true)
@@ -617,8 +731,8 @@ object Notifier {
         hostId: String,
         connectionGen: Long,
         sessionId: String,
-        @Suppress("UNUSED_PARAMETER") title: String,
-        @Suppress("UNUSED_PARAMETER") detail: String,
+        title: String,
+        detail: String,
         startedAtMs: Long,
         progressDone: Int = 0,
         progressTotal: Int = 0,
@@ -634,9 +748,7 @@ object Notifier {
         )
         val nm = context.getSystemService(NotificationManager::class.java)
         val channelReady = nm != null && isProgressChannelEnabled(context, nm)
-        val localCapsuleActive = runCatching {
-            LocalIslandHost.isEnabled(context) && LocalIslandHost.isAllowed(context)
-        }.getOrDefault(false)
+        val localCapsuleActive = false
 
         val accepted = when (outcome) {
             LiveTaskUpdateOutcome.IgnoredStale -> return
@@ -713,6 +825,8 @@ object Notifier {
             hostId = snap.hostId,
             connectionGen = snap.connectionGen,
             sessionId = snap.sessionId,
+            title = title,
+            detail = detail,
             startedAtMs = startedAtMs,
             progressDone = snap.done,
             progressTotal = snap.total,
@@ -775,6 +889,8 @@ object Notifier {
                     hostId = snap.hostId,
                     connectionGen = snap.connectionGen,
                     sessionId = snap.sessionId,
+                    title = title,
+                    detail = detail,
                     startedAtMs = startedAtMs,
                     progressDone = snap.done,
                     progressTotal = snap.total,
@@ -793,6 +909,8 @@ object Notifier {
                 hostId = snap.hostId,
                 connectionGen = snap.connectionGen,
                 sessionId = snap.sessionId,
+                title = title,
+                detail = detail,
                 startedAtMs = startedAtMs,
                 progressDone = snap.done,
                 progressTotal = snap.total,
@@ -825,8 +943,8 @@ object Notifier {
     fun notifyApproval(
         context: Context,
         token: ApprovalToken,
-        @Suppress("UNUSED_PARAMETER") sessionTitle: String,
-        @Suppress("UNUSED_PARAMETER") reason: String,
+        sessionTitle: String,
+        reason: String,
     ): Boolean {
         if (!canPost(context) || !token.isValid) return false
         val nm = context.getSystemService(NotificationManager::class.java) ?: return false
@@ -838,6 +956,9 @@ object Notifier {
         }.getOrDefault(false)
         if (!channelEnabled) return false
         val safe = NotificationPrivacyPolicy.publicSummary(NotificationAlertKind.APPROVAL)
+        val cleanSession = sessionTitle.trim().replace(Regex("\\s+"), " ").take(36)
+        val displayTitle = if (cleanSession.isNotBlank()) "待审批 · $cleanSession" else safe.title
+        val displayBody = reason.trim().replace(Regex("\\s+"), " ").take(160).ifBlank { safe.body }
         val slot = approvalSlots.getOrAllocate(token)
         val allowPi = sensitiveActionIntent(
             context = context,
@@ -870,14 +991,13 @@ object Notifier {
 
         val n = Notification.Builder(context, CH_ALERT)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle(safe.title)
-            .setContentText(safe.body)
+            .setContentTitle(displayTitle)
+            .setContentText(displayBody)
+            .setStyle(Notification.BigTextStyle().bigText(displayBody))
             .setContentIntent(contentPi)
             .setAutoCancel(false)
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setPublicVersion(
-                buildPublicVersion(context, CH_ALERT, NotificationAlertKind.APPROVAL, Notification.CATEGORY_MESSAGE),
-            )
+            .setGroup("dsh_approval_${slot.notificationId}")
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .addAction(buildProtectedAction("同意一次", allowPi))
             .addAction(buildProtectedAction("拒绝", denyPi))
@@ -997,21 +1117,247 @@ object Notifier {
         }
     }
 
+    private fun buildDirectReplyAction(
+        context: Context,
+        action: String,
+        requestCode: Int,
+        label: String,
+        hint: String,
+        sessionId: String? = null,
+        hostId: String? = null,
+        notificationId: Int = -1,
+        origTitle: String? = null,
+        origBody: String? = null,
+    ): Notification.Action {
+        val remoteInput = RemoteInput.Builder(KEY_DIRECT_REPLY)
+            .setLabel(hint)
+            .build()
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            this.action = action
+            if (!sessionId.isNullOrBlank()) putExtra(EXTRA_SESSION_ID, sessionId)
+            if (!hostId.isNullOrBlank()) putExtra(EXTRA_HOST_ID, hostId)
+            if (notificationId >= 0) putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            if (!origTitle.isNullOrBlank()) putExtra(EXTRA_REPLY_TITLE, origTitle)
+            if (!origBody.isNullOrBlank()) putExtra(EXTRA_REPLY_BODY, origBody)
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val pi = PendingIntent.getBroadcast(context, requestCode, intent, flags)
+        return Notification.Action.Builder(null as Icon?, label, pi)
+            .addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(true)
+            .build()
+    }
+
+    private fun applyMessageStyle(
+        builder: Notification.Builder,
+        senderName: String,
+        messageText: String,
+        replyEcho: String? = null,
+    ) {
+        if (Build.VERSION.SDK_INT >= 28) {
+            val me = Person.Builder().setName("我").build()
+            val sender = Person.Builder().setName(senderName.ifBlank { "DSH 助手" }).build()
+            val now = System.currentTimeMillis()
+            val style = Notification.MessagingStyle(me)
+                .addMessage(messageText, now - if (replyEcho != null) 500L else 0L, sender)
+            if (!replyEcho.isNullOrBlank()) {
+                style.addMessage(replyEcho, now, me)
+            }
+            builder.setStyle(style)
+        } else {
+            val combined = if (!replyEcho.isNullOrBlank()) "$messageText\n我：$replyEcho" else messageText
+            builder.setStyle(Notification.BigTextStyle().bigText(combined))
+        }
+    }
+
+    private fun buildQuickPhraseAction(
+        context: Context,
+        requestCode: Int,
+        label: String,
+        phrase: String,
+        sessionId: String,
+        hostId: String?,
+        notificationId: Int,
+        origTitle: String,
+        origBody: String,
+    ): Notification.Action {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_QUICK_PHRASE
+            putExtra(EXTRA_QUICK_PHRASE, phrase)
+            putExtra(EXTRA_SESSION_ID, sessionId)
+            if (!hostId.isNullOrBlank()) putExtra(EXTRA_HOST_ID, hostId)
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(EXTRA_REPLY_TITLE, origTitle)
+            putExtra(EXTRA_REPLY_BODY, origBody)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return buildProtectedAction(label, pi)
+    }
+
+    fun sendTestNotification(context: Context, replyEcho: String? = null): Boolean {
+        if (!canPost(context)) return false
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return false
+        if (!nm.areNotificationsEnabled()) return false
+        val agreePi = PendingIntent.getBroadcast(
+            context,
+            ID_TEST_NOTIFICATION + 10,
+            Intent(context, NotificationActionReceiver::class.java).apply {
+                action = ACTION_TEST_PHRASE
+                putExtra(EXTRA_QUICK_PHRASE, "同意继续")
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val denyPi = PendingIntent.getBroadcast(
+            context,
+            ID_TEST_NOTIFICATION + 11,
+            Intent(context, NotificationActionReceiver::class.java).apply {
+                action = ACTION_TEST_PHRASE
+                putExtra(EXTRA_QUICK_PHRASE, "拒绝")
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val dismissPi = PendingIntent.getBroadcast(
+            context,
+            ID_TEST_NOTIFICATION,
+            Intent(context, NotificationActionReceiver::class.java).apply {
+                action = ACTION_TEST_DISMISS
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val body = if (replyEcho.isNullOrBlank()) {
+            "直接一键点下方「同意继续」「拒绝」或「关闭」，原地响应不跳转窗口。"
+        } else {
+            "原地一键操作成功（未跳回应用窗口），点「关闭」即可收起。"
+        }
+        val builder = Notification.Builder(context, CH_ALERT)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("DSH 通知一键操作测试")
+            .setContentText(if (replyEcho.isNullOrBlank()) body else replyEcho)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(replyEcho != null)
+            .setGroup("dsh_test_notification")
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .addAction(buildProtectedAction("同意继续", agreePi))
+            .addAction(buildProtectedAction("拒绝", denyPi))
+            .addAction(buildProtectedAction("关闭", dismissPi))
+        applyMessageStyle(
+            builder = builder,
+            senderName = "DSH 通知一键操作测试",
+            messageText = body,
+            replyEcho = replyEcho,
+        )
+        return runCatching {
+            nm.notify(ID_TEST_NOTIFICATION, builder.build())
+        }.isSuccess
+    }
+
+    fun cancelTestNotification(context: Context) {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)?.cancel(ID_TEST_NOTIFICATION)
+        }
+    }
+
+    fun cancelAlertNotification(context: Context, notificationId: Int) {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)?.cancel(notificationId)
+        }
+    }
+
+    private fun buildDismissAlertAction(context: Context, notificationId: Int): Notification.Action {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_DISMISS_ALERT
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            notificationId + 20_000,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return buildProtectedAction("关闭", pi)
+    }
+
+    fun updateDirectReplyResult(
+        context: Context,
+        notificationId: Int,
+        title: String,
+        originalBody: String,
+        replyText: String,
+        sessionId: String,
+        hostId: String?,
+        accepted: Boolean,
+    ) {
+        if (notificationId < 0 || !canPost(context)) return
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val displayTitle = title.ifBlank { "DSH 回复" }
+        val statusEcho = if (accepted) replyText else "发送失败（未连接电脑）：$replyText"
+        val builder = Notification.Builder(context, CH_ALERT)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(displayTitle)
+            .setContentText(if (accepted) "已发送：$replyText" else "未连接电脑，点此打开应用重发")
+            .setContentIntent(
+                openActivityIntent(
+                    context = context,
+                    sessionId = sessionId,
+                    requestCode = notificationId,
+                    hostId = hostId,
+                ),
+            )
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setGroup("dsh_reply_$notificationId")
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+        if (accepted) {
+            builder.addAction(
+                buildDirectReplyAction(
+                    context = context,
+                    action = ACTION_DIRECT_REPLY,
+                    requestCode = notificationId + 10_000,
+                    label = "继续回复",
+                    hint = "继续发消息给电脑…",
+                    sessionId = sessionId,
+                    hostId = hostId,
+                    notificationId = notificationId,
+                    origTitle = displayTitle,
+                    origBody = originalBody.ifBlank { "已发送" },
+                ),
+            )
+            builder.addAction(buildDismissAlertAction(context, notificationId))
+        }
+        applyMessageStyle(
+            builder = builder,
+            senderName = displayTitle,
+            messageText = originalBody.ifBlank { "电脑端消息" },
+            replyEcho = statusEcho,
+        )
+        runCatching { nm.notify(notificationId, builder.build()) }
+    }
+
     fun alert(
         context: Context,
-        @Suppress("UNUSED_PARAMETER") title: String,
-        @Suppress("UNUSED_PARAMETER") text: String,
+        title: String,
+        text: String,
         sessionId: String? = null,
         hostId: String? = null,
         kind: NotificationAlertKind = NotificationAlertKind.REPLY,
     ) {
         if (!canPost(context)) return
         val safe = NotificationPrivacyPolicy.publicSummary(kind)
+        val displayTitle = title.trim().replace(Regex("\\s+"), " ").take(48).ifBlank { safe.title }
+        val displayBody = text.trim().replace(Regex("\\s+"), " ").take(160).ifBlank { safe.body }
         val id = nextId.getAndIncrement()
-        val n = Notification.Builder(context, CH_ALERT)
+        val builder = Notification.Builder(context, CH_ALERT)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle(safe.title)
-            .setContentText(safe.body)
+            .setContentTitle(displayTitle)
+            .setContentText(displayBody)
             .setContentIntent(
                 openActivityIntent(
                     context = context,
@@ -1021,14 +1367,46 @@ object Notifier {
                 ),
             )
             .setAutoCancel(true)
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setPublicVersion(
-                buildPublicVersion(context, CH_ALERT, kind, Notification.CATEGORY_MESSAGE),
-            )
+            .setGroup("dsh_reply_$id")
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_MESSAGE)
-            .build()
+        if (!sessionId.isNullOrBlank()) {
+            builder.addAction(
+                buildQuickPhraseAction(
+                    context = context,
+                    requestCode = id + 30_000,
+                    label = "同意继续",
+                    phrase = "同意，继续",
+                    sessionId = sessionId,
+                    hostId = hostId,
+                    notificationId = id,
+                    origTitle = displayTitle,
+                    origBody = displayBody,
+                ),
+            )
+            builder.addAction(
+                buildDirectReplyAction(
+                    context = context,
+                    action = ACTION_DIRECT_REPLY,
+                    requestCode = id + 10_000,
+                    label = "快捷回复",
+                    hint = "直接在通知栏回复电脑…",
+                    sessionId = sessionId,
+                    hostId = hostId,
+                    notificationId = id,
+                    origTitle = displayTitle,
+                    origBody = displayBody,
+                ),
+            )
+            builder.addAction(buildDismissAlertAction(context, id))
+        }
+        applyMessageStyle(
+            builder = builder,
+            senderName = displayTitle,
+            messageText = displayBody,
+        )
         runCatching {
-            context.getSystemService(NotificationManager::class.java).notify(id, n)
+            context.getSystemService(NotificationManager::class.java).notify(id, builder.build())
         }
     }
 }

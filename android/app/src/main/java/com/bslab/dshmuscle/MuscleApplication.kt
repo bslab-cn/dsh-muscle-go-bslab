@@ -9,7 +9,6 @@ import com.bslab.dshmuscle.widget.MuscleWidgetProvider
 class MuscleApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        LocalIslandHost.registerAppLifecycle(this)
         refreshWidgetsIfPresent()
     }
 

@@ -244,8 +244,10 @@ class QuickApprovalTest {
         assertFalse(QuickApprovalPolicy.isSafeProgressCountValid(-1, 5))
 
         assertEquals("任务执行中 · 2/5", QuickApprovalPolicy.formatProgressTitle(2, 5))
+        assertEquals("2/5", QuickApprovalPolicy.formatProgressShortChip(2, 5))
         assertEquals("已完成 2/5 项，解锁后打开应用查看详情", QuickApprovalPolicy.formatProgressBody(2, 5))
         assertEquals("任务执行中", QuickApprovalPolicy.formatProgressTitle(0, 0))
+        assertEquals("运行中", QuickApprovalPolicy.formatProgressShortChip(0, 0))
         assertEquals("正在后台处理任务，解锁后打开应用查看详情", QuickApprovalPolicy.formatProgressBody(0, 0))
 
         assertEquals("待连接", QuickApprovalPolicy.buildWidgetStatusText(false, 2, 3))

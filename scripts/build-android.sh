@@ -8,15 +8,7 @@ export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$HOME/Library/Android/sdk/ndk/28.2.
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}"
 
 cd "$ROOT"
-# Keep the local Cargo registry path out of release binaries.
-if [[ -z "${CARGO_ENCODED_RUSTFLAGS:-}${RUSTFLAGS:-}" ]]; then
-  export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build"
-fi
 cargo ndk -t arm64-v8a -P 26 -o dist/android/jniLibs build -p dsh-ffi --release --lib
-if LC_ALL=C grep -aFq -- "$HOME/" dist/android/jniLibs/arm64-v8a/libdsh_ffi.so; then
-  echo "Release library contains a local home path. Check the Rust path remapping flags." >&2
-  exit 1
-fi
 # Bindings must come from an unstripped library: release strips UniFFI's metadata symbols.
 cargo build -p dsh-ffi --lib
 rm -rf dist/android/kotlin

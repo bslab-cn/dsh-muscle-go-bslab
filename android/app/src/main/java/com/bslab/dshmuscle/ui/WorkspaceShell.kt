@@ -59,6 +59,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -135,11 +137,25 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
         if (ws.items.isEmpty()) vm.browse() else creating = true
     }
 
+    val clipboard = LocalClipboardManager.current
     val actions = DrawerSessionActions(
         open = {
             haptics?.tick()
             closeDrawer()
             vm.openChat(it)
+        },
+        copyId = { row ->
+            if (row.id.isBlank()) {
+                vm.notifyCopied("此会话没有可复制的 ID")
+            } else {
+                val message = try {
+                    clipboard.setText(AnnotatedString(row.id))
+                    "已复制 Session ID"
+                } catch (_: RuntimeException) {
+                    "复制失败，请重试"
+                }
+                vm.notifyCopied(message)
+            }
         },
         rename = { renaming = it },
         fork = {
@@ -581,6 +597,7 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
                 pending = pending,
                 onOpenDrawer = ::openDrawer,
                 onStartNew = ::startNewSession,
+                onCopyId = actions.copyId,
             )
         }
     }
@@ -623,6 +640,7 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
 }
 
 /** Landing stage when no session is currently open: quick dashboard instead of an empty screen. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WorkspaceDashboard(
     state: UiState,
@@ -631,6 +649,7 @@ private fun WorkspaceDashboard(
     pending: Map<String, List<HostRequest>>,
     onOpenDrawer: () -> Unit,
     onStartNew: () -> Unit,
+    onCopyId: (SessionRow) -> Unit,
 ) {
     val p = LocalPalette.current
     val haptics = LocalHaptics.current
@@ -691,17 +710,24 @@ private fun WorkspaceDashboard(
                             Text("待确认 (${waitingSessions.size})", style = MaterialTheme.typography.labelMedium, color = p.amber)
                         }
                         waitingSessions.forEach { row ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(p.cardHigh)
-                                    .clickable { vm.openChat(row) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(row.title, style = MaterialTheme.typography.bodyMedium, color = p.text, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("处理", style = MaterialTheme.typography.labelMedium, color = p.amber)
+                            var menu by remember(row.id) { mutableStateOf(false) }
+                            Box(Modifier.fillMaxWidth()) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(p.cardHigh)
+                                        .combinedClickable(
+                                            onClick = { vm.openChat(row) },
+                                            onLongClick = { haptics?.tick(); menu = true },
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(row.title, style = MaterialTheme.typography.bodyMedium, color = p.text, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("处理", style = MaterialTheme.typography.labelMedium, color = p.amber)
+                                }
+                                SessionMenu(menu, { menu = false }, { onCopyId(row) })
                             }
                         }
                     }
@@ -744,66 +770,72 @@ private fun WorkspaceDashboard(
                     }
                 }
                 items(recent, key = { "dash-" + it.id }) { row ->
+                    var menu by remember(row.id) { mutableStateOf(false) }
                     val glass = LocalGlassStyle.current
                     val interactionSource = remember { MutableInteractionSource() }
                     val folder = ws.owner(row.id)?.title ?: row.cwd?.substringAfterLast('/')
                     val unread = isSessionUnread(row, false, false, state.seenSeeded, state.seenSessionAt)
                     val cardShape = RoundedCornerShape(12.dp)
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .liquidPress(interactionSource)
-                            .clip(cardShape)
-                            .background(p.card.copy(alpha = if (unread) (glass.cardAlpha + 0.08f).coerceAtMost(1f) else glass.cardAlpha))
-                            .let {
-                                if (unread) it.border(1.dp, p.accent.copy(alpha = 0.55f), cardShape)
-                                else it.border(1.dp, glass.glassBorderBrush(p), cardShape)
-                            }
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = LocalIndication.current,
-                            ) { haptics?.tick(); vm.openChat(row) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (row.running) {
-                            Dot(p.mint, pulse = true, size = 7)
-                            Spacer(Modifier.width(8.dp))
-                        } else if (unread) {
-                            Dot(p.accent, size = 7)
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    row.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal,
-                                    color = p.text,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
+                    Box(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .liquidPress(interactionSource)
+                                .clip(cardShape)
+                                .background(p.card.copy(alpha = if (unread) (glass.cardAlpha + 0.08f).coerceAtMost(1f) else glass.cardAlpha))
+                                .let {
+                                    if (unread) it.border(1.dp, p.accent.copy(alpha = 0.55f), cardShape)
+                                    else it.border(1.dp, glass.glassBorderBrush(p), cardShape)
+                                }
+                                .combinedClickable(
+                                    interactionSource = interactionSource,
+                                    indication = LocalIndication.current,
+                                    onClick = { haptics?.tick(); vm.openChat(row) },
+                                    onLongClick = { haptics?.tick(); menu = true },
                                 )
-                                if (unread) {
-                                    Spacer(Modifier.width(6.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (row.running) {
+                                Dot(p.mint, pulse = true, size = 7)
+                                Spacer(Modifier.width(8.dp))
+                            } else if (unread) {
+                                Dot(p.accent, size = 7)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        "新",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = p.ink,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(p.accent)
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        row.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal,
+                                        color = p.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
+                                    if (unread) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            "新",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = p.ink,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(p.accent)
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
+                                if (!folder.isNullOrBlank()) {
+                                    Text(folder, style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            if (!folder.isNullOrBlank()) {
-                                Text(folder, style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(relativeTime(row.updatedAt), style = MaterialTheme.typography.labelMedium, color = if (unread) p.accent else p.muted)
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Text(relativeTime(row.updatedAt), style = MaterialTheme.typography.labelMedium, color = if (unread) p.accent else p.muted)
+                        SessionMenu(menu, { menu = false }, { onCopyId(row) })
                     }
                 }
             } else if (!state.busy) {
@@ -817,6 +849,7 @@ private fun WorkspaceDashboard(
 
 private class DrawerSessionActions(
     val open: (SessionRow) -> Unit,
+    val copyId: (SessionRow) -> Unit,
     val rename: (SessionRow) -> Unit,
     val fork: (SessionRow) -> Unit,
     val archive: (SessionRow) -> Unit,
@@ -926,6 +959,22 @@ private fun isSessionUnread(
     return seenAt == null || row.updatedAt > seenAt
 }
 
+@Composable
+private fun SessionMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onCopyId: () -> Unit,
+    otherItems: @Composable () -> Unit = {},
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = LocalPalette.current.cardHigh) {
+        MenuRow(Icons.copy, "复制 Session ID") {
+            onDismiss()
+            onCopyId()
+        }
+        otherItems()
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DrawerSessionRow(
@@ -942,7 +991,7 @@ private fun DrawerSessionRow(
     val p = LocalPalette.current
     val glass = LocalGlassStyle.current
     val interactionSource = remember { MutableInteractionSource() }
-    var menu by remember { mutableStateOf(false) }
+    var menu by remember(row.id) { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
     val bg = when {
         active -> p.accent.copy(alpha = if (glass.active) 0.20f else 0.16f)
@@ -1021,7 +1070,7 @@ private fun DrawerSessionRow(
                 Text(meta, style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = p.cardHigh) {
+        SessionMenu(menu, { menu = false }, { actions.copyId(row) }) {
             if (archived) {
                 MenuRow(Icons.unarchive, "恢复会话") { menu = false; actions.unarchive(row) }
             } else {

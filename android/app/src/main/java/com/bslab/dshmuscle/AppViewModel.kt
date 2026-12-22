@@ -483,6 +483,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var followReopenAttempts = 0
     private var workspaceReopenAttempts = 0
     private var foreground = true
+    private val lastReplyAlertBySession = mutableMapOf<String, Long>()
     private var pendingOpenSessionId: String? = null
     private var pendingOpenHostId: String? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -3217,7 +3218,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             allow = allow,
             alwaysForSession = false,
             fromNotification = true,
-            isKeyguardLocked = Notifier.isDeviceKeyguardLocked(app),
+            isKeyguardLocked = false,
             isModifyReject = isModifyReject,
         )
         return when (start) {
@@ -3660,16 +3661,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     "api-session/status" -> {
                         val id = args.optString(0)
                         val running = args.optBoolean(1)
+                        val wasRunning = _state.value.sessions.firstOrNull { it.id == id }?.running == true
                         _state.update { s -> s.copy(sessions = s.sessions.map { if (it.id == id) it.copy(running = running) else it }) }
-                        if (!running && !foreground && _state.value.chat?.sessionId == id) {
-                            Notifier.alert(
-                                context = app,
-                                title = "回复完成 · ${sessionTitle(id)}",
-                                text = "电脑已处理完这一轮",
-                                sessionId = id,
-                                hostId = approvals.currentHostId(),
-                                kind = NotificationAlertKind.REPLY,
-                            )
+                        if (!running && !foreground && (wasRunning || _state.value.chat?.sessionId == id)) {
+                            notifyTurnFinishedIfBackground(id)
                         }
                         syncLiveProgressNotification(force = true)
                     }
@@ -3943,7 +3938,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         allow = action.allow,
                         alwaysForSession = false,
                         fromNotification = true,
-                        isKeyguardLocked = Notifier.isDeviceKeyguardLocked(app),
+                        isKeyguardLocked = false,
                     )
                 ) {
                     is StartApprovalResult.Rejected -> start.reason
@@ -3957,7 +3952,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         is NotificationAction.Interrupt -> {
             val baseValid = approvals.validateInterrupt(
                 token = action.token,
-                isKeyguardLocked = Notifier.isDeviceKeyguardLocked(app),
+                isKeyguardLocked = false,
             )
             val capturedStartedAt = liveProgressStartedAt
             val valid = LiveTaskPolicy.validateScopedInterrupt(
@@ -3981,7 +3976,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         token = action.token,
                         baseValidation = approvals.validateInterrupt(
                             token = action.token,
-                            isKeyguardLocked = Notifier.isDeviceKeyguardLocked(app),
+                            isKeyguardLocked = false,
                         ),
                         activeSnapshot = currentLiveTaskSnapshot(),
                         currentLiveSessionId = liveProgressSessionId,
@@ -4008,6 +4003,32 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     }
                 }
                 ApprovalDecisionResult.ACCEPTED
+            }
+        }
+        is NotificationAction.Reply -> {
+            val sid = action.sessionId.trim()
+            val body = action.text.trim()
+            val currentHost = approvals.currentHostId()
+            when {
+                sid.isBlank() || body.isBlank() -> ApprovalDecisionResult.INVALID_TOKEN
+                _state.value.link != Link.Online -> ApprovalDecisionResult.NO_ACTIVE_CONNECTION
+                !action.hostId.isNullOrBlank() && currentHost != null && action.hostId != currentHost ->
+                    ApprovalDecisionResult.WRONG_HOST
+                else -> {
+                    launchSafe {
+                        runCatching {
+                            api.prompt(
+                                sid,
+                                body,
+                                emptyList(),
+                                emptyList(),
+                                steer = false,
+                                requestId = java.util.UUID.randomUUID().toString(),
+                            )
+                        }
+                    }
+                    ApprovalDecisionResult.ACCEPTED
+                }
             }
         }
     }
@@ -4056,7 +4077,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             state.link != Link.Online ||
             !LiveTaskPolicy.isValidTaskKey(currentHostId, currentGen, activeId)
         ) {
+            val finishedSid = if (activeId == null && state.link == Link.Online) liveProgressSessionId else null
             resetLiveProgressState(clearNotification = true, expectedGen = currentGen)
+            if (!finishedSid.isNullOrBlank() && !foreground) {
+                notifyTurnFinishedIfBackground(finishedSid)
+            }
             return
         }
 
@@ -5670,23 +5695,57 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun onFollowFrame(value: JSONObject) {
         val wasRunning = engine.running
         var inboxChanged = false
+        var sawTurnEnd = false
         when (value.optString("type")) {
             "snapshot" -> engine.snapshot(value)
             "event" -> value.optJSONObject("event")?.let { ev ->
-                if (ev.optString("type") == "agent/inbox/spliced") inboxChanged = true
+                val evType = ev.optString("type")
+                if (evType == "agent/inbox/spliced") inboxChanged = true
+                if (evType == "turn/end") sawTurnEnd = true
                 engine.event(ev)
             }
             "assistant-stream" -> value.optJSONObject("frame")?.let(engine::stream)
         }
         publish()
+        val turnEnded = sawTurnEnd || (wasRunning && !engine.running)
         // Model, usage, inbox and todos change per turn: refresh once it settles or when queue mutates.
-        if ((wasRunning && !engine.running) || inboxChanged) {
-            if (wasRunning && !engine.running) speechAndSound.playCue(SoundCue.Done)
+        if (turnEnded || inboxChanged) {
+            if (turnEnded) speechAndSound.playCue(SoundCue.Done)
             _state.value.chat?.let {
                 viewModelScope.launch { refreshProjections(it.sessionId) }
-                if (wasRunning && !engine.running) scheduleGhostPostTurnRefresh(it.sessionId)
+                if (turnEnded) {
+                    scheduleGhostPostTurnRefresh(it.sessionId)
+                    notifyTurnFinishedIfBackground(it.sessionId)
+                }
             }
         }
+    }
+
+    private fun notifyTurnFinishedIfBackground(sessionId: String) {
+        if (foreground || sessionId.isBlank()) return
+        val now = System.currentTimeMillis()
+        val prev = lastReplyAlertBySession[sessionId] ?: 0L
+        if (now - prev < 4_000L) return
+        lastReplyAlertBySession[sessionId] = now
+        val replyPreview = if (_state.value.chat?.sessionId == sessionId) {
+            _state.value.chat?.rows
+                ?.lastOrNull { it is ChatItem.Assistant && it.text.isNotBlank() }
+                ?.let { (it as ChatItem.Assistant).text }
+                ?.replace(Regex("```[\\s\\S]*?```"), "[代码]")
+                ?.replace(Regex("\\s+"), " ")
+                ?.trim()
+                ?.take(120)
+        } else {
+            null
+        }
+        Notifier.alert(
+            context = app,
+            title = "回复完成 · ${sessionTitle(sessionId)}",
+            text = replyPreview?.ifBlank { null } ?: "电脑已处理完这一轮，点此查看回复",
+            sessionId = sessionId,
+            hostId = approvals.currentHostId(),
+            kind = NotificationAlertKind.REPLY,
+        )
     }
 
     // ---- Reconnect ------------------------------------------------------------

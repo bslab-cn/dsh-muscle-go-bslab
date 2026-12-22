@@ -11,8 +11,8 @@
 
 <sub><em>Formerly <code>dsh-muscle-go</code>, renamed to <code>dsh-muscle-go-bslab</code> to align with the BSLab <code>-bslab</code> suite. Old links redirect automatically, and Android package ID <code>com.bslab.dshmuscle</code> stays unchanged for seamless in-place upgrades.</em></sub>
 
-<h3>6.2 MiB pure native vs typical 200–300 MB cross-platform shells — fast links, instant sessions, full-speed pulls &amp; built-in live Mac secondary screen.</h3>
-<p>Just <strong>6.2 MiB APK</strong> (<strong>8.2 MiB unzipped</strong>). Instant reconnect with no endless spinners, instant long-session loads, full-speed WAN file pulls limited only by your relay bandwidth, direct in-app viewing for every deliverable, <strong>built-in live desktop secondary screen (multi-monitor, direct touch/trackpad, circle-to-ask AI, voice control &amp; remote sleep/lock)</strong>, and instant camera/audio capture. Free, open source, end-to-end encrypted, zero telemetry.</p>
+<h3>6.0 MB pure native vs typical 200–300 MB cross-platform shells — fast links, instant sessions, full-speed pulls &amp; built-in live Mac secondary screen.</h3>
+<p>Just <strong>6.0 MB APK</strong> (<strong>7.8 MB unzipped</strong>). Instant reconnect with no endless spinners, instant long-session loads, full-speed WAN file pulls limited only by your relay bandwidth, direct in-app viewing for every deliverable, <strong>built-in live desktop secondary screen (multi-monitor, direct touch/trackpad, circle-to-ask AI, voice control &amp; remote sleep/lock)</strong>, and instant camera/audio capture. Free, open source, end-to-end encrypted, zero telemetry.</p>
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
@@ -21,7 +21,7 @@
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases">
     <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go-bslab/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
   </a>
-  <img src="https://img.shields.io/badge/APK-6.2%20MiB-34d399?style=for-the-badge" alt="APK Size 6.2 MiB" />
+  <img src="https://img.shields.io/badge/APK-6.0%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.0 MB" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-AGPL--3.0-f59e0b?style=for-the-badge" alt="AGPL-3.0" />
@@ -31,7 +31,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v1.2.14)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v1.2.8)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK" />
   </a>
   &nbsp;
   <a href="deploy/README.md">
@@ -42,12 +42,6 @@
 </div>
 
 ---
-
-## What's new in 1.2.14
-
-Choose answers independently and submit them together. Open Markdown and text files in the app, export full conversations, and resume interrupted downloads. The compact composer keeps drafts and multiline input. Approvals are available in notifications and the home screen widget. The optional floating capsule shows progress over other apps.
-
-To restart desktop DSH from your phone, first update the [desktop plugin to 0.13.0 or later](https://github.com/bslab-cn/dsh-quota-gemini-bslab/releases/tag/v0.13.0). Older versions may close DSH without reopening it. Try the first restart while you have access to the computer.
 
 ## Live Android Demo & Screenshots
 
@@ -73,7 +67,7 @@ Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. 
 6. **Blind chat with no desktop screen** — whenever you need to inspect a desktop window, dismiss a dialog, or circle a UI bug for your AI, you have to juggle a separate remote-desktop app;
 7. **Clunky field capture** when you want to snap a photo, shoot a quick video, or send raw audio straight into the active session.
 
-**DSH Muscle Go -bslab** drops the cross-platform shell completely — shipping as a **6.2 MiB native APK (8.2 MiB unzipped)** focused purely on fast, dependable daily work.
+**DSH Muscle Go -bslab** drops the cross-platform shell completely — shipping as a **6.0 MB native APK (7.8 MB unzipped)** focused purely on fast, dependable daily work.
 
 ---
 
@@ -81,7 +75,7 @@ Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. 
 
 | Everyday Scenario | Typical Cross-Platform Shell | With DSH Muscle Go -bslab |
 | :--- | :--- | :--- |
-| **1. Footprint & Launch** | 200–300 MB heavy shell, slow boot, high RAM | **6.2 MiB APK (8.2 MiB unzipped)** — tens of times smaller, instant startup, minimal memory footprint |
+| **1. Footprint & Launch** | 200–300 MB heavy shell, slow boot, high RAM | **6.0 MB APK (7.8 MB unzipped)** — tens of times smaller, instant startup, minimal memory footprint |
 | **2. Connection Stability** | Endless spinners on reconnect or thread switch | **Connects fast and stays alive** — switch sessions or return from background and keep working; swap freely between LAN, Tailscale, and self-hosted relays |
 | **3. Long Sessions** | Multi-turn threads lag or time out on open | **Long sessions open instantly** — read the latest output and send prompts right away, load older history on demand |
 | **4. Remote File Pulls** | Stalls on cellular / WAN networks | **Saturates your relay's real bandwidth over WAN** (as fast as your relay can push), and automatically shifts to full-speed LAN on the same Wi-Fi; supports 50 MB transfers with instant cancel |

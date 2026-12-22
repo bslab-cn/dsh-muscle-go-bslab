@@ -191,6 +191,10 @@ object QuickApprovalPolicy {
     fun formatProgressTitle(done: Int, total: Int): String =
         if (isSafeProgressCountValid(done, total)) "任务执行中 · $done/$total" else "任务执行中"
 
+    /** Ultra-short chip label for Android 16 promoted ongoing / status bar capsules. */
+    fun formatProgressShortChip(done: Int, total: Int): String =
+        if (isSafeProgressCountValid(done, total)) "$done/$total" else "运行中"
+
     /** Count-only progress notification body (no details or snippets). */
     fun formatProgressBody(done: Int, total: Int): String =
         if (isSafeProgressCountValid(done, total)) {

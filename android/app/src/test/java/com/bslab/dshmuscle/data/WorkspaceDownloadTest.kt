@@ -371,13 +371,13 @@ class WorkspaceDownloadTest {
 
     @Test
     fun lanTicketAndResponseValidationRejectMismatchAndPartialResponses() {
-        val zeroTicket = LanTicket.parse("""{"ok":true,"size":0,"urls":["http://192.168.1.10:8080/a"]}""")
+        val zeroTicket = LanTicket.parse("""{"ok":true,"size":0,"urls":["http://192.168.1.2:8080/a"]}""")
         assertNotNull(zeroTicket)
         assertEquals(0L, zeroTicket!!.expectedSize)
 
-        assertNull(LanTicket.parse("""{"ok":true,"size":-1,"urls":["http://192.168.1.10:8080/a"]}"""))
-        assertNull(LanTicket.parse("""{"ok":true,"size":"bad","urls":["http://192.168.1.10:8080/a"]}"""))
-        assertNull(LanTicket.parse("""{"ok":false,"size":10,"urls":["http://192.168.1.10:8080/a"]}"""))
+        assertNull(LanTicket.parse("""{"ok":true,"size":-1,"urls":["http://192.168.1.2:8080/a"]}"""))
+        assertNull(LanTicket.parse("""{"ok":true,"size":"bad","urls":["http://192.168.1.2:8080/a"]}"""))
+        assertNull(LanTicket.parse("""{"ok":false,"size":10,"urls":["http://192.168.1.2:8080/a"]}"""))
 
         assertFalse(LanDownloadValidator.validateResponse(206, 100L, 50L, null).accepted)
         assertFalse(LanDownloadValidator.validateResponse(200, 100L, 100L, "gzip").accepted)

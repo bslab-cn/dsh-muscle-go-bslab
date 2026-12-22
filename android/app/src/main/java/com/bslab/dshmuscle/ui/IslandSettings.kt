@@ -1,10 +1,10 @@
 package com.bslab.dshmuscle.ui
 
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,17 +25,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -46,71 +38,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bslab.dshmuscle.LiveTaskHub
-import com.bslab.dshmuscle.LocalIslandHost
-import com.bslab.dshmuscle.WhaleCapsuleView
-import kotlin.math.roundToInt
-import kotlinx.coroutines.delay
-
-private const val DEFAULT_CAPSULE_OFFSET_DP = 4
-
-private data class CapsulePreviewStep(
-    val done: Int,
-    val total: Int,
-    val pending: Int,
-    val label: String,
-    val bindToken: Int = 0,
-)
+import com.bslab.dshmuscle.Notifier
 
 @Composable
-internal fun IslandSettings() {
+internal fun NotificationSettings() {
     val p = LocalPalette.current
     val haptics = LocalHaptics.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var expanded by rememberSaveable { mutableStateOf(false) }
-    var allowed by remember(context) { mutableStateOf(LocalIslandHost.isAllowed(context)) }
-    var enabled by remember(context) { mutableStateOf(LocalIslandHost.isEnabled(context)) }
+    var notifEnabled by remember(context) { mutableStateOf(areNotificationsReady(context)) }
     var systemSummary by remember(context) { mutableStateOf(LiveTaskHub.systemSummary(context)) }
-    var savedOffsetDp by remember(context) {
-        mutableIntStateOf(LocalIslandHost.offsetDp(context).coerceIn(0, 72))
-    }
-    var offsetDraft by remember(context) { mutableIntStateOf(savedOffsetDp) }
-    var isDraggingOffset by remember { mutableStateOf(false) }
-    var inlineHint by remember { mutableStateOf<String?>(null) }
+    var statusFeedback by remember { mutableStateOf<String?>(null) }
 
-    var previewRunId by remember { mutableIntStateOf(0) }
-    var isPreviewPlaying by remember { mutableStateOf(false) }
-    var previewStep by remember {
-        mutableStateOf(CapsulePreviewStep(done = 1, total = 3, pending = 0, label = "1/3"))
-    }
-    var previewHint by remember { mutableStateOf<String?>(null) }
-
-    fun refreshStatus(fromUser: Boolean = false) {
-        val currentAllowed = LocalIslandHost.isAllowed(context)
-        val currentEnabled = LocalIslandHost.isEnabled(context)
-        allowed = currentAllowed
-        enabled = currentEnabled
-        if (currentAllowed) inlineHint = null
+    fun refreshStatus() {
+        notifEnabled = areNotificationsReady(context)
         systemSummary = LiveTaskHub.systemSummary(context)
-        if (!isDraggingOffset) {
-            val currentOffset = LocalIslandHost.offsetDp(context).coerceIn(0, 72)
-            savedOffsetDp = currentOffset
-            offsetDraft = currentOffset
-        }
-        if (fromUser && currentAllowed && currentEnabled) {
-            LocalIslandHost.refresh()
-        }
     }
 
-    val currentRefreshOnResume by rememberUpdatedState<() -> Unit> { refreshStatus(fromUser = false) }
+    val currentRefreshOnResume by rememberUpdatedState<() -> Unit> { refreshStatus() }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -121,10 +73,10 @@ internal fun IslandSettings() {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val (statusBadgeText, statusBadgeColor) = when {
-        enabled && allowed -> "已开启" to p.mint
-        enabled && !allowed -> "权限已撤销" to p.amber
-        else -> "未开启" to p.muted
+    val (statusBadgeText, statusBadgeColor) = if (notifEnabled) {
+        "已开启" to p.mint
+    } else {
+        "未开启" to p.amber
     }
 
     Column(
@@ -142,22 +94,16 @@ internal fun IslandSettings() {
                 .clip(RoundedCornerShape(10.dp))
                 .clickable {
                     haptics?.tick()
-                    val nextExpanded = !expanded
-                    if (!nextExpanded) {
-                        previewRunId = 0
-                        isPreviewPlaying = false
-                        previewHint = null
-                        previewStep = CapsulePreviewStep(done = 1, total = 3, pending = 0, label = "1/3")
-                    }
-                    expanded = nextExpanded
+                    expanded = !expanded
+                    if (expanded) refreshStatus()
                 }
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("鲸尾胶囊", style = MaterialTheme.typography.titleMedium, color = p.text)
+                Text("通知与锁屏提醒", style = MaterialTheme.typography.titleMedium, color = p.text)
                 Text(
-                    "在桌面查看进度和待办",
+                    "实时进度、锁屏快捷审批与回复提醒",
                     style = MaterialTheme.typography.labelMedium,
                     color = p.muted,
                 )
@@ -175,369 +121,102 @@ internal fun IslandSettings() {
             Spacer(Modifier.width(4.dp))
             Icon(
                 if (expanded) Icons.collapse else Icons.expand,
-                contentDescription = if (expanded) "收起鲸尾胶囊设置" else "展开鲸尾胶囊设置",
+                contentDescription = if (expanded) "收起通知设置" else "展开通知设置",
                 tint = p.muted,
                 modifier = Modifier.size(20.dp),
             )
         }
 
         AnimatedVisibility(visible = expanded) {
-            val triggerPreview by rememberUpdatedState<() -> Unit> {
-                haptics?.tick()
-                previewRunId += 1
-            }
-            val onPreviewDismiss by rememberUpdatedState<() -> Unit> {
-                haptics?.tick()
-                previewHint = "长按可隐藏当前任务的胶囊"
-            }
-
-            LaunchedEffect(previewRunId) {
-                if (previewRunId <= 0) return@LaunchedEffect
-                isPreviewPlaying = true
-                previewHint = null
-                try {
-                    previewStep = CapsulePreviewStep(1, 3, 0, "1/3", bindToken = previewRunId * 10 + 1)
-                    delay(700L)
-                    previewStep = CapsulePreviewStep(2, 3, 0, "2/3", bindToken = previewRunId * 10 + 2)
-                    delay(1100L)
-                    previewStep = CapsulePreviewStep(2, 3, 1, "1项待确认", bindToken = previewRunId * 10 + 3)
-                    delay(1400L)
-                    previewStep = CapsulePreviewStep(1, 3, 0, "1/3", bindToken = previewRunId * 10 + 4)
-                    previewHint = "试播结束，可再次轻点胶囊"
-                } finally {
-                    isPreviewPlaying = false
-                }
-            }
-
             Column(
                 Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 HorizontalDivider(color = p.stroke)
 
-                // Local motion preview (no real notification or window)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("系统通知通道状态", style = MaterialTheme.typography.bodyMedium, color = p.text)
                     Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("鲸尾动效", style = MaterialTheme.typography.bodyMedium, color = p.text)
-                        Text(
-                            "本地预览",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.amber,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(p.amber.copy(alpha = 0.14f))
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-
-                    Column(
                         Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(p.ink)
-                            .border(1.dp, p.stroke, RoundedCornerShape(14.dp))
-                            .padding(horizontal = 12.dp, vertical = 14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AndroidView(
-                            modifier = Modifier
-                                .width(212.dp)
-                                .height(44.dp),
-                            factory = { ctx ->
-                                WhaleCapsuleView(ctx).apply {
-                                    onOpen = { triggerPreview() }
-                                    onDismiss = { onPreviewDismiss() }
-                                    bind(previewStep.done, previewStep.total, previewStep.pending)
-                                    tag = previewStep
-                                }
-                            },
-                            update = { view ->
-                                view.onOpen = { triggerPreview() }
-                                view.onDismiss = { onPreviewDismiss() }
-                                if (view.tag != previewStep) {
-                                    view.tag = previewStep
-                                    view.bind(previewStep.done, previewStep.total, previewStep.pending)
-                                }
-                            },
-                            onRelease = { view ->
-                                view.onOpen = null
-                                view.onDismiss = null
-                                view.tag = null
-                            },
-                        )
-
-                        Text(
-                            previewHint ?: if (previewStep.pending > 0) "琥珀色表示有操作待确认" else "任务进度  ${previewStep.label}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.muted,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            "试播不会发送请求，也不需要授权。",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.muted,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        OutlinedButton(
-                            onClick = { triggerPreview() },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, p.stroke),
-                        ) {
-                            Icon(Icons.play, null, tint = p.accent, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                if (isPreviewPlaying) "重新试播" else "试播",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = p.accent,
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = p.stroke)
-
-                // System live notification status (distinct from optional floating capsule)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("系统实时通知", style = MaterialTheme.typography.bodyMedium, color = p.text)
-                        Row(
-                            Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(p.accent.copy(alpha = 0.14f))
-                                .clickable {
-                                    haptics?.tick()
-                                    refreshStatus(fromUser = true)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.refresh, null, tint = p.accent, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("刷新状态", style = MaterialTheme.typography.labelMedium, color = p.accent)
-                        }
-                    }
-
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(p.cardHigh.copy(alpha = 0.65f))
-                            .border(1.dp, p.stroke, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            systemSummary.ifBlank { "暂未获取到系统实时通知状态" },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.text,
-                        )
-                    }
-
-                    Text(
-                        "Android 16 及以上可显示当前会话的任务进度。顶部样式由手机系统决定。",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.muted,
-                    )
-
-                    SystemCountdown()
-                }
-
-                HorizontalDivider(color = p.stroke)
-
-                // Optional floating capsule (default off, manual authorization only)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("悬浮胶囊（可选）", style = MaterialTheme.typography.bodyMedium, color = p.text)
-                            val subtitle = when {
-                                enabled && allowed -> "已开启 · 悬浮窗权限已授予"
-                                enabled && !allowed -> "权限已撤销，当前不会显示悬浮胶囊"
-                                allowed -> "已授权，打开右侧开关即可使用"
-                                else -> "请先允许显示在其他应用上层"
-                            }
-                            val subtitleColor = when {
-                                enabled && allowed -> p.mint
-                                enabled && !allowed -> p.amber
-                                else -> p.muted
-                            }
-                            Text(subtitle, style = MaterialTheme.typography.labelMedium, color = subtitleColor)
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Switch(
-                            checked = allowed && enabled,
-                            onCheckedChange = { target ->
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(p.accent.copy(alpha = 0.14f))
+                            .clickable {
                                 haptics?.tick()
-                                if (target) {
-                                    val nowAllowed = LocalIslandHost.isAllowed(context)
-                                    allowed = nowAllowed
-                                    if (nowAllowed) {
-                                        LocalIslandHost.setEnabled(context, true)
-                                        enabled = LocalIslandHost.isEnabled(context)
-                                        inlineHint = null
-                                    } else {
-                                        inlineHint = "点下方按钮，选择 DSH Muscle Go 并授权，再回来开启。"
-                                    }
-                                } else {
-                                    LocalIslandHost.setEnabled(context, false)
-                                    enabled = LocalIslandHost.isEnabled(context)
-                                    inlineHint = null
-                                }
-                            },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = p.ink,
-                                checkedTrackColor = p.accent,
-                            ),
-                        )
-                    }
-
-                    if (enabled && !allowed) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(p.amber.copy(alpha = 0.12f))
-                                .border(1.dp, p.amber.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "悬浮窗权限未授予或已撤销，胶囊已暂停显示。可重新授权，或直接关闭。",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = p.amber,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(
-                                onClick = {
-                                    haptics?.tick()
-                                    LocalIslandHost.setEnabled(context, false)
-                                    enabled = LocalIslandHost.isEnabled(context)
-                                    inlineHint = null
-                                },
-                            ) {
-                                Text("关闭", style = MaterialTheme.typography.labelMedium, color = p.amber)
+                                refreshStatus()
                             }
-                        }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.refresh, null, tint = p.accent, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("刷新状态", style = MaterialTheme.typography.labelMedium, color = p.accent)
                     }
+                }
 
-                    inlineHint?.let { hint ->
-                        Text(hint, style = MaterialTheme.typography.labelMedium, color = p.amber)
-                    }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(p.cardHigh.copy(alpha = 0.65f))
+                        .border(1.dp, p.stroke, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        systemSummary.ifBlank { "暂未获取到系统通知状态" },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.text,
+                    )
+                }
 
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedButton(
                         onClick = {
                             haptics?.tick()
-                            inlineHint = openOverlayPermissionSettings(context)
+                            val ok = Notifier.sendTestNotification(context)
+                            statusFeedback = if (ok) {
+                                "已发送测试通知，下拉或锁屏可直接点击按钮验证。"
+                            } else {
+                                "通知权限未开启，请先前往系统通知设置授权。"
+                            }
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, p.stroke),
                     ) {
-                        Text(
-                            if (allowed) "管理悬浮窗权限" else "前往授权悬浮窗",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.accent,
-                        )
+                        Text("发送测试通知", style = MaterialTheme.typography.labelMedium, color = p.accent)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptics?.tick()
+                            statusFeedback = openAppNotificationSettings(context)
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, p.stroke),
+                    ) {
+                        Text("系统通知设置", style = MaterialTheme.typography.labelMedium, color = p.accent)
                     }
                 }
 
-                HorizontalDivider(color = p.stroke)
-
-                // Top offset height adjustment (saved only when drag finishes)
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("距状态栏下沿", style = MaterialTheme.typography.bodyMedium, color = p.text)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (offsetDraft != DEFAULT_CAPSULE_OFFSET_DP) {
-                                Text(
-                                    "恢复默认",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = p.accent,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            haptics?.tick()
-                                            offsetDraft = DEFAULT_CAPSULE_OFFSET_DP
-                                            savedOffsetDp = DEFAULT_CAPSULE_OFFSET_DP
-                                            LocalIslandHost.setOffsetDp(context, DEFAULT_CAPSULE_OFFSET_DP)
-                                        }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                                )
-                            }
-                            Text(
-                                "${offsetDraft} dp",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = p.muted,
-                            )
-                        }
-                    }
-
-                    Slider(
-                        value = offsetDraft.toFloat(),
-                        onValueChange = { raw ->
-                            isDraggingOffset = true
-                            offsetDraft = raw.roundToInt().coerceIn(0, 72)
-                        },
-                        onValueChangeFinished = {
-                            isDraggingOffset = false
-                            val next = offsetDraft.coerceIn(0, 72)
-                            if (next != savedOffsetDp) {
-                                LocalIslandHost.setOffsetDp(context, next)
-                                savedOffsetDp = next
-                            }
-                        },
-                        valueRange = 0f..72f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = p.accent,
-                            activeTrackColor = p.accent,
-                            inactiveTrackColor = p.cardHigh,
-                        ),
-                    )
-
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("0 dp", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                        Text("默认 4 dp", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                        Text("72 dp", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                    }
+                statusFeedback?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.labelMedium, color = p.amber)
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                    "手机解锁并连接电脑后，离开应用即可查看任务或待办。轻点打开，长按隐藏本次。",
+                        "切后台或息屏时，执行进度可直接在通知栏查看并点「中断执行」；工具审批可直接点「同意一次 / 拒绝 / 修改」。",
                         style = MaterialTheme.typography.labelMedium,
                         color = p.muted,
                     )
                     Text(
-                    "悬浮胶囊由 DSH 显示。开启后，系统仍会保留普通通知。",
+                        "若锁屏未展开详情，请在系统通知设置中确认开启「锁屏通知」与「显示通知内容」。",
                         style = MaterialTheme.typography.labelMedium,
                         color = p.muted,
                     )
@@ -547,11 +226,15 @@ internal fun IslandSettings() {
     }
 }
 
-private fun openOverlayPermissionSettings(context: Context): String? {
-    val intent = Intent(
-        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-        Uri.parse("package:${context.packageName}"),
-    ).apply {
+private fun areNotificationsReady(context: Context): Boolean {
+    if (!Notifier.canPost(context)) return false
+    val nm = context.getSystemService(NotificationManager::class.java) ?: return false
+    return runCatching { nm.areNotificationsEnabled() }.getOrDefault(false)
+}
+
+private fun openAppNotificationSettings(context: Context): String? {
+    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
         if (context !is Activity) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -560,10 +243,10 @@ private fun openOverlayPermissionSettings(context: Context): String? {
         context.startActivity(intent)
         null
     } catch (_: ActivityNotFoundException) {
-        "当前系统不支持直接打开悬浮窗授权页，请在系统设置中手动管理。"
+        "当前系统不支持直接跳转通知设置，请在系统设置 → 应用管理中手动开启。"
     } catch (_: SecurityException) {
-        "系统限制了跳转授权页，请在系统设置 → 应用管理中手动开启悬浮窗权限。"
+        "系统限制了跳转通知设置，请在系统设置 → 应用管理中手动开启。"
     } catch (_: Exception) {
-        "打开悬浮窗权限设置失败，请稍后重试或前往系统设置手动管理。"
+        "打开系统通知设置失败，请稍后重试。"
     }
 }

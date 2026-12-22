@@ -310,7 +310,7 @@ private fun AssistantBubble(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     when {
-                        tool != null -> "准备调用 $tool"
+                        tool != null -> preparingToolLabel(tool)
                         text.isEmpty() && reasoning.isNotEmpty() -> "思考中"
                         text.isEmpty() -> "等待模型"
                         else -> "输出中"
@@ -782,16 +782,29 @@ private data class ResolvedTool(
     val summary: String,
     val innerArgs: String,
     val isAgy: Boolean,
+    val category: String = displayName,
+    val failed: Boolean = false,
 )
 
-private fun resolveToolStep(name: String, arguments: String): ResolvedTool {
+private fun String.toolKey() = substringAfterLast("__").substringAfterLast('/').trim().lowercase()
+
+private fun preparingToolLabel(name: String) = when (name.toolKey()) {
+    "omni_tool" -> "正在同步操作记录"
+    "agy_tool", "" -> "准备下一步…"
+    else -> "准备${friendlyToolLabel(name)}…"
+}
+
+private fun resolveToolStep(step: ChatItem.Tool): ResolvedTool {
+    val name = step.name
+    val arguments = step.arguments
     val root = runCatching { JSONObject(arguments) }.getOrNull()
     var realTool = name
     var inputObj: JSONObject? = root
     var isAgy = name.equals("agy_tool", ignoreCase = true)
+    val isOmni = name.toolKey() == "omni_tool"
 
-    if (isAgy && root != null) {
-        val innerTool = root.optString("tool").trim()
+    if ((isOmni || isAgy) && root != null) {
+        val innerTool = (root.opt("tool") as? String).orEmpty().trim()
         if (innerTool.isNotEmpty()) realTool = innerTool
         val rawInput = root.opt("input")
         inputObj = when (rawInput) {
@@ -799,9 +812,10 @@ private fun resolveToolStep(name: String, arguments: String): ResolvedTool {
             is String -> runCatching { JSONObject(rawInput) }.getOrNull()
             else -> null
         } ?: root
-        // Unwrap MCP bridge calls inside agy_tool
-        if (realTool.equals("call_mcp_tool", ignoreCase = true) || realTool.equals("callMcpTool", ignoreCase = true)) {
-            val mcpTool = inputObj.optString("ToolName").ifBlank { inputObj.optString("tool_name").ifBlank { inputObj.optString("toolName") } }
+        // A recorded step can itself be a call through an MCP bridge.
+        if (realTool.toolKey() in setOf("call_mcp_tool", "callmcptool", "mcptoolcall", "dynamictoolcall")) {
+            val mcpTool = inputObj.optString("ToolName").ifBlank { inputObj.optString("tool_name") }
+                .ifBlank { inputObj.optString("toolName") }.ifBlank { inputObj.optString("tool") }
             if (mcpTool.isNotBlank()) realTool = mcpTool
             val inner = inputObj.opt("Arguments") ?: inputObj.opt("arguments") ?: inputObj.opt("args")
             if (inner is JSONObject) inputObj = inner
@@ -816,25 +830,101 @@ private fun resolveToolStep(name: String, arguments: String): ResolvedTool {
         }
     }
 
-    val summary = extractToolSummary(inputObj, root, arguments)
-    val label = friendlyToolLabel(realTool)
     val innerArgsStr = inputObj?.toString() ?: arguments
-    return ResolvedTool(label, realTool, summary, innerArgsStr, isAgy)
+    if (isOmni) {
+        val input = inputObj ?: JSONObject()
+        val key = realTool.toolKey()
+        val browser = realTool.contains("browseros", ignoreCase = true)
+        val command = key in setOf("commandexecution", "exec_command", "run_command", "execute_command", "bash", "shell", "sh", "pwsh")
+        val label = when {
+            browser -> browserAction(key, input.optString("kind"))
+            command -> commandAction(input.optString("command").ifBlank { input.optString("cmd") })
+            else -> friendlyToolLabel(realTool)
+        }
+        val category = when {
+            browser -> "网页操作"
+            command -> "本机命令"
+            else -> label
+        }
+        // Omni may return a successful replay containing an error from the original tool.
+        val failed = step.failed || step.result?.startsWith("[工具返回异常 · ") == true ||
+            (key == "commandexecution" && input.optInt("exitCode", 0) != 0)
+        return ResolvedTool(label, realTool, recordedTarget(input), innerArgsStr, false, category, failed)
+    }
+    return ResolvedTool(friendlyToolLabel(realTool), realTool, extractToolSummary(inputObj, root, arguments),
+        innerArgsStr, isAgy, failed = step.failed)
+}
+
+private fun browserAction(tool: String, kind: String) = when (if (tool == "act") kind.lowercase() else tool) {
+    "snapshot" -> "读取网页"
+    "screenshot" -> "网页截图"
+    "run" -> "运行网页脚本"
+    "navigate", "open", "new_page" -> "打开网页"
+    "click", "dblclick" -> "点击网页"
+    "hover" -> "悬停查看"
+    "type", "fill" -> "填写网页"
+    "scroll" -> "滚动网页"
+    "upload" -> "上传文件"
+    "download" -> "下载文件"
+    "tabs", "list_pages" -> "查看标签页"
+    else -> "操作网页"
+}
+
+// Describe the program without putting shell arguments, prompts or URLs on the card.
+private val shellPrefix = Regex("""^(?:\S*/)?(?:bash|zsh|sh)\s+-[a-z]*c\s+['"]?""")
+private val mediaProgram = Regex("""(?:^|[;\n]|&&|\|\|)\s*['"]?(?:[^\s;&|]*/)?(ffmpeg|ffprobe)['"]?(?=\s|$)""")
+
+private fun commandAction(raw: String): String {
+    val command = raw.take(2048).trimStart().replaceFirst(shellPrefix, "")
+    return when (mediaProgram.find(command)?.groupValues?.get(1)) {
+        "ffprobe" -> "查看媒体信息"
+        "ffmpeg" -> if ("-frames:v " in command) "提取视频帧" else "处理音视频"
+        else -> when (command.substringBefore(' ').substringAfterLast('/').trim('\'', '"')) {
+            "ls", "tree" -> "查看目录"
+            "cat", "head", "tail" -> "读取文件"
+            "find", "fd" -> "查找文件"
+            "grep", "rg" -> "搜索内容"
+            "shasum", "sha256sum", "md5", "cmp" -> "校验文件"
+            "python", "python3", "node" -> "运行脚本"
+            "git" -> "版本管理"
+            else -> "执行命令"
+        }
+    }
+}
+
+private fun recordedTarget(input: JSONObject): String {
+    val paths = input.optJSONArray("paths")
+    val changes = input.optJSONArray("changes")
+    val first = paths?.optString(0)?.takeIf { it.isNotBlank() }
+        ?: changes?.optJSONObject(0)?.optString("path")?.takeIf { it.isNotBlank() }
+        ?: listOf("file_path", "path", "file", "TargetFile", "AbsolutePath")
+            .firstNotNullOfOrNull { (input.opt(it) as? String)?.takeIf(String::isNotBlank) }
+        ?: return ""
+    val count = paths?.length() ?: changes?.length() ?: 1
+    if ("://" in first || '\n' in first) return ""
+    val file = first.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').take(60)
+    return if (count > 1) "$file 等 $count 个文件" else file
 }
 
 private fun friendlyToolLabel(tool: String): String {
-    val clean = tool.substringAfterLast("__").lowercase()
+    val clean = tool.toolKey()
     return when (clean) {
+        "omni_tool", "", "tool" -> "其他操作"
+        "mcptoolcall", "dynamictoolcall", "call_mcp_tool" -> "调用外部工具"
+        "filechange" -> "修改文件"
+        "view_image", "viewimage" -> "查看图片"
+        "imagegeneration", "image_gen", "agy_image" -> "生成图片"
         "read_file", "read", "view_file", "open_file" -> "读文件"
         "edit_file", "edit", "replace_file_content", "multi_replace_file_content", "apply_patch" -> "改文件"
         "write_file", "write", "write_to_file", "create_file" -> "写文件"
         "delete_file", "remove_file" -> "删文件"
-        "run_command", "execute_command", "bash", "sh", "shell", "pwsh" -> "执行命令"
+        "commandexecution", "exec_command", "run_command", "execute_command", "bash", "sh", "shell", "pwsh" -> "执行命令"
         "grep_search", "grep", "search_file_content", "ops_grep" -> "搜索代码"
         "find_by_name", "glob", "search_files" -> "查找文件"
         "list_dir", "ls", "list_directory" -> "列目录"
-        "search_web", "web_search" -> "联网搜索"
-        "update_steps", "todo_write" -> "更新进度"
+        "search_web", "web_search", "websearch" -> "联网搜索"
+        "web_fetch", "webfetch" -> "读取网页"
+        "update_steps", "todo_write", "todowrite", "update_plan" -> "更新进度"
         "invoke_subagent" -> "子代理"
         "agy_tool" -> "AGY 工具"
         else -> clean.replace('_', ' ').take(22)
@@ -887,32 +977,54 @@ fun ToolGroupCard(
     val p = LocalPalette.current
     val haptics = LocalHaptics.current
     val groupKey = tools.firstOrNull()?.key ?: "pending-${pendingTool.orEmpty()}"
-    var open by rememberSaveable(groupKey) { mutableStateOf(false) }
+    var open by rememberSaveable(groupKey) { mutableStateOf<Boolean?>(null) }
     var expandedStepKey by remember(groupKey) { mutableStateOf<String?>(null) }
 
-    val resolved = remember(tools) { tools.map { it to resolveToolStep(it.name, it.arguments) } }
-    val running = tools.any { !it.done } || pendingTool != null || isActiveTail
+    val resolved = remember(tools) { tools.map { it to resolveToolStep(it) } }
+    val hasOmni = tools.any { it.name.toolKey() == "omni_tool" } || pendingTool?.toolKey() == "omni_tool"
     val hasAgy = resolved.any { it.second.isAgy } || pendingTool.equals("agy_tool", ignoreCase = true)
-    val failedCount = tools.count { it.failed }
-    val doneCount = tools.count { it.done }
+    val failedCount = resolved.count { it.second.failed }
+    val doneCount = resolved.count { (step, info) -> step.done || info.failed }
     val totalCount = tools.size + if (pendingTool != null) 1 else 0
+    // The conversation can still be active after the last tool result has arrived.
+    val running = doneCount < totalCount
     val tint = when {
-        running -> p.amber
         failedCount > 0 -> p.danger
+        running -> p.amber
         else -> p.mint
     }
     val title = when {
+        running && failedCount > 0 -> "处理中 · $doneCount/$totalCount 步 · $failedCount 步失败"
+        running && hasOmni -> "处理中 · $doneCount/$totalCount 步"
         running && hasAgy -> "AGY 工具运行中（$doneCount/$totalCount）"
         running -> "工具运行中（$doneCount/$totalCount）"
-        failedCount > 0 -> "执行 ${tools.size} 步（$failedCount 步失败）"
+        failedCount > 0 -> "共 $totalCount 步 · $failedCount 步失败"
+        isActiveTail -> "$totalCount 步已完成 · 等待后续"
+        hasOmni -> "已完成 $totalCount 步"
         tools.size == 1 -> resolved[0].second.displayName
         hasAgy -> "AGY 工具 · ${tools.size} 步"
         else -> "工具执行 · ${tools.size} 步"
     }
-    val showBody = running || open
+    val showBody = open ?: (running && !hasOmni)
+    val overview = remember(resolved, pendingTool) {
+        val current = resolved.lastOrNull { (step, info) -> !step.done && !info.failed }?.second
+        when {
+            current != null -> current.displayName
+            pendingTool != null -> preparingToolLabel(pendingTool)
+            resolved.size == 1 -> resolved.single().second.let { info ->
+                listOf(info.displayName, info.summary).filter { it.isNotBlank() }.joinToString(" · ")
+            }
+            else -> {
+                val counts = resolved.groupingBy { it.second.category }.eachCount()
+                counts.entries.sortedByDescending { it.value }.take(3)
+                    .joinToString(" · ") { (name, count) -> "$name $count 次" } +
+                    if (counts.size > 3) " 等" else ""
+            }
+        }
+    }
     val bodyScroll = rememberScrollState()
     LaunchedEffect(tools.size, tools.lastOrNull()?.done, pendingTool, showBody) {
-        if (running && showBody) {
+        if (running && showBody && open == null && expandedStepKey == null) {
             bodyScroll.scrollTo(bodyScroll.maxValue)
         }
     }
@@ -933,21 +1045,29 @@ fun ToolGroupCard(
         Row(
             Modifier
                 .fillMaxWidth()
-                .clickable { haptics?.tick(); open = !open },
+                .clickable { haptics?.tick(); open = !showBody },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (running) {
+            if (running && failedCount == 0) {
                 CircularProgressIndicator(Modifier.size(13.dp), color = tint, strokeWidth = 1.8.dp)
             } else {
                 Icon(if (failedCount > 0) Icons.warning else Icons.tool, null, tint = tint, modifier = Modifier.size(15.dp))
             }
             Spacer(Modifier.width(7.dp))
-            Text(title, style = MaterialTheme.typography.labelMedium, color = p.text)
-            if (!showBody) {
+            if (hasOmni) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.labelMedium, color = if (failedCount > 0) p.danger else p.text)
+                    if (!showBody && overview.isNotBlank()) {
+                        Text(overview, style = MaterialTheme.typography.labelMedium, color = p.muted,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            } else {
+                Text(title, style = MaterialTheme.typography.labelMedium, color = p.text)
                 val lastSummary = resolved.lastOrNull()?.second?.let { info ->
                     info.summary.ifBlank { info.displayName }
                 }.orEmpty()
-                if (lastSummary.isNotBlank() && lastSummary != title) {
+                if (!showBody && lastSummary.isNotBlank() && lastSummary != title) {
                     Spacer(Modifier.width(8.dp))
                     Text(
                         lastSummary,
@@ -960,8 +1080,6 @@ fun ToolGroupCard(
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
-            } else {
-                Spacer(Modifier.weight(1f))
             }
             Icon(if (showBody) Icons.collapse else Icons.expand, null, tint = p.muted, modifier = Modifier.size(18.dp))
         }
@@ -971,13 +1089,13 @@ fun ToolGroupCard(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(max = if (open) 360.dp else 176.dp)
+                    .heightIn(max = if (open == true) 360.dp else 176.dp)
                     .verticalScroll(bodyScroll),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                resolved.forEach { (step, info) ->
+                resolved.forEachIndexed { index, (step, info) ->
                     val stepTint = when {
-                        step.failed -> p.danger
+                        info.failed -> p.danger
                         step.done -> p.mint
                         else -> p.amber
                     }
@@ -991,17 +1109,19 @@ fun ToolGroupCard(
                             .padding(horizontal = 8.dp, vertical = 5.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (step.done) {
+                            if (step.done || info.failed) {
                                 Dot(stepTint, size = 6)
                             } else {
                                 CircularProgressIndicator(Modifier.size(11.dp), color = stepTint, strokeWidth = 1.6.dp)
                             }
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                info.displayName,
+                                if (hasOmni) "${index + 1}. ${info.displayName}" else info.displayName,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = p.text,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                             if (info.summary.isNotBlank()) {
                                 Spacer(Modifier.width(6.dp))
@@ -1013,8 +1133,10 @@ fun ToolGroupCard(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                            } else {
-                                Spacer(Modifier.weight(1f))
+                            }
+                            if (info.failed) {
+                                Spacer(Modifier.width(6.dp))
+                                Text("失败", style = MaterialTheme.typography.labelMedium, color = p.danger)
                             }
                         }
                         AnimatedVisibility(stepOpen) {
@@ -1024,7 +1146,7 @@ fun ToolGroupCard(
                                     DiffBox(diffLines)
                                 } else {
                                     CodeBox("参数", prettyJson(info.innerArgs))
-                                    step.result?.takeIf { it.isNotBlank() }?.let { CodeBox(if (step.failed) "错误" else "结果", it.take(6000)) }
+                                    step.result?.takeIf { it.isNotBlank() }?.let { CodeBox(if (info.failed) "错误" else "结果", it.take(6000)) }
                                 }
                             }
                         }
@@ -1042,7 +1164,7 @@ fun ToolGroupCard(
                         CircularProgressIndicator(Modifier.size(11.dp), color = p.amber, strokeWidth = 1.6.dp)
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            if (pendingTool.equals("agy_tool", ignoreCase = true)) "准备下一步工具…" else "准备 ${friendlyToolLabel(pendingTool)}…",
+                            preparingToolLabel(pendingTool),
                             style = MaterialTheme.typography.labelMedium,
                             color = p.muted,
                             maxLines = 1,

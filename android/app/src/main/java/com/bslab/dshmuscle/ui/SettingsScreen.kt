@@ -518,8 +518,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
 
-                // Live notification & optional floating capsule
-                IslandSettings()
+                // System notifications & lockscreen quick actions
+                NotificationSettings()
 
                 // Relay server
                 SectionHeader("中转服务器")

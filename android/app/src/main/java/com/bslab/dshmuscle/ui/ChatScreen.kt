@@ -5,9 +5,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,8 +61,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -208,6 +212,7 @@ private fun groupRows(rows: List<ChatItem>, turnRunning: Boolean, conciseMode: B
     return out
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
     val p = LocalPalette.current
@@ -303,6 +308,21 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
     }
 
     val glass = LocalGlassStyle.current
+    val clipboard = LocalClipboardManager.current
+    fun copyCurrentSessionId() {
+        if (chat.sessionId.isBlank()) {
+            vm.notifyCopied("此会话没有可复制的 ID")
+        } else {
+            val message = try {
+                clipboard.setText(AnnotatedString(chat.sessionId))
+                haptics?.tick()
+                "已复制 Session ID"
+            } catch (_: RuntimeException) {
+                "复制失败，请重试"
+            }
+            vm.notifyCopied(message)
+        }
+    }
     Column(Modifier.fillMaxSize().imePadding()) {
         // Ultra-compact single-row top bar: maximizes vertical space on bar phones.
         Row(
@@ -316,7 +336,14 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
             IconButton(onClick = { haptics?.tick(); onOpenDrawer() }, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.menu, "打开侧栏", tint = p.text, modifier = Modifier.size(21.dp))
             }
-            Column(Modifier.weight(1f).clickable { vm.retryLink() }) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .combinedClickable(
+                        onClick = { vm.retryLink() },
+                        onLongClick = { copyCurrentSessionId() },
+                    ),
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Dot(linkColor, pulse = state.link == Link.Connecting || state.link == Link.Reconnecting, size = 7)
                     Text(chat.title, style = MaterialTheme.typography.titleMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -339,6 +366,7 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
                     Icon(Icons.more, "更多", tint = p.text, modifier = Modifier.size(20.dp))
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = p.cardHigh) {
+                    MenuRow(Icons.copy, "复制 Session ID") { menu = false; copyCurrentSessionId() }
                     MenuRow(Icons.file, "本会话产出物（${sessionArtifacts.size}）") { menu = false; sheet = ChatSheet.Artifacts }
                     MenuRow(Icons.edit, "本会话改动总览（${changesSummary.files.size}）") { menu = false; sheet = ChatSheet.Changes }
                     MenuRow(Icons.bolt, "子智能体 / 团队协作（${proj.subagents.size}）") { menu = false; sheet = ChatSheet.Subagents }

@@ -74,6 +74,12 @@ sealed interface NotificationAction {
     data class Interrupt(
         val token: InterruptToken,
     ) : NotificationAction
+
+    data class Reply(
+        val sessionId: String,
+        val hostId: String?,
+        val text: String,
+    ) : NotificationAction
 }
 
 /** Synchronous outcome of attempting to accept a notification or UI approval action. */

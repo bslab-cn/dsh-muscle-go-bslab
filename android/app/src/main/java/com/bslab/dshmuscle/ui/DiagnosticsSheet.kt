@@ -44,6 +44,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.bslab.dshmuscle.AppViewModel
 import com.bslab.dshmuscle.Link
+import com.bslab.dshmuscle.Notifier
 import com.bslab.dshmuscle.UiState
 import com.bslab.dshmuscle.data.DiagCheckStatus
 import com.bslab.dshmuscle.data.HostDiagnosticsSnapshot
@@ -153,6 +154,9 @@ fun DiagnosticsSheet(
     }
     val notificationsOk = remember(refreshTick) {
         NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+    }
+    val promotedLiveOk = remember(refreshTick) {
+        Notifier.canPostPromotedLiveUpdates(ctx)
     }
     val installOk = remember(refreshTick) {
         Build.VERSION.SDK_INT < 26 || ctx.packageManager.canRequestPackageInstalls()
@@ -296,7 +300,7 @@ fun DiagnosticsSheet(
             )
             DiagRow(
                 title = "系统通知权限",
-                detail = if (notificationsOk) "已开启（支持审批提醒与实时进度条）" else "未开启，后台回复完成和审批弹窗将无法提醒",
+                detail = if (notificationsOk) "已开启（支持审批提醒与锁屏实时进度条）" else "未开启，后台回复完成和审批弹窗将无法提醒",
                 ok = notificationsOk,
                 actionLabel = if (!notificationsOk) "去开启" else null,
                 onAction = {
@@ -309,6 +313,35 @@ fun DiagnosticsSheet(
                     }
                 },
             )
+            if (Build.VERSION.SDK_INT >= 36) {
+                DiagRow(
+                    title = "实况进度胶囊（Android 16）",
+                    detail = if (promotedLiveOk) {
+                        "已开启（支持系统原生实况进度胶囊与锁屏置顶）"
+                    } else {
+                        "未开启，开启后可尝试在状态栏/实况胶囊显示任务进度"
+                    },
+                    ok = promotedLiveOk,
+                    actionLabel = if (!promotedLiveOk) "去开启" else "查看",
+                    onAction = {
+                        runCatching {
+                            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            ctx.startActivity(intent)
+                        }.onFailure {
+                            runCatching {
+                                val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                ctx.startActivity(fallback)
+                            }
+                        }
+                    },
+                )
+            }
             DiagRow(
                 title = "安装未知应用权限（APK 直装）",
                 detail = if (installOk) "已开启（下载 APK 后可直接拉起安装）" else "未开启，下载 APK 后需先授权才能安装",
