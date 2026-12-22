@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bslab.dshmuscle.data.ChatItem
 import com.bslab.dshmuscle.data.HostRequest
+import com.bslab.dshmuscle.data.NumberedChoicesParser
 import com.bslab.dshmuscle.data.TodoItem
 import com.bslab.dshmuscle.data.TurnTelemetry
 import com.bslab.dshmuscle.data.formatCompactTokens
@@ -1163,7 +1164,7 @@ fun Thinking() {
 
 /** Approval pinned above the composer: the agent is blocked until answered. */
 @Composable
-fun ApprovalCard(req: HostRequest.Approval, onAnswer: (Boolean, Boolean) -> Unit) {
+fun ApprovalCard(req: HostRequest.Approval, busy: Boolean = false, onAnswer: (Boolean, Boolean) -> Unit) {
     val p = LocalPalette.current
     val glass = LocalGlassStyle.current
     Column(
@@ -1178,7 +1179,7 @@ fun ApprovalCard(req: HostRequest.Approval, onAnswer: (Boolean, Boolean) -> Unit
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.shield, null, tint = p.amber, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("需要批准", style = MaterialTheme.typography.titleMedium, color = p.text)
+            Text(if (busy) "提交审批中…" else "需要批准", style = MaterialTheme.typography.titleMedium, color = p.text)
             Spacer(Modifier.width(6.dp))
             Text(req.tool, style = MaterialTheme.typography.labelMedium.copy(fontFamily = Mono), color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -1190,6 +1191,7 @@ fun ApprovalCard(req: HostRequest.Approval, onAnswer: (Boolean, Boolean) -> Unit
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedButton(
                 onClick = { onAnswer(false, false) },
+                enabled = !busy,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = p.danger),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
@@ -1197,6 +1199,7 @@ fun ApprovalCard(req: HostRequest.Approval, onAnswer: (Boolean, Boolean) -> Unit
             ) { Text("拒绝", maxLines = 1) }
             Button(
                 onClick = { onAnswer(true, false) },
+                enabled = !busy,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = p.mint, contentColor = p.ink),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
@@ -1204,6 +1207,7 @@ fun ApprovalCard(req: HostRequest.Approval, onAnswer: (Boolean, Boolean) -> Unit
             ) { Text("允许本次", maxLines = 1) }
             OutlinedButton(
                 onClick = { onAnswer(true, true) },
+                enabled = !busy,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = p.accent),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -1324,74 +1328,35 @@ data class QuickChoice(val index: String, val label: String, val recommended: Bo
 
 data class ParsedChoices(val strippedText: String, val choices: List<QuickChoice>)
 
-private val BRACKET_CHOICE_REGEX = Regex("""^\s*(?:[-*+]\s+)?(?:\*\*)?\[(\d)](?:\*\*)?\s*(.+?)\s*$""")
-private val NUMBERED_CHOICE_REGEX = Regex("""^\s*(?:\*\*)?(\d)[.、)](?:\*\*)?\s+(.+?)\s*$""")
-
 /**
- * Detects structured numbered choice lists (e.g. `- **[1] (推荐) ...**`) in the latest AI reply
- * and returns both the interactive choices and the reply text with those choice lines removed,
- * so the user sees only ONE clean set of tappable choice cards instead of duplicate text + cards.
+ * Delegates to [NumberedChoicesParser] for single-question quick choice cards while keeping
+ * existing callers source-compatible. Multi-group and multi-select replies are rendered via
+ * [NumberedChoiceCard] instead of flattening into single-tap buttons.
  */
 fun splitNumberedChoices(text: String): ParsedChoices {
     if (text.isBlank()) return ParsedChoices(text, emptyList())
-    val bracketRegex = BRACKET_CHOICE_REGEX
-    val numberedRegex = NUMBERED_CHOICE_REGEX
-    val lines = text.lines()
-    val bracketHits = mutableListOf<Pair<Int, QuickChoice>>()
-    val numberedHits = mutableListOf<Pair<Int, QuickChoice>>()
-    for ((lineIdx, raw) in lines.withIndex()) {
-        val m1 = bracketRegex.find(raw)
-        if (m1 != null) {
-            val idx = m1.groupValues[1]
-            val body = cleanChoiceLabel(m1.groupValues[2])
-            if (body.isNotBlank()) {
-                val rec = body.contains("推荐")
-                bracketHits += lineIdx to QuickChoice(idx, body, rec, idx)
-            }
-            continue
-        }
-        val m2 = numberedRegex.find(raw)
-        if (m2 != null) {
-            val idx = m2.groupValues[1]
-            val body = cleanChoiceLabel(m2.groupValues[2])
-            if (body.isNotBlank()) {
-                val rec = body.contains("推荐")
-                numberedHits += lineIdx to QuickChoice(idx, body, rec, idx)
-            }
-        }
+    val doc = NumberedChoicesParser.parse(text)
+    if (!doc.isSingleQuickGroup) return ParsedChoices(text, emptyList())
+    val quick = doc.groups[0].options.map { opt ->
+        QuickChoice(
+            index = opt.marker,
+            label = opt.label,
+            recommended = opt.recommended,
+            sendText = opt.sendText,
+        )
     }
-    fun buildResult(hits: List<Pair<Int, QuickChoice>>): ParsedChoices {
-        val dropLines = hits.mapTo(HashSet()) { it.first }
-        val kept = lines.filterIndexed { i, _ -> i !in dropLines }
-            .dropLastWhile { it.isBlank() || it.trim() == "---" }
-            .joinToString("\n")
-            .trimEnd()
-        return ParsedChoices(kept, hits.map { it.second })
-    }
-    if (bracketHits.size in 2..5 && bracketHits.first().second.index == "1") {
-        return buildResult(bracketHits)
-    }
-    val looksLikePrompt = text.contains("拍板") || text.contains("请选择") || text.contains("选哪") ||
-        text.contains("怎么推进") || text.contains("推荐") || text.contains("选一个")
-    if (looksLikePrompt && numberedHits.size in 2..5 && numberedHits.first().second.index == "1") {
-        val distinct = numberedHits.distinctBy { it.second.index }
-        if (distinct.size in 2..5 && distinct.first().second.index == "1") {
-            return buildResult(distinct)
-        }
-    }
-    return ParsedChoices(text, emptyList())
+    return ParsedChoices(doc.bodyMarkdown, quick)
 }
 
 fun extractNumberedChoices(text: String): List<QuickChoice> = splitNumberedChoices(text).choices
 
-private fun cleanChoiceLabel(raw: String): String = raw
-    .replace("**", "")
-    .replace("`", "")
-    .trim()
-    .trimEnd('。', '；', ';')
-
 @Composable
-fun QuickChoiceCards(choices: List<QuickChoice>, onPick: (QuickChoice) -> Unit) {
+fun QuickChoiceCards(
+    choices: List<QuickChoice>,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+    onPick: (QuickChoice) -> Unit,
+) {
     val p = LocalPalette.current
     Column(
         Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -1404,9 +1369,9 @@ fun QuickChoiceCards(choices: List<QuickChoice>, onPick: (QuickChoice) -> Unit) 
                     .clip(RoundedCornerShape(12.dp))
                     .background(if (c.recommended) p.accent.copy(alpha = 0.12f) else p.cardHigh)
                     .border(1.dp, if (c.recommended) p.accent.copy(alpha = 0.55f) else p.stroke, RoundedCornerShape(12.dp))
-                    .clickable { onPick(c) }
+                    .clickable(enabled = enabled && !busy) { onPick(c) }
                     .padding(horizontal = 11.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
@@ -1421,9 +1386,7 @@ fun QuickChoiceCards(choices: List<QuickChoice>, onPick: (QuickChoice) -> Unit) 
                 Text(
                     c.label,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = p.text,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    color = if (enabled) p.text else p.muted,
                     modifier = Modifier.weight(1f),
                 )
             }

@@ -1,5 +1,7 @@
 package com.bslab.dshmuscle.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -44,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,15 +63,20 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.abs
 import com.bslab.dshmuscle.AppViewModel
 import com.bslab.dshmuscle.Link
 import com.bslab.dshmuscle.UiState
 import com.bslab.dshmuscle.data.AutoResumeItem
 import com.bslab.dshmuscle.data.ChatItem
+import com.bslab.dshmuscle.data.ChoiceCardKey
+import com.bslab.dshmuscle.data.ChoiceCardStore
 import com.bslab.dshmuscle.data.HostRequest
+import com.bslab.dshmuscle.data.NumberedChoicesParser
 import com.bslab.dshmuscle.data.QueuedPromptItem
 import com.bslab.dshmuscle.data.extractSessionChanges
+import com.bslab.dshmuscle.data.formatChoicePayload
 import kotlinx.coroutines.launch
 
 private enum class ChatSheet { None, Model, Permission, Rename, Archive, Question, Changes, Subagents, Artifacts }
@@ -209,6 +217,19 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
     val scope = rememberCoroutineScope()
     var sheet by remember { mutableStateOf(ChatSheet.None) }
     var menu by remember { mutableStateOf(false) }
+    val exportStatus by vm.conversationExportStatus.collectAsStateWithLifecycle()
+    var pendingExportSnapshot by remember { mutableStateOf<com.bslab.dshmuscle.data.ConversationExportSnapshot?>(null) }
+    val exportMarkdownLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown"),
+    ) { uri ->
+        val snapshot = pendingExportSnapshot
+        pendingExportSnapshot = null
+        if (uri == null || snapshot == null) {
+            if (snapshot != null) vm.onConversationExportCancelled()
+            return@rememberLauncherForActivityResult
+        }
+        vm.exportConversationMarkdown(snapshot, uri)
+    }
     val requests = state.requests.filter { it.sessionId == chat.sessionId }
     val approval = requests.filterIsInstance<HostRequest.Approval>().firstOrNull()
     val question = requests.filterIsInstance<HostRequest.Ask>().firstOrNull()
@@ -256,18 +277,30 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
     var editingQueued by remember { mutableStateOf<QueuedPromptItem?>(null) }
     var quoteTargetText by remember { mutableStateOf<String?>(null) }
     val pendingAutoResume = state.autoResume?.pending.orEmpty()
-    val lastAssistantParsed = remember(chat.rows, chat.running, question) {
+    val currentHostId = state.host?.deviceId.orEmpty()
+    val choiceStore = remember { ChoiceCardStore() }
+    var choiceStoreRev by remember { mutableIntStateOf(0) }
+    val lastAssistantChoiceInfo = remember(chat.rows, chat.running, question, currentHostId, chat.sessionId) {
         if (chat.running || question != null) {
             null
         } else {
             val lastRow = chat.rows.lastOrNull() as? ChatItem.Assistant
             lastRow?.let { row ->
-                val parsed = splitNumberedChoices(row.text)
-                if (parsed.choices.isNotEmpty()) row.key to parsed else null
+                val doc = NumberedChoicesParser.parse(row.text)
+                if (doc.hasChoices) {
+                    val key = ChoiceCardKey(
+                        hostId = currentHostId,
+                        sessionId = chat.sessionId,
+                        messageKey = row.key,
+                        contentHash = row.text.hashCode(),
+                    )
+                    key to doc
+                } else {
+                    null
+                }
             }
         }
     }
-    val lastAssistantChoices = lastAssistantParsed?.second?.choices.orEmpty()
 
     val glass = LocalGlassStyle.current
     Column(Modifier.fillMaxSize().imePadding()) {
@@ -315,6 +348,18 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
                     MenuRow(Icons.folderOpen, "浏览工作区文件") { menu = false; vm.openWorkspaceFiles() }
                     MenuRow(Icons.shield, "权限 / Plan / 沙箱模式") { menu = false; sheet = ChatSheet.Permission }
                     MenuRow(Icons.compress, "压缩上下文") { menu = false; vm.compact() }
+                    MenuRow(Icons.file, if (exportStatus != null) "正在导出 Markdown…" else "导出对话为 Markdown") {
+                        menu = false
+                        if (exportStatus != null) return@MenuRow
+                        val snapshot = vm.prepareConversationMarkdownExport() ?: return@MenuRow
+                        pendingExportSnapshot = snapshot
+                        runCatching {
+                            exportMarkdownLauncher.launch(snapshot.suggestedFileName)
+                        }.onFailure {
+                            pendingExportSnapshot = null
+                            vm.showError("无法打开系统保存位置选择器")
+                        }
+                    }
                     MenuRow(Icons.bolt, "连接与保活诊断") { menu = false; vm.openDiagnostics() }
                     MenuRow(Icons.edit, "重命名") { menu = false; sheet = ChatSheet.Rename }
                     MenuRow(Icons.fork, "从这里分叉") { menu = false; vm.fork(chat.sessionId) }
@@ -324,6 +369,39 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
         }
 
         // Auto-hide secondary control strip while the keyboard is open so the chat area stays roomy.
+        exportStatus?.let { statusText ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(p.accent.copy(alpha = 0.12f))
+                    .border(1.dp, p.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(Modifier.size(14.dp), color = p.accent, strokeWidth = 2.dp)
+                Text(
+                    statusText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "取消",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.muted,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clickable { vm.cancelConversationExport() }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
         if (!imeVisible) {
             Row(
                 Modifier
@@ -519,44 +597,103 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
                             onTranslateReasoning = vm::translateReasoning,
                         )
                         is DisplayRow.Single -> {
-                            val renderItem = if (
+                            val choiceDoc = if (
                                 entry.item is ChatItem.Assistant &&
-                                lastAssistantParsed?.first == entry.item.key
+                                lastAssistantChoiceInfo?.first?.messageKey == entry.item.key
                             ) {
-                                entry.item.copy(text = lastAssistantParsed.second.strippedText)
+                                lastAssistantChoiceInfo.second
+                            } else {
+                                null
+                            }
+                            val renderItem = if (choiceDoc != null && entry.item is ChatItem.Assistant) {
+                                entry.item.copy(text = choiceDoc.bodyMarkdown)
                             } else {
                                 entry.item
                             }
-                            ChatRow(
-                                item = renderItem,
-                                conciseMode = state.conciseMode,
-                                speakingKey = state.speakingKey,
-                                onCopied = { vm.notifyCopied() },
-                                onQuote = { raw ->
-                                    if (renderItem is ChatItem.Assistant) {
-                                        quoteTargetText = raw
-                                    } else {
-                                        vm.insertIntoComposer(raw)
-                                    }
-                                },
-                                onOpenFile = { path -> vm.downloadAndOpen(path) },
-                                onToggleSpeak = vm::toggleSpeak,
-                                onExportCard = { body -> vm.exportReplyCard(body, (p.ink.red + p.ink.green + p.ink.blue) < 1.5f) },
-                                onTranslateReasoning = vm::translateReasoning,
-                            )
+                            val skipEmptyChoiceBubble = choiceDoc != null &&
+                                renderItem is ChatItem.Assistant &&
+                                renderItem.text.isBlank() &&
+                                renderItem.reasoning.isBlank() &&
+                                !renderItem.interrupted
+                            if (!skipEmptyChoiceBubble) {
+                                ChatRow(
+                                    item = renderItem,
+                                    conciseMode = state.conciseMode,
+                                    speakingKey = state.speakingKey,
+                                    onCopied = { vm.notifyCopied() },
+                                    onQuote = { raw ->
+                                        if (renderItem is ChatItem.Assistant) {
+                                            quoteTargetText = raw
+                                        } else {
+                                            vm.insertIntoComposer(raw)
+                                        }
+                                    },
+                                    onOpenFile = { path -> vm.downloadAndOpen(path) },
+                                    onToggleSpeak = vm::toggleSpeak,
+                                    onExportCard = { body -> vm.exportReplyCard(body, (p.ink.red + p.ink.green + p.ink.blue) < 1.5f) },
+                                    onTranslateReasoning = vm::translateReasoning,
+                                )
+                            }
                         }
                     }
                 }
-                if (lastAssistantChoices.isNotEmpty()) {
-                    item(key = "quick-choices") {
-                        QuickChoiceCards(
-                            choices = lastAssistantChoices,
-                            onPick = { c ->
-                                haptics?.click()
-                                composerCollapsed = false
-                                vm.send(c.sendText, emptyList(), false)
-                            },
-                        )
+                lastAssistantChoiceInfo?.let { (cardKey, doc) ->
+                    if (doc.isSingleQuickGroup) {
+                        val quickChoices = doc.groups[0].options.map { opt ->
+                            QuickChoice(opt.marker, opt.label, opt.recommended, opt.sendText)
+                        }
+                        item(key = "quick-choices-${cardKey.messageKey}") {
+                            val cardState = remember(cardKey, choiceStoreRev) { choiceStore.stateFor(cardKey) }
+                            QuickChoiceCards(
+                                choices = quickChoices,
+                                enabled = state.link == Link.Online,
+                                busy = cardState.submitting || cardState.submitted,
+                                onPick = { c ->
+                                    val attempt = choiceStore.beginQuickSubmit(cardKey) ?: return@QuickChoiceCards
+                                    choiceStoreRev++
+                                    haptics?.click()
+                                    composerCollapsed = false
+                                    vm.sendChoiceText(currentHostId, chat.sessionId, c.sendText) { ok ->
+                                        if (choiceStore.finishSubmit(cardKey, attempt, ok)) {
+                                            choiceStoreRev++
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    } else {
+                        item(key = "multi-choices-${cardKey.messageKey}") {
+                            val cardState = remember(cardKey, choiceStoreRev) { choiceStore.stateFor(cardKey) }
+                            NumberedChoiceCard(
+                                groups = doc.groups,
+                                state = cardState,
+                                online = state.link == Link.Online,
+                                onToggle = { group, marker ->
+                                    choiceStore.toggle(cardKey, group, marker)
+                                    choiceStoreRev++
+                                },
+                                onFillComposer = {
+                                    val payload = formatChoicePayload(doc.groups, choiceStore.stateFor(cardKey).selections)
+                                    if (payload.isNotBlank()) {
+                                        composerCollapsed = false
+                                        vm.insertIntoComposer(payload)
+                                    }
+                                },
+                                onSubmit = {
+                                    val latest = choiceStore.stateFor(cardKey)
+                                    val payload = formatChoicePayload(doc.groups, latest.selections)
+                                    if (payload.isBlank()) return@NumberedChoiceCard
+                                    val attempt = choiceStore.beginSubmit(cardKey, doc.groups) ?: return@NumberedChoiceCard
+                                    choiceStoreRev++
+                                    composerCollapsed = false
+                                    vm.sendChoiceText(currentHostId, chat.sessionId, payload) { ok ->
+                                        if (choiceStore.finishSubmit(cardKey, attempt, ok)) {
+                                            choiceStoreRev++
+                                        }
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
                 val lastDisplay = displayRows.lastOrNull()
@@ -595,10 +732,13 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
             }
         }
 
-        approval?.let {
-            ApprovalCard(it) { allow, always ->
-                if (allow) haptics?.confirm() else haptics?.reject()
-                vm.answerApproval(it, allow, always)
+        approval?.let { req ->
+            val token = state.approvalTokens[req.eventId]
+            androidx.compose.runtime.key(token?.stableKey() ?: req.eventId) {
+                ApprovalCard(req, busy = req.eventId in state.inFlightApprovalIds) { allow, always ->
+                    if (allow) haptics?.confirm() else haptics?.reject()
+                    vm.answerApproval(req, allow, always, expectedToken = token)
+                }
             }
             Spacer(Modifier.height(6.dp))
         }
@@ -670,7 +810,7 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
             previewBusy = state.filePreviewBusy,
             onOpenDir = vm::openWorkspaceFiles,
             onOpenFile = vm::openWorkspaceFile,
-            onDownloadFile = { path, asTheme -> vm.downloadAndOpen(path, asTheme) },
+            onDownloadFile = { path, asTheme -> vm.downloadAndOpen(path, asTheme, external = true) },
             onLoadMoreLines = vm::loadMoreFileLines,
             onClosePreview = vm::closeFilePreview,
             onCite = vm::insertIntoComposer,
@@ -716,6 +856,17 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
             QuestionSheet(it, { a -> vm.answerQuestion(it, a) }, { vm.declineQuestion(it) }) { sheet = ChatSheet.None }
         }
         ChatSheet.None -> Unit
+    }
+
+    state.textPreview?.let { preview ->
+        TextPreviewSheet(
+            file = preview.page,
+            onLoadMore = vm::loadMoreTextPreview,
+            onOpenExternal = { vm.openLocalFile(preview.file) },
+            onCite = vm::insertIntoComposer,
+            onCopied = { vm.notifyCopied("已复制文件内容") },
+            onDismiss = vm::closeTextPreview,
+        )
     }
 
     quoteTargetText?.let { raw ->

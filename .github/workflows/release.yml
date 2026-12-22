@@ -42,13 +42,30 @@ jobs:
         run: cargo test -p dsh-core
 
       - name: Decode release keystore (optional)
-        if: ${{ secrets.DSH_KEYSTORE_BASE64 != '' }}
         env:
           DSH_KEYSTORE_BASE64: ${{ secrets.DSH_KEYSTORE_BASE64 }}
+          DSH_KEYSTORE_PASSWORD: ${{ secrets.DSH_KEYSTORE_PASSWORD }}
+          DSH_KEY_ALIAS: ${{ secrets.DSH_KEY_ALIAS }}
+          DSH_KEY_PASSWORD: ${{ secrets.DSH_KEY_PASSWORD }}
         run: |
-          echo "$DSH_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
-          echo "DSH_KEYSTORE_PATH=${{ runner.temp }}/release.jks" >> "$GITHUB_ENV"
-          echo "HAS_RELEASE_KEYSTORE=true" >> "$GITHUB_ENV"
+          if [[ -n "${DSH_KEYSTORE_BASE64:-}" && -n "${DSH_KEYSTORE_PASSWORD:-}" && -n "${DSH_KEY_ALIAS:-}" && -n "${DSH_KEY_PASSWORD:-}" ]]; then
+            printf '%s' "$DSH_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
+            echo "DSH_KEYSTORE_PATH=${{ runner.temp }}/release.jks" >> "$GITHUB_ENV"
+            echo "HAS_RELEASE_KEYSTORE=true" >> "$GITHUB_ENV"
+          else
+            echo "HAS_RELEASE_KEYSTORE=false" >> "$GITHUB_ENV"
+            echo "Release signing secrets incomplete; skipping GitHub Release publishing."
+          fi
+
+      - name: Prepare release notes
+        id: notes
+        run: |
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            bash scripts/prepare-release-notes.sh dist "$TAG_NAME"
+          else
+            bash scripts/prepare-release-notes.sh dist
+          fi
 
       - name: Build Rust FFI & Android Release APK
         env:
@@ -76,12 +93,14 @@ jobs:
           path: |
             dist/dsh-muscle-go-bslab.apk
             dist/dsh-muscle-go-bslab.apk.sha256
+            dist/更新说明.txt
 
       - name: Publish GitHub Release (only when release keystore secrets are configured)
         if: startsWith(github.ref, 'refs/tags/v') && env.HAS_RELEASE_KEYSTORE == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: dist/更新说明.txt
           files: |
             dist/dsh-muscle-go-bslab.apk
             dist/dsh-muscle-go-bslab.apk.sha256
+            dist/更新说明.txt

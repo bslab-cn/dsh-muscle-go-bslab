@@ -54,9 +54,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bslab.dshmuscle.AppViewModel
+import com.bslab.dshmuscle.Link
 import com.bslab.dshmuscle.UiState
 import com.bslab.dshmuscle.data.AppUpdater
 import com.bslab.dshmuscle.data.CustomThemePack
+import com.bslab.dshmuscle.data.HostOpsPluginAvailability
 import com.bslab.dshmuscle.data.LinkedDevice
 
 @Composable
@@ -93,6 +95,77 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // Standalone top entry for desktop host update & restart
+                val connectedHost = state.host
+                val hostConnected = connectedHost != null && state.link == Link.Online
+                val hostSubtitle = when {
+                    connectedHost == null -> "未连接电脑 · 点击查看连接与维护引导"
+                    state.link == Link.Online -> {
+                        val ver = state.hostOps?.currentVersion?.let { " · v$it" }.orEmpty()
+                        val updateTag = if (state.hostOps?.hasUpdate == true || state.hostOps?.pendingReadyToInstall == true) " · 有新版本" else ""
+                        val pluginTag = if (state.hostOpsPluginStatus == HostOpsPluginAvailability.Missing) " · 未装插件" else ""
+                        "当前连接：${connectedHost.name}$ver$updateTag$pluginTag"
+                    }
+                    state.link == Link.Reconnecting || state.link == Link.Connecting ->
+                        "${connectedHost.name} · 正在连接/重连中"
+                    else -> "${connectedHost.name} · 当前离线，点击查看引导"
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(p.card.copy(alpha = 0.94f))
+                        .border(1.dp, if (hostConnected) p.accent.copy(alpha = 0.4f) else p.stroke, RoundedCornerShape(16.dp))
+                        .clickable {
+                            haptics?.click()
+                            vm.openHostOps()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background((if (hostConnected) p.accent else p.muted).copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.computer,
+                            null,
+                            tint = if (hostConnected) p.accent else p.muted,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("电脑端更新与重启", style = MaterialTheme.typography.titleSmall, color = p.text)
+                            Dot(
+                                when {
+                                    hostConnected -> p.mint
+                                    connectedHost != null -> p.amber
+                                    else -> p.muted
+                                },
+                                size = 7,
+                            )
+                        }
+                        Text(
+                            hostSubtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        if (hostConnected) "进入" else "引导",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (hostConnected) p.accent else p.muted,
+                    )
+                    Icon(Icons.chevron, null, tint = p.muted, modifier = Modifier.size(18.dp))
+                }
+
                 // Appearance & Themes
                 SectionHeader("外观与主题")
                 Column(
@@ -444,6 +517,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         Text("立即清理超期会话", color = p.accent, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
+
+                // Live notification & optional floating capsule
+                IslandSettings()
 
                 // Relay server
                 SectionHeader("中转服务器")

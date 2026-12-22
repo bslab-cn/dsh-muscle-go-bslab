@@ -333,12 +333,106 @@ object AppUpdater {
             info.versionName
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.2.8"
 
+    fun sanitizeNotificationText(raw: String, maxChars: Int = 80): String {
+        val cleaned = buildString(raw.length) {
+            var lastWasSpace = false
+            for (ch in raw) {
+                when {
+                    ch.isISOControl() || ch.isWhitespace() -> {
+                        if (isNotEmpty() && !lastWasSpace) {
+                            append(' ')
+                            lastWasSpace = true
+                        }
+                    }
+                    else -> {
+                        append(ch)
+                        lastWasSpace = false
+                    }
+                }
+            }
+        }.trim()
+        if (cleaned.isEmpty() || maxChars <= 0) return ""
+        return if (cleaned.length > maxChars) {
+            if (maxChars == 1) cleaned.take(1) else cleaned.take(maxChars - 1).trimEnd() + "…"
+        } else {
+            cleaned
+        }
+    }
+
     fun shortSummary(release: AppReleaseInfo, maxChars: Int = 80): String {
         val firstLine = release.body.lineSequence()
-            .map { it.trim().trimStart('#', '-', '*', '>', ' ') }
+            .map { sanitizeNotificationText(it, maxChars = maxChars + 32).trimStart('#', '-', '*', '>', '•', ' ') }
             .firstOrNull { it.isNotBlank() }
-        if (firstLine.isNullOrBlank()) return "点击应用内下载并自动校验一键升级"
-        return if (firstLine.length > maxChars) firstLine.take(maxChars - 1) + "…" else firstLine
+        if (firstLine.isNullOrBlank()) return "点击应用内下载并查看更新内容"
+        return sanitizeNotificationText(firstLine, maxChars = maxChars)
+    }
+
+    internal data class UpdateResponseCheck(
+        val accepted: Boolean,
+        val expectedLengths: List<Long> = emptyList(),
+        val reason: String? = null,
+    )
+
+    internal fun validateUpdateDownloadResponse(
+        statusCode: Int,
+        contentLengthHeader: Long?,
+        releaseSizeBytes: Long?,
+        contentEncoding: String?,
+    ): UpdateResponseCheck {
+        if (statusCode != HttpURLConnection.HTTP_OK) {
+            return UpdateResponseCheck(false, reason = "安装包下载失败（HTTP $statusCode）")
+        }
+        val enc = contentEncoding?.trim()?.lowercase().orEmpty()
+        if (enc.isNotEmpty() && enc != "identity") {
+            return UpdateResponseCheck(false, reason = "不支持压缩传输编码（$enc）")
+        }
+        if (contentLengthHeader != null && contentLengthHeader <= 0L) {
+            return UpdateResponseCheck(false, reason = "响应 Content-Length 非法")
+        }
+        if (releaseSizeBytes != null && releaseSizeBytes <= 0L) {
+            return UpdateResponseCheck(false, reason = "发布资产文件大小非法")
+        }
+        if (contentLengthHeader != null && releaseSizeBytes != null && contentLengthHeader != releaseSizeBytes) {
+            return UpdateResponseCheck(false, reason = "安装包声明长度不一致（响应 $contentLengthHeader，发布信息 $releaseSizeBytes）")
+        }
+        val lengths = listOfNotNull(contentLengthHeader, releaseSizeBytes).distinct()
+        return UpdateResponseCheck(accepted = true, expectedLengths = lengths)
+    }
+
+    internal fun verifyUpdateTempFile(
+        tempFile: File,
+        received: Long,
+        expectedLengths: List<Long>,
+        expectedSha256: String?,
+    ) {
+        if (received <= 0L) {
+            throw IOException("下载的安装包为空，请重试")
+        }
+        if (!tempFile.exists() || tempFile.length() != received) {
+            throw IOException("安装包写入长度不一致，已保留旧包")
+        }
+        if (expectedLengths.isEmpty() && expectedSha256 == null) {
+            throw IOException("安装包既无声明长度也无 SHA-256 校验，已拒绝覆盖并保留旧包")
+        }
+        for (expected in expectedLengths) {
+            if (received != expected) {
+                throw IOException("安装包长度不匹配（预期 $expected，实际 $received），已保留旧包")
+            }
+        }
+        if (expectedSha256 != null) {
+            val actual = sha256OfFile(tempFile)
+            if (!actual.equals(expectedSha256, ignoreCase = true)) {
+                throw IllegalStateException("安装包 SHA-256 校验不一致，已自动删除临时文件并保留旧包")
+            }
+        }
+    }
+
+    private fun parseContentLengthHeader(conn: HttpURLConnection): Long? {
+        val raw = conn.getHeaderField("Content-Length")?.trim()
+        if (!raw.isNullOrEmpty()) {
+            return raw.toLongOrNull() ?: -1L
+        }
+        return conn.contentLengthLong.takeIf { it >= 0L }
     }
 
     /** Reads any previously cached release without making a network call. */
@@ -443,44 +537,76 @@ object AppUpdater {
         var conn: HttpURLConnection? = null
         try {
             conn = openHttpsFollowingRedirects(apkUrl, headers, CONNECT_TIMEOUT_MS, DOWNLOAD_READ_TIMEOUT_MS)
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IOException("安装包下载失败（HTTP $code）")
+            val contentLengthHeader = parseContentLengthHeader(conn)
+            val check = validateUpdateDownloadResponse(
+                statusCode = conn.responseCode,
+                contentLengthHeader = contentLengthHeader,
+                releaseSizeBytes = release.apkSizeBytes,
+                contentEncoding = conn.contentEncoding,
+            )
+            if (!check.accepted) {
+                throw IOException(check.reason ?: "安装包响应校验失败")
             }
-            val total = conn.contentLengthLong.takeIf { it > 0L } ?: release.apkSizeBytes
+            val declaredTotal = check.expectedLengths.firstOrNull()
             var received = 0L
             var lastUiMs = 0L
-            onProgress(0L, total, 0L)
+            onProgress(0L, declaredTotal, 0L)
             conn.inputStream.use { input ->
                 FileOutputStream(tmp).use { fos ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
                         coroutineContext.ensureActive()
                         val n = input.read(buf)
-                        if (n <= 0) break
+                        if (n < 0) break
+                        if (n == 0) continue
+                        if (declaredTotal != null && n.toLong() > declaredTotal - received) {
+                            throw IOException("安装包数据超出声明长度，已中止安装并保留旧包")
+                        }
                         fos.write(buf, 0, n)
                         received += n
                         val now = System.currentTimeMillis()
-                        if (now - lastUiMs >= 100L || (total != null && received >= total)) {
+                        if (now - lastUiMs >= 100L || (declaredTotal != null && received >= declaredTotal)) {
                             lastUiMs = now
                             val elapsed = (now - startedAt).coerceAtLeast(1L)
                             val bps = (received * 1000L) / elapsed
-                            onProgress(received, total, bps)
+                            onProgress(received, declaredTotal, bps)
                         }
                     }
                 }
             }
-            if (total != null && received < total) {
-                throw IOException("安装包下载不完整，请重试")
+
+            // Verify SHA-256 (when provided) on the temp file BEFORE replacing any existing APK.
+            var expectedSha256: String? = null
+            val shaUrl = release.sha256Url?.trim()
+            if (!shaUrl.isNullOrBlank()) {
+                onVerifying()
+                if (!isAllowedDownloadUrl(shaUrl)) {
+                    throw SecurityException("校验文件地址不是安全的 HTTPS 链接")
+                }
+                var shaConn: HttpURLConnection? = null
+                try {
+                    shaConn = openHttpsFollowingRedirects(shaUrl, headers, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS)
+                    val shaCode = shaConn.responseCode
+                    if (shaCode != HttpURLConnection.HTTP_OK) {
+                        throw IOException("无法下载 SHA-256 校验文件（HTTP $shaCode），已中止安装")
+                    }
+                    val shaText = readStreamLimited(shaConn.inputStream, MAX_SHA256_BYTES).toString(Charsets.UTF_8)
+                    expectedSha256 = parseSha256Text(shaText, release.apkName)
+                        ?: throw IllegalStateException("SHA-256 校验文件格式异常，已中止安装")
+                } finally {
+                    shaConn?.disconnect()
+                }
             }
-            if (received <= 0L) {
-                throw IOException("下载的安装包为空，请重试")
-            }
-            if (dest.exists()) dest.delete()
-            if (!tmp.renameTo(dest)) {
-                tmp.copyTo(dest, overwrite = true)
-                tmp.delete()
-            }
+
+            coroutineContext.ensureActive()
+            verifyUpdateTempFile(
+                tempFile = tmp,
+                received = received,
+                expectedLengths = check.expectedLengths,
+                expectedSha256 = expectedSha256,
+            )
+            coroutineContext.ensureActive()
+            WorkspaceDownloadEngine.commitTempFileAtomically(tmp, dest)
         } catch (e: CancellationException) {
             if (tmp.exists()) tmp.delete()
             throw e
@@ -490,38 +616,6 @@ object AppUpdater {
         } finally {
             conn?.disconnect()
             if (tmp.exists()) tmp.delete()
-        }
-
-        val shaUrl = release.sha256Url?.trim()
-        if (!shaUrl.isNullOrBlank()) {
-            onVerifying()
-            var shaConn: HttpURLConnection? = null
-            try {
-                if (!isAllowedDownloadUrl(shaUrl)) {
-                    throw SecurityException("校验文件地址不是安全的 HTTPS 链接")
-                }
-                shaConn = openHttpsFollowingRedirects(shaUrl, headers, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS)
-                val shaCode = shaConn.responseCode
-                if (shaCode !in 200..299) {
-                    throw IOException("无法下载 SHA-256 校验文件（HTTP $shaCode），已中止安装")
-                }
-                val shaText = readStreamLimited(shaConn.inputStream, MAX_SHA256_BYTES).toString(Charsets.UTF_8)
-                val expected = parseSha256Text(shaText, release.apkName)
-                    ?: throw IllegalStateException("SHA-256 校验文件格式异常，已中止安装")
-                coroutineContext.ensureActive()
-                val actual = sha256OfFile(dest)
-                if (!actual.equals(expected, ignoreCase = true)) {
-                    throw IllegalStateException("安装包 SHA-256 校验不一致，已自动删除文件以防风险")
-                }
-            } catch (e: CancellationException) {
-                dest.delete()
-                throw e
-            } catch (e: Throwable) {
-                dest.delete()
-                throw e
-            } finally {
-                shaConn?.disconnect()
-            }
         }
 
         dest

@@ -292,6 +292,40 @@ private fun WorkspaceEntryRow(
     }
 }
 
+/** Built-in reader for a text file opened from chat, artifacts or the change list. */
+@Composable
+fun TextPreviewSheet(
+    file: WorkspaceFileText,
+    onLoadMore: () -> Unit,
+    onOpenExternal: () -> Unit,
+    onCite: (String) -> Unit,
+    onCopied: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalPalette.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = p.card,
+        contentColor = p.text,
+    ) {
+        FilePreviewPane(
+            file = file,
+            busy = false,
+            onBack = onDismiss,
+            onLoadMore = onLoadMore,
+            onDownload = onOpenExternal,
+            onCite = {
+                onCite("@${file.path} ")
+                onDismiss()
+            },
+            onCopied = onCopied,
+            backLabel = "关闭",
+            downloadLabel = "用其他应用打开",
+        )
+    }
+}
+
 @Composable
 private fun FilePreviewPane(
     file: WorkspaceFileText,
@@ -301,6 +335,8 @@ private fun FilePreviewPane(
     onDownload: () -> Unit,
     onCite: () -> Unit,
     onCopied: () -> Unit,
+    backLabel: String = "返回目录",
+    downloadLabel: String = "下载打开",
 ) {
     val p = LocalPalette.current
     val clipboard = LocalClipboardManager.current
@@ -322,7 +358,7 @@ private fun FilePreviewPane(
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) { Icon(Icons.back, "返回目录", tint = p.text) }
+            IconButton(onClick = onBack) { Icon(Icons.back, backLabel, tint = p.text) }
             Column(Modifier.weight(1f)) {
                 Text(file.path.substringAfterLast('/'), style = MaterialTheme.typography.titleMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val meta = listOfNotNull(
@@ -343,7 +379,7 @@ private fun FilePreviewPane(
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                 )
             }
-            IconButton(onClick = onDownload) { Icon(Icons.down, "下载打开", tint = p.text) }
+            IconButton(onClick = onDownload) { Icon(Icons.down, downloadLabel, tint = p.text) }
             IconButton(onClick = {
                 clipboard.setText(AnnotatedString(file.text))
                 onCopied()

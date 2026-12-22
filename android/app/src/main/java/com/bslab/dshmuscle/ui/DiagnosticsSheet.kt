@@ -33,7 +33,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,8 +45,10 @@ import androidx.core.content.ContextCompat
 import com.bslab.dshmuscle.AppViewModel
 import com.bslab.dshmuscle.Link
 import com.bslab.dshmuscle.UiState
+import com.bslab.dshmuscle.data.DiagCheckStatus
+import com.bslab.dshmuscle.data.HostDiagnosticsSnapshot
+import com.bslab.dshmuscle.data.HostOpsPluginAvailability
 import com.bslab.dshmuscle.data.TextLocalization
-import kotlinx.coroutines.launch
 
 @Composable
 fun DiagnosticsSheet(
@@ -57,26 +58,93 @@ fun DiagnosticsSheet(
 ) {
     val p = LocalPalette.current
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
 
-    var pingState by remember { mutableStateOf("检测中…") }
-    var pingOk by remember { mutableStateOf<Boolean?>(null) }
+    var report by remember { mutableStateOf(HostDiagnosticsSnapshot()) }
     var refreshTick by remember { mutableStateOf(0) }
+    var checking by remember { mutableStateOf(false) }
 
-    LaunchedEffect(refreshTick) {
-        pingState = "检测中…"
-        pingOk = null
+    LaunchedEffect(refreshTick, state.host?.deviceId, state.link) {
+        checking = true
+        var next = HostDiagnosticsSnapshot()
+        report = next
+
+        // 1. Relay server reachability & latency
         val t0 = System.currentTimeMillis()
         runCatching { vm.measureRelayLatencyMs() }
             .onSuccess { ms ->
-                pingOk = true
-                pingState = "畅通 · ${ms.coerceAtLeast(1)} ms"
+                next = next.copy(
+                    relayStatus = DiagCheckStatus.Ok,
+                    relayDetail = "畅通 · ${ms.coerceAtLeast(1)} ms",
+                    relayLatencyMs = ms,
+                )
             }
             .onFailure { e ->
                 val elapsed = System.currentTimeMillis() - t0
-                pingOk = false
-                pingState = "${TextLocalization.localizeThrowable(e, "连接失败")} (${elapsed} ms)"
+                next = next.copy(
+                    relayStatus = DiagCheckStatus.Error,
+                    relayDetail = "${TextLocalization.localizeThrowable(e, "连接失败")} (${elapsed} ms)",
+                    relayLatencyMs = null,
+                )
             }
+        report = next
+
+        // 2. Actual desktop host RPC responsiveness & latency (distinct from relay!)
+        val currentHost = state.host
+        if (currentHost == null) {
+            next = next.copy(
+                hostStatus = DiagCheckStatus.Unknown,
+                hostDetail = "未选择电脑主机",
+                hostLatencyMs = null,
+                pluginAvailability = HostOpsPluginAvailability.Unknown,
+                pluginDetail = "未选择电脑主机",
+                pluginProtocolLabel = null,
+            )
+            report = next
+            checking = false
+            return@LaunchedEffect
+        }
+        if (state.link != Link.Online) {
+            next = next.copy(
+                hostStatus = DiagCheckStatus.Warn,
+                hostDetail = state.linkNote ?: "当前未在线，暂无法实测电脑响应",
+                hostLatencyMs = null,
+                pluginAvailability = HostOpsPluginAvailability.Unknown,
+                pluginDetail = "电脑未在线，插件状态未知",
+                pluginProtocolLabel = null,
+            )
+            report = next
+            checking = false
+            return@LaunchedEffect
+        }
+
+        val h0 = System.currentTimeMillis()
+        runCatching { vm.probeHostRpcLatencyMs() }
+            .onSuccess { ms ->
+                next = next.copy(
+                    hostStatus = DiagCheckStatus.Ok,
+                    hostDetail = "实际响应正常 · ${currentHost.name} · ${ms.coerceAtLeast(1)} ms",
+                    hostLatencyMs = ms,
+                )
+            }
+            .onFailure { e ->
+                val elapsed = System.currentTimeMillis() - h0
+                next = next.copy(
+                    hostStatus = DiagCheckStatus.Error,
+                    hostDetail = "${TextLocalization.localizeThrowable(e, "电脑无响应")} (${elapsed} ms)",
+                    hostLatencyMs = null,
+                )
+            }
+        report = next
+
+        // 3. Maintenance plugin availability (/dsh-host probe)
+        val (avail, detail, protoLabel) = vm.probeHostOpsPluginForDiagnostics()
+        next = next.copy(
+            pluginAvailability = avail,
+            pluginDetail = detail,
+            pluginProtocolLabel = protoLabel,
+        )
+        report = next
+        checking = false
     }
 
     val powerMgr = ctx.getSystemService(PowerManager::class.java)
@@ -111,38 +179,102 @@ fun DiagnosticsSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text("连接与保活诊断", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = p.text)
-                    Text("一键排查断线、漏通知、装包与麦克风权限", style = MaterialTheme.typography.labelSmall, color = p.muted)
+                    Text("分层排查中转、电脑实际响应、维护插件与系统权限", style = MaterialTheme.typography.labelSmall, color = p.muted)
                 }
                 Text(
-                    "重新检测",
+                    if (checking) "检测中…" else "重新检测",
                     style = MaterialTheme.typography.labelMedium,
-                    color = p.accent,
+                    color = if (checking) p.muted else p.accent,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(p.accent.copy(alpha = 0.14f))
-                        .clickable { scope.launch { refreshTick++ } }
+                        .clickable(enabled = !checking) { refreshTick++ }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
 
+            // 1. Relay server layer
             DiagRow(
-                title = "中继服务器延迟",
-                detail = pingState,
-                ok = pingOk,
-            )
-            DiagRow(
-                title = "电脑端隧道状态",
-                detail = when (state.link) {
-                    Link.Online -> "已在线 · ${state.host?.name ?: "电脑"}"
-                    Link.Reconnecting, Link.Connecting -> state.linkNote ?: "正在连接…"
-                    Link.Offline -> state.linkNote ?: "已离线"
+                title = "中转服务器",
+                detail = report.relayDetail,
+                ok = when (report.relayStatus) {
+                    DiagCheckStatus.Ok -> true
+                    DiagCheckStatus.Error, DiagCheckStatus.Warn -> false
+                    else -> null
                 },
-                ok = state.link == Link.Online,
-                actionLabel = if (state.link != Link.Online) "重连" else null,
-                onAction = { vm.retryLink() },
+                actionLabel = if (report.relayStatus == DiagCheckStatus.Error) "重试" else null,
+                onAction = { refreshTick++ },
             )
+
+            // 2. Real desktop host RPC responsiveness layer
+            DiagRow(
+                title = "电脑实际响应与延迟",
+                detail = report.hostDetail,
+                ok = when (report.hostStatus) {
+                    DiagCheckStatus.Ok -> true
+                    DiagCheckStatus.Error, DiagCheckStatus.Warn -> false
+                    else -> null
+                },
+                actionLabel = when {
+                    state.host != null && state.link != Link.Online -> "重连"
+                    report.hostStatus == DiagCheckStatus.Error -> "重试"
+                    else -> null
+                },
+                onAction = {
+                    if (state.host != null && state.link != Link.Online) {
+                        vm.retryLink()
+                    } else {
+                        refreshTick++
+                    }
+                },
+            )
+
+            // 3. Maintenance plugin availability (/dsh-host)
+            DiagRow(
+                title = "维护插件（/dsh-host）",
+                detail = "${report.pluginAvailability.label} · ${report.pluginDetail}",
+                ok = when (report.pluginAvailability) {
+                    HostOpsPluginAvailability.Available -> true
+                    HostOpsPluginAvailability.Missing -> false
+                    HostOpsPluginAvailability.Unknown -> null
+                },
+                actionLabel = when {
+                    report.pluginAvailability == HostOpsPluginAvailability.Available -> "打开维护"
+                    report.pluginAvailability == HostOpsPluginAvailability.Missing -> "查看说明"
+                    state.link == Link.Online -> "重试"
+                    else -> null
+                },
+                onAction = {
+                    if (report.pluginAvailability == HostOpsPluginAvailability.Unknown) {
+                        refreshTick++
+                    } else {
+                        onDismiss()
+                        vm.openHostOps()
+                    }
+                },
+            )
+
+            // On-site troubleshooting tips (no sensitive info)
+            val tips = report.troubleshootingTips
+            if (tips.isNotEmpty()) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(p.cardHigh)
+                        .border(0.75.dp, p.stroke, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("现场排查建议", style = MaterialTheme.typography.labelLarge, color = p.text)
+                    tips.forEach { tip ->
+                        Text("• $tip", style = MaterialTheme.typography.labelSmall, color = p.muted)
+                    }
+                }
+            }
+
             DiagRow(
                 title = "后台电池优化白名单",
                 detail = if (batteryIgnored) "已放行（锁屏后不易断连与漏审批）" else "未放行，系统切后台后可能自动休眠杀进程",

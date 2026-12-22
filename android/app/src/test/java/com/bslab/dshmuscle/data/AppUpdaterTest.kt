@@ -188,4 +188,91 @@ class AppUpdaterTest {
 
         assertEquals("dsh-muscle-go-bslab-1.2.8.apk", AppUpdater.sanitizeFileName("../../dsh-muscle-go-bslab-1.2.8.apk"))
     }
+
+    @Test
+    fun updateResponseValidationAndTempVerificationProtectExistingApk() {
+        // Non-200, compressed, negative/zero, and mismatched lengths must be rejected.
+        assertFalse(AppUpdater.validateUpdateDownloadResponse(206, 100L, 100L, null).accepted)
+        assertFalse(AppUpdater.validateUpdateDownloadResponse(200, 100L, 100L, "gzip").accepted)
+        assertFalse(AppUpdater.validateUpdateDownloadResponse(200, 0L, null, null).accepted)
+        assertFalse(AppUpdater.validateUpdateDownloadResponse(200, -1L, null, null).accepted)
+        assertFalse(AppUpdater.validateUpdateDownloadResponse(200, 99L, 100L, "identity").accepted)
+
+        val ok = AppUpdater.validateUpdateDownloadResponse(200, 100L, 100L, "identity")
+        assertTrue(ok.accepted)
+        assertEquals(listOf(100L), ok.expectedLengths)
+
+        val dir = kotlin.io.path.createTempDirectory("updater-verify-").toFile()
+        try {
+            val dest = File(dir, "old.apk").apply { writeBytes("old-apk-bytes".toByteArray()) }
+            val tmp = File(dir, "new.part").apply { writeBytes("abc".toByteArray()) }
+            val abcSha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+            // Wrong declared length rejected; old dest untouched.
+            try {
+                AppUpdater.verifyUpdateTempFile(tmp, received = 3L, expectedLengths = listOf(4L), expectedSha256 = abcSha)
+                throw AssertionError("expected length mismatch failure")
+            } catch (_: Exception) {
+                assertEquals("old-apk-bytes", dest.readText())
+            }
+
+            // Wrong SHA-256 rejected; old dest untouched.
+            try {
+                AppUpdater.verifyUpdateTempFile(
+                    tmp,
+                    received = 3L,
+                    expectedLengths = listOf(3L),
+                    expectedSha256 = "0".repeat(64),
+                )
+                throw AssertionError("expected sha256 mismatch failure")
+            } catch (_: IllegalStateException) {
+                assertEquals("old-apk-bytes", dest.readText())
+            }
+
+            // Neither declared length nor SHA-256 must be rejected to protect old dest.
+            try {
+                AppUpdater.verifyUpdateTempFile(
+                    tmp,
+                    received = 3L,
+                    expectedLengths = emptyList(),
+                    expectedSha256 = null,
+                )
+                throw AssertionError("expected unverifiable download failure")
+            } catch (_: Exception) {
+                assertEquals("old-apk-bytes", dest.readText())
+            }
+
+            // Exact match succeeds and commits atomically over old dest.
+            AppUpdater.verifyUpdateTempFile(tmp, received = 3L, expectedLengths = listOf(3L), expectedSha256 = abcSha)
+            WorkspaceDownloadEngine.commitTempFileAtomically(tmp, dest)
+            assertEquals("abc", dest.readText())
+            assertFalse(tmp.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun shortSummaryAndNotificationTextStripControlCharsAndFallbackWithoutFakeVerification() {
+        val sample = AppReleaseInfo(
+            version = "1.2.9",
+            tag = "v1.2.9",
+            name = "1.2.9",
+            body = "\u0007## 待办来了，\t点开通知\n就能处理。\n\n第二行",
+            htmlUrl = "https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/tag/v1.2.9",
+            apkName = "dsh-muscle-go-bslab.apk",
+            apkUrl = "https://example.com/a.apk",
+            apkSizeBytes = 10L,
+            sha256Url = null,
+            publishedAt = null,
+        )
+        assertEquals("待办来了， 点开通知", AppUpdater.shortSummary(sample))
+        assertEquals("1.2.9", AppUpdater.sanitizeNotificationText("1.2.9\u0000\r\n", maxChars = 24))
+        assertTrue(AppUpdater.sanitizeNotificationText("这是一段很长很长的更新摘要说明文本", maxChars = 8).endsWith("…"))
+
+        val emptyBody = sample.copy(body = "  \n\t  ")
+        val fallback = AppUpdater.shortSummary(emptyBody)
+        assertTrue(fallback.isNotBlank())
+        assertFalse(fallback.contains("自动校验"))
+    }
 }

@@ -2,9 +2,9 @@ package com.bslab.dshmuscle
 
 import android.app.Application
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -18,7 +18,27 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bslab.dshmuscle.data.AppReleaseInfo
 import com.bslab.dshmuscle.data.AppUpdater
+import com.bslab.dshmuscle.data.ApprovalCoordinator
+import com.bslab.dshmuscle.data.ApprovalDecisionResult
+import com.bslab.dshmuscle.data.ApprovalReceiptParser
+import com.bslab.dshmuscle.data.ApprovalRpcOutcome
+import com.bslab.dshmuscle.data.ApprovalSnapshot
+import com.bslab.dshmuscle.data.ApprovalStreamRecovery
+import com.bslab.dshmuscle.data.ApprovalToken
+import com.bslab.dshmuscle.data.AttachmentBitmap
 import com.bslab.dshmuscle.data.AutoResumeView
+import com.bslab.dshmuscle.data.FinishApprovalResult
+import com.bslab.dshmuscle.data.InFlightApproval
+import com.bslab.dshmuscle.data.ModifyGuardResult
+import com.bslab.dshmuscle.data.NotificationAction
+import com.bslab.dshmuscle.data.NotificationAlertKind
+import com.bslab.dshmuscle.data.QuickApprovalFeedState
+import com.bslab.dshmuscle.data.QuickApprovalHandler
+import com.bslab.dshmuscle.data.QuickApprovalItem
+import com.bslab.dshmuscle.data.QuickApprovalPhase
+import com.bslab.dshmuscle.data.QuickApprovalPolicy
+import com.bslab.dshmuscle.data.RegisterRequestResult
+import com.bslab.dshmuscle.data.StartApprovalResult
 import com.bslab.dshmuscle.data.UpdateCheckResult
 import com.bslab.dshmuscle.data.UpdatePrefs
 import com.bslab.dshmuscle.data.BgJob
@@ -32,6 +52,35 @@ import com.bslab.dshmuscle.data.FreefallScreenClient
 import com.bslab.dshmuscle.data.GhostSuggestionItem
 import com.bslab.dshmuscle.data.GoalInfo
 import com.bslab.dshmuscle.data.HostApi
+import com.bslab.dshmuscle.data.HostOpsAutoResumeResult
+import com.bslab.dshmuscle.data.HostOpsObservationGuard
+import com.bslab.dshmuscle.data.HostOpsPluginAvailability
+import com.bslab.dshmuscle.data.HostOpsPollConfig
+import com.bslab.dshmuscle.data.HostOpsProbe
+import com.bslab.dshmuscle.data.HostOpsProbeParseResult
+import com.bslab.dshmuscle.data.HostOpsProtocol
+import com.bslab.dshmuscle.data.HostOpsReloadResult
+import com.bslab.dshmuscle.data.HostOpsReloadStatus
+import com.bslab.dshmuscle.data.HostOpsRestartMode
+import com.bslab.dshmuscle.data.HostOpsRestartPhase
+import com.bslab.dshmuscle.data.HostOpsRestartState
+import com.bslab.dshmuscle.data.LinkLivenessCoordinator
+import com.bslab.dshmuscle.data.LivenessFinishResult
+import com.bslab.dshmuscle.data.LivenessProbeOutcome
+import com.bslab.dshmuscle.data.LivenessTicket
+import com.bslab.dshmuscle.data.LivenessTriggerDecision
+import com.bslab.dshmuscle.data.NetworkTransportKind
+import com.bslab.dshmuscle.data.evaluateAutoResumeResult
+import com.bslab.dshmuscle.data.evaluateReloadResult
+import com.bslab.dshmuscle.data.evaluateRestartObservation
+import com.bslab.dshmuscle.data.isCancelConfirmedByReply
+import com.bslab.dshmuscle.data.isImmediateRestartReply
+import com.bslab.dshmuscle.data.isMissingHostOpsPluginMessage
+import com.bslab.dshmuscle.data.isRestartAlreadyPendingFromReply
+import com.bslab.dshmuscle.data.parseHostOpsProbe
+import com.bslab.dshmuscle.data.restartPreflightError
+import com.bslab.dshmuscle.data.shouldPollHostOpsNow
+import com.bslab.dshmuscle.data.HOST_OPS_UNVERIFIED_RECONNECT_LABEL
 import com.bslab.dshmuscle.data.IMAGE_COMPRESS_THRESHOLD_BYTES
 import com.bslab.dshmuscle.data.MAX_ATTACHMENT_BYTES
 import com.bslab.dshmuscle.data.ensureFileExtension
@@ -53,6 +102,11 @@ import com.bslab.dshmuscle.data.ImageAttachment
 import com.bslab.dshmuscle.data.Json.objects
 import com.bslab.dshmuscle.data.Json.str
 import com.bslab.dshmuscle.data.LinkedDevice
+import com.bslab.dshmuscle.data.LiveProgressRecord
+import com.bslab.dshmuscle.data.LiveProgressSyncDecision
+import com.bslab.dshmuscle.data.LiveTaskPolicy
+import com.bslab.dshmuscle.data.LiveTaskRunKey
+import com.bslab.dshmuscle.data.LiveTaskSnapshot
 import com.bslab.dshmuscle.data.McpServerItem
 import com.bslab.dshmuscle.data.ModelCatalog
 import com.bslab.dshmuscle.data.ModelChoice
@@ -75,15 +129,26 @@ import com.bslab.dshmuscle.data.StagedFile
 import com.bslab.dshmuscle.data.SubscriptionQuota
 import com.bslab.dshmuscle.data.TextLocalization
 import com.bslab.dshmuscle.data.TerminalSession
+import com.bslab.dshmuscle.data.DownloadIntegrityException
+import com.bslab.dshmuscle.data.LanDownloadValidator
+import com.bslab.dshmuscle.data.LanTicket
 import com.bslab.dshmuscle.data.ThemePackStore
+import com.bslab.dshmuscle.data.WorkspaceDownloadEngine
+import com.bslab.dshmuscle.data.WorkspaceDownloadPaths
 import com.bslab.dshmuscle.data.WorkspaceFileText
 import com.bslab.dshmuscle.data.WorkspaceListing
+import com.bslab.dshmuscle.data.WorkspaceResumeKeyInput
+import com.bslab.dshmuscle.data.WorkspaceResumeSession
+import com.bslab.dshmuscle.data.WorkspaceResumeStore
 import com.bslab.dshmuscle.data.WorkspaceState
 import com.bslab.dshmuscle.data.guessMimeType
 import com.bslab.dshmuscle.data.isImagePath
 import com.bslab.dshmuscle.data.isSvgPath
 import com.bslab.dshmuscle.data.isVideoPath
 import com.bslab.dshmuscle.data.isLikelyTextPath
+import com.bslab.dshmuscle.data.INLINE_TEXT_PAGE_LINES
+import com.bslab.dshmuscle.data.localTextPage
+import com.bslab.dshmuscle.data.opensInTextReader
 import com.bslab.dshmuscle.ui.FontScale
 import com.bslab.dshmuscle.ui.ThemeMode
 import com.bslab.dshmuscle.ui.ThemePreset
@@ -92,10 +157,13 @@ import com.bslab.dshmuscle.widget.MuscleWidgetProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -103,6 +171,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.dsh_ffi.FfiHostSummary
@@ -123,9 +192,11 @@ data class FileDownload(
     val bytesPerSec: Long = 0L,
     val lanDirect: Boolean = false,
     val statusText: String? = null,
+    val reusedBytes: Long = 0L,
 )
 data class ImagePreview(val file: File, val name: String)
 data class VideoPreview(val file: File, val name: String)
+data class TextPreview(val file: File, val fullText: String, val page: WorkspaceFileText)
 
 data class ChatState(
     val sessionId: String,
@@ -185,6 +256,16 @@ data class UiState(
     val hostOps: HostOpsSnapshot? = null,
     val hostOpsBusy: Boolean = false,
     val hostOpsError: String? = null,
+    val hostOpsHostId: String? = null,
+    val hostOpsPluginStatus: HostOpsPluginAvailability = HostOpsPluginAvailability.Unknown,
+    val hostOpsStatusBusy: Boolean = false,
+    val hostOpsActionBusy: Boolean = false,
+    val hostOpsReloadResult: HostOpsReloadResult? = null,
+    val hostOpsRestartState: HostOpsRestartState? = null,
+    val hostOpsAutoResumeResult: HostOpsAutoResumeResult? = null,
+    val hostOpsLastStatusAtMs: Long = 0L,
+    val hostOpsLastProbeAtMs: Long = 0L,
+    val hostOpsStatusLoaded: Boolean = false,
     val ghostAvailable: Boolean = false,
     val ghostRevision: Int? = null,
     val ghostSuggestion: GhostSuggestionItem? = null,
@@ -234,6 +315,7 @@ data class UiState(
     val download: FileDownload? = null,
     val imagePreview: ImagePreview? = null,
     val videoPreview: VideoPreview? = null,
+    val textPreview: TextPreview? = null,
     /** Model quotas (official subscriptions + omni/agy pool status). */
     val subscriptionQuotas: List<SubscriptionQuota> = emptyList(),
     val pluginQuotas: List<PluginQuotaReport> = emptyList(),
@@ -248,6 +330,10 @@ data class UiState(
     val terminalBusy: Boolean = false,
     /** Sessions where the user enabled "always allow" for approvals. */
     val autoApproveSessions: Set<String> = emptySet(),
+    /** Approval event IDs bound to their exact current token for UI click verification. */
+    val approvalTokens: Map<String, ApprovalToken> = emptyMap(),
+    /** Approval event IDs whose RPC response is currently in flight. */
+    val inFlightApprovalIds: Set<String> = emptySet(),
     /** Host-wide restart auto-resume view (`sessionAutoResume/watch`). */
     val autoResume: AutoResumeView? = null,
     /** Whether a DSH native voice transcription is currently running. */
@@ -319,7 +405,6 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private val engine = ChatEngine()
     private var followStream: String? = null
-    private var eventsStream: String? = null
     private var ghostOpRev: Int = 0
     private var ghostLastPulledSessionId: String? = null
     private var ghostPollJob: Job? = null
@@ -331,9 +416,47 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var terminalAttachmentId: String? = null
     private val terminalBuffer = StringBuilder()
     private val viewedAutoPinNotified = LinkedHashMap<String, Long>()
-    private var clientId: String? = null
+    private val approvals = ApprovalCoordinator(initialGeneration = allocateInitialConnectionGen(app))
+    private var approvalStreamSyncing: Boolean = false
+    private val backgroundNotifiedApprovalKeys = LinkedHashSet<String>()
+    private val approvalStreamRecovery = ApprovalStreamRecovery(
+        scope = viewModelScope,
+        isCurrent = ::isApprovalStreamCurrent,
+        open = {
+            val callerJob = currentCoroutineContext()[Job]
+            val openEpoch = approvals.currentLinkEpoch()
+            if (!isApprovalStreamCurrent(openEpoch) || callerJob?.isActive == false) {
+                throw CancellationException("Stale \$events stream")
+            }
+            withContext(NonCancellable) {
+                val streamId = repo.openStream("\$events", JSONObject())
+                if (streamId.isNotBlank() && (!isApprovalStreamCurrent(openEpoch) || callerJob?.isActive == false)) {
+                    repo.closeStream(streamId)
+                    throw CancellationException("Stale \$events stream")
+                }
+                streamId
+            }
+        },
+        close = { streamId -> repo.closeStream(streamId) },
+        deliver = { epoch, frame ->
+            if (isApprovalStreamCurrent(epoch)) {
+                onHostEvent(epoch, frame)
+            }
+        },
+        invalidate = ::invalidateApprovalStream,
+        onSyncing = ::onApprovalStreamSyncing,
+    )
+    private val quickApprovalRecords = LinkedHashMap<String, QuickApprovalItem>()
+    private var quickRecordsGen: Long = 0L
+    private var quickRecordsHostId: String? = null
+    private var quickLastNotice: String? = null
+    private var notificationConsumerId: Long = 0L
     private var followJob: Job? = null
     private var downloadJob: Job? = null
+    private val downloadEpochSeq = AtomicLong(0L)
+    private val downloadCommitLock = Any()
+    private val resumeStore by lazy { WorkspaceResumeStore(File(app.cacheDir, WorkspaceResumeStore.DIR_NAME)) }
+    @Volatile private var activeDownloadIsWorkspace: Boolean = false
     private var pendingInstallApk: File? = null
     private val updatePrefs = UpdatePrefs(app)
     private var updateAutoPromptedVersion: String? = null
@@ -342,6 +465,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var fileRefJob: Job? = null
     private var dirSearchJob: Job? = null
     private var reconnectJob: Job? = null
+    private val hostOpsGuard = HostOpsObservationGuard()
+    private val hostOpsPollConfig = HostOpsPollConfig()
+    private var hostOpsObserveJob: Job? = null
+    private var hostOpsProbeJob: Job? = null
+    private var hostOpsStatusJob: Job? = null
+    private var hostOpsActionJob: Job? = null
+    private val linkLiveness = LinkLivenessCoordinator()
+    private var livenessJob: Job? = null
     @Volatile private var activeSessionEpoch: Long = 0L
     private var activeUploadCount: Int = 0
     private val uploadJobs = LinkedHashSet<Job>()
@@ -350,14 +481,16 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private val uploadSlot = Semaphore(1)
     private var voiceTranscribeJob: Job? = null
     private var followReopenAttempts = 0
-    private var eventsReopenAttempts = 0
     private var workspaceReopenAttempts = 0
     private var foreground = true
     private var pendingOpenSessionId: String? = null
+    private var pendingOpenHostId: String? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var liveProgressSessionId: String? = null
     private var liveProgressStartedAt: Long = 0L
-    private var lastLiveProgressPushMs: Long = 0L
+    private var lastLiveProgressRecord: LiveProgressRecord? = null
+    private var lastLiveProgressEndedStartedAt: Long = 0L
+    private var liveProgressSyncJob: Job? = null
     private var lastSilentQuotaRefreshMs: Long = 0L
     private val autoArchivedAttempted = mutableSetOf<String>()
 
@@ -366,7 +499,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         UpdateScheduler.sync(app)
         registerNetworkMonitor()
         viewModelScope.launch { repo.incoming.collect(::onIncoming) }
-        viewModelScope.launch { NotificationActionBus.actions.collect(::onNotificationAction) }
+        notificationConsumerId = NotificationActionBus.register(::onNotificationAction, createQuickApprovalHandler())
+        publishQuickApprovalState()
         viewModelScope.launch { speechAndSound.speakingKey.collect { key -> _state.update { it.copy(speakingKey = key) } } }
         viewModelScope.launch {
             val savedTheme = ThemeMode.fromKey(repo.themeMode())
@@ -481,6 +615,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun setForeground(value: Boolean) {
+        val wasForeground = foreground
         foreground = value
         if (value) {
             resume()
@@ -494,6 +629,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 pendingInstallApk = null
                 installApkFile(pendingApk)
             }
+        } else if (wasForeground) {
+            repostPendingApprovalNotificationsIfNeeded()
+            syncLiveProgressNotification(force = true)
         }
     }
 
@@ -670,54 +808,86 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val label = release.apkName?.takeIf { it.isNotBlank() } ?: "dsh-muscle-go-bslab-${release.version}.apk"
         Notifier.cancelAppUpdate(app)
         _state.update { it.copy(showUpdateDialog = false) }
+        val myEpoch = synchronized(downloadCommitLock) {
+            activeDownloadIsWorkspace = false
+            downloadEpochSeq.incrementAndGet()
+        }
         downloadJob?.cancel()
         downloadJob = viewModelScope.launch {
-            _state.update {
-                it.copy(
-                    updateVerifying = false,
-                    download = FileDownload(label, 0L, release.apkSizeBytes, 0L),
-                )
+            _state.update { s ->
+                if (downloadEpochSeq.get() == myEpoch) {
+                    s.copy(
+                        updateVerifying = false,
+                        download = FileDownload(label, 0L, release.apkSizeBytes, 0L),
+                    )
+                } else {
+                    s
+                }
             }
             try {
                 val apkFile = AppUpdater.downloadAndVerifyApk(
                     context = app,
                     release = release,
                     onProgress = { received, total, bps ->
-                        _state.update {
-                            it.copy(download = FileDownload(label, received, total, bps))
+                        _state.update { s ->
+                            if (downloadEpochSeq.get() == myEpoch) {
+                                s.copy(download = FileDownload(label, received, total, bps))
+                            } else {
+                                s
+                            }
                         }
                     },
                     onVerifying = {
-                        _state.update {
-                            it.copy(
-                                updateVerifying = true,
-                                download = FileDownload(
-                                    name = label,
-                                    received = release.apkSizeBytes ?: 0L,
-                                    total = release.apkSizeBytes,
-                                    bytesPerSec = 0L,
-                                    statusText = "正在校验 SHA-256 完整性…",
-                                ),
-                            )
+                        _state.update { s ->
+                            if (downloadEpochSeq.get() == myEpoch) {
+                                s.copy(
+                                    updateVerifying = true,
+                                    download = FileDownload(
+                                        name = label,
+                                        received = release.apkSizeBytes ?: 0L,
+                                        total = release.apkSizeBytes,
+                                        bytesPerSec = 0L,
+                                        statusText = "正在校验 SHA-256 完整性…",
+                                    ),
+                                )
+                            } else {
+                                s
+                            }
                         }
                     },
                 )
                 withContext(Dispatchers.IO) {
                     apkFile.parentFile?.let { dir -> pruneDownloadCache(dir, keep = apkFile) }
                 }
-                _state.update { it.copy(download = null, updateVerifying = false) }
+                if (downloadEpochSeq.get() != myEpoch) return@launch
+                _state.update { s ->
+                    if (downloadEpochSeq.get() == myEpoch) {
+                        s.copy(download = null, updateVerifying = false)
+                    } else {
+                        s
+                    }
+                }
                 toast(if (release.sha256Url != null) "SHA-256 校验通过，正在启动安装器" else "下载完成，正在启动安装器")
                 installApkFile(apkFile)
             } catch (_: CancellationException) {
                 // User cancelled or superseded by another download.
             } catch (e: Throwable) {
-                _state.update { it.copy(updateVerifying = false) }
-                fail(e)
+                if (downloadEpochSeq.get() == myEpoch) {
+                    _state.update { s ->
+                        if (downloadEpochSeq.get() == myEpoch) s.copy(updateVerifying = false) else s
+                    }
+                    fail(e)
+                }
             } finally {
-                _state.update { it.copy(updateVerifying = false) }
-                if (downloadJob == coroutineContext[Job]) {
+                if (downloadEpochSeq.get() == myEpoch && downloadJob == coroutineContext[Job]) {
                     downloadJob = null
-                    _state.update { it.copy(download = null) }
+                    _state.update { s ->
+                        if (downloadEpochSeq.get() == myEpoch) {
+                            s.copy(download = null, updateVerifying = false)
+                        } else {
+                            s
+                        }
+                    }
                 }
             }
         }
@@ -752,6 +922,84 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         return (System.currentTimeMillis() - t0).coerceAtLeast(1L)
     }
 
+    /**
+     * Lightweight read-only host RPC probe used by Diagnostics and liveness checks.
+     * Prefers `commands/list` when a session id is available, otherwise `session/list`.
+     */
+    suspend fun probeHostRpcLatencyMs(timeoutMs: Long = 5_000L): Long {
+        val s = _state.value
+        if (s.host == null || s.link != Link.Online) {
+            throw IllegalStateException("电脑端当前未在线")
+        }
+        val sid = remoteScreenSessionId()
+        val t0 = System.currentTimeMillis()
+        val res = withTimeoutOrNull(timeoutMs) {
+            if (sid != null) {
+                api.commands(sid)
+            } else {
+                api.listSessions()
+            }
+            true
+        }
+        if (res != true) {
+            throw java.net.SocketTimeoutException("电脑端响应超时")
+        }
+        return (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+    }
+
+    /**
+     * Read-only check of `/dsh-host probe` availability for Diagnostics (Available / Missing / Unknown).
+     * Never exposes tokens, credentials, or internal URLs.
+     */
+    suspend fun probeHostOpsPluginForDiagnostics(): Triple<HostOpsPluginAvailability, String, String?> {
+        val s = _state.value
+        if (s.host == null) {
+            return Triple(HostOpsPluginAvailability.Unknown, "未选择电脑主机", null)
+        }
+        if (s.link != Link.Online) {
+            return Triple(HostOpsPluginAvailability.Unknown, "电脑端未在线，暂无法检测插件", null)
+        }
+        val sid = remoteScreenSessionId()
+            ?: return Triple(HostOpsPluginAvailability.Unknown, "缺少可用会话，打开任一会话后可检测", null)
+        return try {
+            val raw = executeHostOpsCommand(
+                sid = sid,
+                line = "/dsh-host probe --all-sessions",
+                timeoutMs = hostOpsPollConfig.probeTimeoutMs,
+                timeoutMessage = "维护插件响应超时",
+            )
+            when (val parsed = parseHostOpsProbe(raw)) {
+                is HostOpsProbeParseResult.V1 -> {
+                    val p = parsed.probe
+                    val ver = p.currentVersion?.let { "v$it" } ?: "版本未知"
+                    val win = p.connectedUiClients?.let { "在线窗口 $it 个" } ?: "窗口数未知"
+                    Triple(HostOpsPluginAvailability.Available, "$ver · $win", "支持快速查询")
+                }
+                is HostOpsProbeParseResult.Legacy -> {
+                    val snap = parsed.snapshot
+                    val ver = snap.currentVersion?.let { "v$it" } ?: "版本未知"
+                    Triple(HostOpsPluginAvailability.Available, "旧版 · $ver · 无法自动确认重启", "旧版兼容")
+                }
+                is HostOpsProbeParseResult.Invalid -> {
+                    Triple(HostOpsPluginAvailability.Unknown, parsed.reason, null)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val code = (e as? PocketFailure)?.code
+            if (isMissingHostOpsPluginMessage(code, e.message)) {
+                Triple(HostOpsPluginAvailability.Missing, "未检测到 /dsh-host 维护插件", null)
+            } else {
+                Triple(
+                    HostOpsPluginAvailability.Unknown,
+                    TextLocalization.localizeThrowable(e, "检测失败"),
+                    null,
+                )
+            }
+        }
+    }
+
     fun exportReplyCard(markdownBody: String, darkTheme: Boolean) = launchSafe {
         val title = _state.value.chat?.title ?: "DSH Muscle Go -bslab"
         val file = withContext(Dispatchers.Default) {
@@ -759,6 +1007,143 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         toast("已生成高清分享长图")
         shareLocalFile(file)
+    }
+
+    private val _conversationExportStatus = MutableStateFlow<String?>(null)
+    val conversationExportStatus: StateFlow<String?> = _conversationExportStatus
+    private var conversationExportJob: Job? = null
+
+    fun prepareConversationMarkdownExport(): com.bslab.dshmuscle.data.ConversationExportSnapshot? {
+        val s = _state.value
+        val chat = s.chat ?: return null
+        if (s.link != Link.Online) {
+            showError("请先连接到电脑后再导出对话")
+            return null
+        }
+        if (conversationExportJob?.isActive == true) {
+            toast("正在导出对话，请稍候")
+            return null
+        }
+        if (chat.loading) {
+            toast("会话仍在加载中，请稍后再试")
+            return null
+        }
+        val hostId = approvals.currentHostId()?.takeIf { it.isNotBlank() }
+        if (hostId == null) {
+            showError("当前未连接有效主机，无法导出对话")
+            return null
+        }
+        val throughSeq = engine.lastSeq
+        if (throughSeq < 0L) {
+            showError("当前会话暂无已确认的对话内容可导出")
+            return null
+        }
+        return com.bslab.dshmuscle.data.ConversationExportSnapshot(
+            hostId = hostId,
+            linkEpoch = approvals.currentLinkEpoch(),
+            sessionEpoch = activeSessionEpoch,
+            sessionId = chat.sessionId,
+            sessionTitle = chat.title,
+            throughSeq = throughSeq,
+            suggestedFileName = com.bslab.dshmuscle.data.ConversationMarkdownExporter.sanitizeFileName(chat.title),
+        )
+    }
+
+    fun onConversationExportCancelled() {
+        toast("已取消导出")
+    }
+
+    fun cancelConversationExport() {
+        val job = conversationExportJob ?: return
+        conversationExportJob = null
+        _conversationExportStatus.value = null
+        job.cancel()
+        toast("已取消导出")
+    }
+
+    private fun isConversationExportSnapshotCurrent(
+        snapshot: com.bslab.dshmuscle.data.ConversationExportSnapshot,
+    ): Boolean = _state.value.link == Link.Online &&
+        approvals.currentHostId() == snapshot.hostId &&
+        approvals.currentLinkEpoch() == snapshot.linkEpoch &&
+        activeSessionEpoch == snapshot.sessionEpoch &&
+        _state.value.chat?.sessionId == snapshot.sessionId
+
+    fun exportConversationMarkdown(
+        snapshot: com.bslab.dshmuscle.data.ConversationExportSnapshot,
+        targetUri: Uri,
+    ) {
+        if (!isConversationExportSnapshotCurrent(snapshot)) {
+            showError("主机或会话已切换，已取消导出，未写入数据")
+            return
+        }
+        if (conversationExportJob?.isActive == true) {
+            toast("正在导出对话，请稍候")
+            return
+        }
+        _conversationExportStatus.value = "正在拉取完整对话历史…"
+        val job = viewModelScope.launch {
+            try {
+                val exported = withContext(Dispatchers.IO) {
+                    val result = com.bslab.dshmuscle.data.ConversationMarkdownExporter.export(
+                        sessionId = snapshot.sessionId,
+                        sessionTitle = snapshot.sessionTitle,
+                        throughSeq = snapshot.throughSeq,
+                        isStillValid = { isConversationExportSnapshotCurrent(snapshot) },
+                        fetchPage = { throughSeq, beforeSeq, maxMessages ->
+                            if (!isConversationExportSnapshotCurrent(snapshot)) {
+                                throw CancellationException("主机或会话已切换，已取消导出")
+                            }
+                            try {
+                                api.historyPage(
+                                    sessionId = snapshot.sessionId,
+                                    throughSeq = throughSeq,
+                                    beforeSeq = beforeSeq,
+                                    maxMessages = maxMessages,
+                                )
+                            } catch (pf: PocketFailure) {
+                                throw com.bslab.dshmuscle.data.ConversationExportException(
+                                    message = pf.message ?: pf.code,
+                                    retryable = pf.code in TRANSIENT_DOWNLOAD_ERROR_CODES,
+                                )
+                            }
+                        },
+                        onProgress = { progress ->
+                            if (isConversationExportSnapshotCurrent(snapshot)) {
+                                _conversationExportStatus.value =
+                                    "正在导出第 ${progress.pagesLoaded} 页（已拉取 ${progress.eventsLoaded} 条记录）…"
+                            }
+                        },
+                    )
+                    if (!isConversationExportSnapshotCurrent(snapshot)) {
+                        throw CancellationException("主机或会话已切换，已取消导出")
+                    }
+                    _conversationExportStatus.value = "正在写入 Markdown 文件…"
+                    val out = app.contentResolver.openOutputStream(targetUri, "wt")
+                        ?: throw java.io.IOException("无法打开目标位置进行写入")
+                    out.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        writer.write(result.markdown)
+                        writer.flush()
+                    }
+                    result
+                }
+                toast("已导出 ${exported.messageCount} 条消息为 Markdown")
+            } catch (_: CancellationException) {
+                if (!isConversationExportSnapshotCurrent(snapshot)) {
+                    showError("主机或会话已切换，已取消导出")
+                }
+            } catch (e: com.bslab.dshmuscle.data.ConversationExportException) {
+                showError(e.message ?: "导出对话失败")
+            } catch (e: Throwable) {
+                showError(TextLocalization.localizeThrowable(e, "导出对话失败"))
+            } finally {
+                if (conversationExportJob === coroutineContext[Job]) {
+                    conversationExportJob = null
+                    _conversationExportStatus.value = null
+                }
+            }
+        }
+        conversationExportJob = job
     }
     fun closeSettings() = _state.update { it.copy(showSettings = false) }
 
@@ -1123,6 +1508,13 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     fun remoteScreenSessionId(): String? =
         _state.value.chat?.sessionId ?: _state.value.sessions.firstOrNull { it.id !in _state.value.workspaces.archived }?.id
 
+    fun hostOpsCallerBusy(sessionId: String?): Boolean {
+        if (sessionId == null) return false
+        val s = _state.value
+        return s.chat?.let { it.sessionId == sessionId && it.running } == true ||
+            s.sessions.any { it.id == sessionId && it.running } || s.requests.any { it.sessionId == sessionId }
+    }
+
     fun openRemoteScreen() {
         if (remoteScreenSessionId() == null) {
             toast("请先打开或新建一个会话后再进入副屏")
@@ -1135,7 +1527,136 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     // ---- Host Display Control & Remote Maintenance (/dsh-host) -------------
 
+    private fun resetHostOpsForHost(newHostId: String?) {
+        hostOpsGuard.setHost(newHostId)
+        hostOpsObserveJob?.cancel()
+        hostOpsObserveJob = null
+        hostOpsProbeJob?.cancel()
+        hostOpsProbeJob = null
+        hostOpsStatusJob?.cancel()
+        hostOpsStatusJob = null
+        hostOpsActionJob?.cancel()
+        hostOpsActionJob = null
+        _state.update {
+            it.copy(
+                hostOps = null,
+                hostOpsBusy = false,
+                hostOpsError = null,
+                hostOpsHostId = newHostId,
+                hostOpsPluginStatus = HostOpsPluginAvailability.Unknown,
+                hostOpsStatusBusy = false,
+                hostOpsActionBusy = false,
+                hostOpsReloadResult = null,
+                hostOpsRestartState = null,
+                hostOpsAutoResumeResult = null,
+                hostOpsLastStatusAtMs = 0L,
+                hostOpsLastProbeAtMs = 0L,
+                hostOpsStatusLoaded = false,
+            )
+        }
+    }
+
+    private fun syncHostOpsHostContext(): String? {
+        val hostId = _state.value.host?.deviceId
+        if (_state.value.hostOpsHostId != hostId) {
+            resetHostOpsForHost(hostId)
+        }
+        return hostId
+    }
+
+    private fun hostOpsAnyBusy(
+        statusBusy: Boolean = _state.value.hostOpsStatusBusy,
+        actionBusy: Boolean = _state.value.hostOpsActionBusy,
+    ): Boolean = statusBusy || actionBusy
+
+    private fun isMissingPluginFailure(e: Throwable): Boolean {
+        val code = (e as? PocketFailure)?.code
+        return isMissingHostOpsPluginMessage(code, e.message)
+    }
+
+    private suspend fun executeHostOpsCommand(
+        sid: String,
+        line: String,
+        timeoutMs: Long,
+        timeoutMessage: String,
+    ): String? {
+        var completed = false
+        var output: String? = null
+        val finished = withTimeoutOrNull(timeoutMs) {
+            output = api.execute(sid, line)
+            completed = true
+            true
+        }
+        if (finished != true || !completed) {
+            throw java.net.SocketTimeoutException(timeoutMessage)
+        }
+        return output
+    }
+
+    private suspend fun executeHostOpsProbeRaw(
+        sid: String,
+        // Old plugins answer an unknown subcommand with a full status and an update check.
+        timeoutMs: Long = if (_state.value.hostOps?.protocolMode == HostOpsProtocol.ProbeV1)
+            hostOpsPollConfig.probeTimeoutMs else hostOpsPollConfig.statusTimeoutMs,
+    ): Result<HostOpsProbeParseResult> {
+        return try {
+            val raw = executeHostOpsCommand(
+                sid = sid,
+                line = "/dsh-host probe --all-sessions",
+                timeoutMs = timeoutMs,
+                timeoutMessage = "电脑端维护状态查询超时",
+            )
+            Result.success(parseHostOpsProbe(raw))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+    }
+
+    private fun applyHostOpsProbeResultToState(
+        hostId: String,
+        parsed: HostOpsProbeParseResult,
+        nowMs: Long,
+    ) {
+        _state.update { cur ->
+            if (cur.host?.deviceId != hostId) return@update cur
+            when (parsed) {
+                is HostOpsProbeParseResult.V1 -> {
+                    val base = cur.hostOps ?: HostOpsSnapshot(hostName = cur.host?.name ?: "电脑端主机")
+                    cur.copy(
+                        hostOps = base.mergeProbe(parsed.probe),
+                        hostOpsHostId = hostId,
+                        hostOpsPluginStatus = HostOpsPluginAvailability.Available,
+                        hostOpsLastProbeAtMs = nowMs,
+                    )
+                }
+                is HostOpsProbeParseResult.Legacy -> {
+                    cur.copy(
+                        hostOps = parsed.snapshot,
+                        hostOpsHostId = hostId,
+                        hostOpsPluginStatus = HostOpsPluginAvailability.Available,
+                        hostOpsLastProbeAtMs = nowMs,
+                        hostOpsLastStatusAtMs = nowMs,
+                        hostOpsStatusLoaded = true,
+                    )
+                }
+                is HostOpsProbeParseResult.Invalid -> {
+                    cur.copy(
+                        hostOpsHostId = hostId,
+                        hostOpsLastProbeAtMs = nowMs,
+                    )
+                }
+            }
+        }
+    }
+
     fun triggerHostDisplay(action: HostDisplayAction) {
+        val s = _state.value
+        if (s.host == null || s.link != Link.Online) {
+            toast("请先连接电脑后再控制电脑屏幕")
+            return
+        }
         val sid = remoteScreenSessionId()
         if (sid == null) {
             toast("请先打开或新建一个会话后再控制电脑屏幕")
@@ -1148,59 +1669,826 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun openHostOps() {
-        _state.update { it.copy(showHostOps = true, hostOpsError = null) }
-        refreshHostOps()
+        val hostId = syncHostOpsHostContext()
+        _state.update { it.copy(showHostOps = true) }
+        val s = _state.value
+        if (hostId == null || s.link != Link.Online) return
+        if (remoteScreenSessionId() == null) return
+        // Preserve existing same-host results on reopen! Only run a lightweight probe
+        // when we have no snapshot yet or previous probe is stale, never auto-spamming full status.
+        val now = System.currentTimeMillis()
+        val activeObserver = hostOpsObserveJob?.isActive == true
+        if (!activeObserver && (s.hostOps == null || now - s.hostOpsLastProbeAtMs > 10_000L)) {
+            if (s.hostOps?.protocolMode == HostOpsProtocol.LegacyMarkdown && s.hostOpsLastStatusAtMs > 0L && now - s.hostOpsLastStatusAtMs < hostOpsPollConfig.legacyIntervalMs) {
+                return
+            }
+            refreshHostOpsProbe(silent = s.hostOps != null)
+        }
     }
 
-    fun closeHostOps() = _state.update { it.copy(showHostOps = false) }
+    fun closeHostOps() {
+        // Closing the sheet MUST preserve same-host results and keep active observation running.
+        _state.update { it.copy(showHostOps = false) }
+    }
 
-    fun refreshHostOps() {
-        val sid = remoteScreenSessionId()
-        if (sid == null) {
-            _state.update { it.copy(hostOpsBusy = false, hostOpsError = "请先打开或新建一个会话后再查看电脑状态") }
+    fun refreshHostOps() = refreshHostOpsStatus()
+
+    fun refreshHostOpsProbe(silent: Boolean = false) {
+        val hostId = syncHostOpsHostContext() ?: run {
+            if (!silent) _state.update { it.copy(hostOpsError = "尚未选择电脑主机，请先在主机列表中连接") }
             return
         }
-        viewModelScope.launch {
-            _state.update { it.copy(hostOpsBusy = true, hostOpsError = null) }
-            runCatching { api.execute(sid, "/dsh-host status") }
-                .onSuccess { raw ->
-                    val snap = parseHostOpsStatus(raw.orEmpty())
-                    _state.update { it.copy(hostOps = snap, hostOpsBusy = false, hostOpsError = null) }
+        if (_state.value.link != Link.Online) {
+            if (!silent) _state.update { it.copy(hostOpsError = "电脑端当前未在线，请先等待重连") }
+            return
+        }
+        val sid = remoteScreenSessionId() ?: run {
+            if (!silent) _state.update { it.copy(hostOpsError = "缺少可用会话，请先打开或新建一个会话") }
+            return
+        }
+        if (hostOpsProbeJob?.isActive == true) return
+        hostOpsProbeJob = viewModelScope.launch {
+            if (!silent) {
+                _state.update { it.copy(hostOpsStatusBusy = true, hostOpsBusy = true, hostOpsError = null) }
+            }
+            val result = executeHostOpsProbeRaw(sid)
+            if (_state.value.host?.deviceId != hostId) return@launch
+            val now = System.currentTimeMillis()
+            result.onSuccess { parsed ->
+                applyHostOpsProbeResultToState(hostId, parsed, now)
+                _state.update { cur ->
+                    if (cur.host?.deviceId != hostId) return@update cur
+                    val err = if (parsed is HostOpsProbeParseResult.Invalid && !silent) parsed.reason else null
+                    val nextStatusBusy = if (!silent) false else cur.hostOpsStatusBusy
+                    cur.copy(
+                        hostOpsStatusBusy = nextStatusBusy,
+                        hostOpsBusy = hostOpsAnyBusy(statusBusy = nextStatusBusy, actionBusy = cur.hostOpsActionBusy),
+                        hostOpsError = if (!silent) err else cur.hostOpsError,
+                    )
                 }
-                .onFailure { e ->
-                    _state.update { it.copy(hostOpsBusy = false, hostOpsError = TextLocalization.localizeThrowable(e, "获取电脑状态失败")) }
+            }.onFailure { e ->
+                val missing = isMissingPluginFailure(e)
+                val msg = if (missing) "电脑端未安装或未启用 /dsh-host 维护插件" else TextLocalization.localizeThrowable(e, "读取电脑探针失败")
+                _state.update { cur ->
+                    if (cur.host?.deviceId != hostId) return@update cur
+                    val nextStatusBusy = if (!silent) false else cur.hostOpsStatusBusy
+                    cur.copy(
+                        hostOpsPluginStatus = if (missing) HostOpsPluginAvailability.Missing else cur.hostOpsPluginStatus,
+                        hostOpsStatusBusy = nextStatusBusy,
+                        hostOpsBusy = hostOpsAnyBusy(statusBusy = nextStatusBusy, actionBusy = cur.hostOpsActionBusy),
+                        hostOpsError = if (!silent) msg else cur.hostOpsError,
+                    )
                 }
+            }
+        }
+    }
+
+    fun refreshHostOpsStatus() {
+        val hostId = syncHostOpsHostContext() ?: run {
+            _state.update { it.copy(hostOpsStatusBusy = false, hostOpsBusy = it.hostOpsActionBusy, hostOpsError = "尚未选择电脑主机，请先在主机列表中连接") }
+            return
+        }
+        if (_state.value.link != Link.Online) {
+            _state.update { it.copy(hostOpsStatusBusy = false, hostOpsBusy = it.hostOpsActionBusy, hostOpsError = "电脑端当前未在线，请先重连后再检查更新与状态") }
+            return
+        }
+        val sid = remoteScreenSessionId() ?: run {
+            _state.update { it.copy(hostOpsStatusBusy = false, hostOpsBusy = it.hostOpsActionBusy, hostOpsError = "缺少可用会话，请先打开或新建一个会话") }
+            return
+        }
+        if (hostOpsStatusJob?.isActive == true) return
+        hostOpsStatusJob = viewModelScope.launch {
+            _state.update { it.copy(hostOpsStatusBusy = true, hostOpsBusy = true, hostOpsError = null) }
+            try {
+                val raw = executeHostOpsCommand(
+                    sid = sid,
+                    line = "/dsh-host status --all-sessions",
+                    timeoutMs = hostOpsPollConfig.statusTimeoutMs,
+                    timeoutMessage = "检查更新与状态超时",
+                )
+                if (_state.value.host?.deviceId != hostId) return@launch
+                val trimmed = raw?.trim().orEmpty()
+                if (trimmed.isEmpty()) {
+                    _state.update { cur ->
+                        if (cur.host?.deviceId != hostId) return@update cur
+                        cur.copy(
+                            hostOpsStatusBusy = false,
+                            hostOpsBusy = hostOpsAnyBusy(statusBusy = false, actionBusy = cur.hostOpsActionBusy),
+                            hostOpsError = "电脑端返回了空状态，未能核实版本与更新",
+                        )
+                    }
+                    return@launch
+                }
+                if (parseHostOpsProbe(trimmed) !is HostOpsProbeParseResult.Legacy) {
+                    throw IllegalStateException("没有收到有效的电脑状态，请检查维护插件")
+                }
+                val snap = parseHostOpsStatus(trimmed)
+                val now = System.currentTimeMillis()
+                _state.update { cur ->
+                    if (cur.host?.deviceId != hostId) return@update cur
+                    val prev = cur.hostOps
+                    val merged = if (prev != null && prev.protocolMode == HostOpsProtocol.ProbeV1) {
+                        snap.copy(
+                            processBootId = prev.processBootId,
+                            reloadSeq = prev.reloadSeq,
+                            restarting = prev.restarting,
+                            pendingRestartWaitedSec = snap.pendingRestartWaitedSec ?: prev.pendingRestartWaitedSec,
+                            pendingRestartRemainingCount = snap.pendingRestartRemainingCount ?: prev.pendingRestartRemainingCount,
+                            autoResumeEnabled = snap.autoResumeEnabled ?: prev.autoResumeEnabled,
+                            protocolMode = HostOpsProtocol.ProbeV1,
+                        )
+                    } else {
+                        snap
+                    }
+                    cur.copy(
+                        hostOps = merged,
+                        hostOpsHostId = hostId,
+                        hostOpsPluginStatus = HostOpsPluginAvailability.Available,
+                        hostOpsStatusBusy = false,
+                        hostOpsBusy = hostOpsAnyBusy(statusBusy = false, actionBusy = cur.hostOpsActionBusy),
+                        hostOpsError = null,
+                        hostOpsLastStatusAtMs = now,
+                        hostOpsStatusLoaded = true,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Throwable) {
+                if (_state.value.host?.deviceId != hostId) return@launch
+                val missing = isMissingPluginFailure(e)
+                val msg = if (missing) "电脑端未安装或未启用 /dsh-host 维护插件" else TextLocalization.localizeThrowable(e, "获取电脑状态失败")
+                _state.update { cur ->
+                    if (cur.host?.deviceId != hostId) return@update cur
+                    cur.copy(
+                        hostOpsPluginStatus = if (missing) HostOpsPluginAvailability.Missing else cur.hostOpsPluginStatus,
+                        hostOpsStatusBusy = false,
+                        hostOpsBusy = hostOpsAnyBusy(statusBusy = false, actionBusy = cur.hostOpsActionBusy),
+                        hostOpsError = msg,
+                    )
+                }
+            }
+        }
+    }
+
+    fun reloadHostDesktopUi() {
+        val hostId = syncHostOpsHostContext() ?: run {
+            _state.update { it.copy(hostOpsError = "尚未选择电脑主机，无法刷新桌面界面") }
+            return
+        }
+        if (_state.value.link != Link.Online) {
+            _state.update { it.copy(hostOpsError = "电脑端当前未在线，无法刷新桌面界面") }
+            return
+        }
+        val sid = remoteScreenSessionId() ?: run {
+            _state.update { it.copy(hostOpsError = "缺少可用会话，请先打开或新建一个会话") }
+            return
+        }
+        if (_state.value.hostOpsActionBusy || hostOpsActionJob?.isActive == true || hostOpsObserveJob?.isActive == true) return
+        val ticket = hostOpsGuard.start(hostId)
+        hostOpsActionJob = viewModelScope.launch {
+            _state.update { it.copy(hostOpsActionBusy = true, hostOpsBusy = true, hostOpsError = null) }
+            try {
+                // 1. Lightweight baseline probe before sending reload (never replayed).
+                val beforeRes = executeHostOpsProbeRaw(sid)
+                if (!hostOpsGuard.isCurrent(ticket)) return@launch
+                var beforeProbe: HostOpsProbe? = null
+                var isLegacy = _state.value.hostOps?.protocolMode == HostOpsProtocol.LegacyMarkdown
+                beforeRes.onSuccess { parsed ->
+                    applyHostOpsProbeResultToState(hostId, parsed, System.currentTimeMillis())
+                    when (parsed) {
+                        is HostOpsProbeParseResult.V1 -> {
+                            beforeProbe = parsed.probe
+                            isLegacy = false
+                        }
+                        is HostOpsProbeParseResult.Legacy -> isLegacy = true
+                        is HostOpsProbeParseResult.Invalid -> Unit
+                    }
+                }.onFailure { e ->
+                    if (isMissingPluginFailure(e)) {
+                        val result = evaluateReloadResult(hostId, null, null, null, "电脑端未安装或未启用 /dsh-host 维护插件", System.currentTimeMillis())
+                        _state.update { cur ->
+                            if (cur.host?.deviceId != hostId) return@update cur
+                            cur.copy(
+                                hostOpsPluginStatus = HostOpsPluginAvailability.Missing,
+                                hostOpsReloadResult = result,
+                                hostOpsActionBusy = false,
+                                hostOpsBusy = hostOpsAnyBusy(cur.hostOpsStatusBusy, false),
+                                hostOpsError = result.detail,
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
+                // 2. Execute `/dsh-host reload` once.
+                var rawReply: String? = null
+                var errorMessage: String? = null
+                try {
+                    rawReply = executeHostOpsCommand(
+                        sid = sid,
+                        line = "/dsh-host reload",
+                        timeoutMs = hostOpsPollConfig.statusTimeoutMs,
+                        timeoutMessage = "刷新桌面界面超时，结果未确认",
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Throwable) {
+                    if (isMissingPluginFailure(e)) {
+                        _state.update { cur ->
+                            if (cur.host?.deviceId == hostId) cur.copy(hostOpsPluginStatus = HostOpsPluginAvailability.Missing) else cur
+                        }
+                    }
+                    errorMessage = TextLocalization.localizeThrowable(e, "刷新桌面界面失败")
+                }
+                if (!hostOpsGuard.isCurrent(ticket)) return@launch
+
+                // 3. Lightweight follow-up probe only on v1 hosts (avoid spamming legacy update checks).
+                var afterProbe: HostOpsProbe? = null
+                if (errorMessage == null && !isLegacy) {
+                    delay(350L)
+                    if (!hostOpsGuard.isCurrent(ticket)) return@launch
+                    executeHostOpsProbeRaw(sid).onSuccess { parsed ->
+                        applyHostOpsProbeResultToState(hostId, parsed, System.currentTimeMillis())
+                        if (parsed is HostOpsProbeParseResult.V1) afterProbe = parsed.probe
+                    }
+                }
+                if (!hostOpsGuard.isCurrent(ticket)) return@launch
+
+                val evaluated = evaluateReloadResult(
+                    hostId = hostId,
+                    beforeProbe = beforeProbe,
+                    afterProbe = afterProbe,
+                    rawReply = rawReply,
+                    errorMessage = errorMessage,
+                    nowMs = System.currentTimeMillis(),
+                )
+                _state.update { cur ->
+                    if (cur.host?.deviceId != hostId) return@update cur
+                    cur.copy(
+                        hostOpsReloadResult = evaluated,
+                        hostOpsActionBusy = false,
+                        hostOpsBusy = hostOpsAnyBusy(cur.hostOpsStatusBusy, false),
+                        hostOpsError = if (evaluated.status == HostOpsReloadStatus.Failed) evaluated.detail else null,
+                    )
+                }
+                toast(evaluated.summary)
+            } finally {
+                if (hostOpsGuard.isSameHost(ticket)) {
+                    _state.update { cur ->
+                        if (cur.host?.deviceId == hostId && cur.hostOpsActionBusy && hostOpsGuard.isCurrent(ticket)) {
+                            cur.copy(hostOpsActionBusy = false, hostOpsBusy = hostOpsAnyBusy(cur.hostOpsStatusBusy, false))
+                        } else {
+                            cur
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun requestHostRestart(mode: HostOpsRestartMode) {
+        val host = _state.value.host ?: run {
+            _state.update { it.copy(hostOpsError = "尚未选择电脑主机，无法发起重启") }
+            return
+        }
+        val hostId = syncHostOpsHostContext() ?: return
+        if (_state.value.link != Link.Online) {
+            _state.update { it.copy(hostOpsError = "电脑端当前未在线，无法发起重启") }
+            return
+        }
+        val sid = remoteScreenSessionId() ?: run {
+            _state.update { it.copy(hostOpsError = "缺少可用会话，请先打开或新建一个会话") }
+            return
+        }
+        if (_state.value.hostOpsActionBusy || hostOpsActionJob?.isActive == true || hostOpsObserveJob?.isActive == true) return
+        val activeRestart = _state.value.hostOpsRestartState
+        if (activeRestart != null && activeRestart.phase == HostOpsRestartPhase.Queued && mode == HostOpsRestartMode.Wait) {
+            toast("当前已在排队等待重启")
+            return
+        }
+
+        hostOpsObserveJob?.cancel()
+        hostOpsObserveJob = null
+        val ticket = hostOpsGuard.start(hostId)
+        val startedAt = System.currentTimeMillis()
+        hostOpsActionJob = viewModelScope.launch {
+            _state.update { cur ->
+                cur.copy(
+                    hostOpsActionBusy = true,
+                    hostOpsBusy = true,
+                    hostOpsError = null,
+                    hostOpsRestartState = HostOpsRestartState(
+                        hostId = hostId,
+                        hostName = host.name,
+                        mode = mode,
+                        phase = HostOpsRestartPhase.Preparing,
+                        message = "正在确认电脑端的当前状态…",
+                        startedAtMs = startedAt,
+                        updatedAtMs = startedAt,
+                    ),
+                )
+            }
+
+            val baseline = executeHostOpsProbeRaw(sid)
+            if (!hostOpsGuard.isCurrent(ticket)) return@launch
+            val parsed = baseline.getOrNull()
+            if (parsed != null) applyHostOpsProbeResultToState(hostId, parsed, System.currentTimeMillis())
+            val missing = baseline.exceptionOrNull()?.let { isMissingPluginFailure(it) } == true
+            val error = when {
+                missing -> "电脑端未安装或未启用 /dsh-host 维护插件"
+                _state.value.link != Link.Online -> "电脑已离线，未发送重启指令"
+                else -> restartPreflightError(parsed, mode, hostOpsCallerBusy(sid))
+            }
+            if (error != null) {
+                _state.update { cur ->
+                    if (cur.host?.deviceId != hostId) return@update cur
+                    cur.copy(
+                        hostOpsPluginStatus = if (missing) HostOpsPluginAvailability.Missing else cur.hostOpsPluginStatus,
+                        hostOpsActionBusy = false,
+                        hostOpsBusy = cur.hostOpsStatusBusy,
+                        hostOpsError = error,
+                        hostOpsRestartState = cur.hostOpsRestartState?.copy(
+                            phase = HostOpsRestartPhase.Failed,
+                            message = error,
+                            updatedAtMs = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+                return@launch
+            }
+            val baselineBootId = (parsed as? HostOpsProbeParseResult.V1)?.probe?.processBootId
+            val legacyMode = parsed is HostOpsProbeParseResult.Legacy
+
+            // 2. Send restart command ONCE (never replayed during observation).
+            _state.update { cur ->
+                if (cur.host?.deviceId != hostId) return@update cur
+                cur.copy(
+                    hostOpsRestartState = cur.hostOpsRestartState?.copy(
+                        phase = HostOpsRestartPhase.Sending,
+                        message = "正在下发${mode.label}指令…",
+                        baselineBootId = baselineBootId,
+                        legacyMode = legacyMode,
+                        updatedAtMs = System.currentTimeMillis(),
+                    ),
+                )
+            }
+
+            var rawReply: String? = null
+            var sendFailedExplicitly = false
+            var sendErrorText: String? = null
+            try {
+                rawReply = executeHostOpsCommand(
+                    sid = sid,
+                    line = "/dsh-host ${mode.subcommand} --all-sessions",
+                    timeoutMs = hostOpsPollConfig.statusTimeoutMs,
+                    timeoutMessage = "下发重启指令超时",
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Throwable) {
+                val missing = isMissingPluginFailure(e)
+                val isHardReject = missing || e is IllegalStateException || (e is PocketFailure && e.code in setOf("INVALID_MESSAGE", "PERMISSION_DENIED", "AUTH_INVALID"))
+                if (isHardReject) {
+                    sendFailedExplicitly = true
+                    sendErrorText = if (missing) "电脑端未安装或未启用 /dsh-host 维护插件" else TextLocalization.localizeThrowable(e, "下发重启指令失败")
+                    if (missing) {
+                        _state.update { cur ->
+                            if (cur.host?.deviceId == hostId) cur.copy(hostOpsPluginStatus = HostOpsPluginAvailability.Missing) else cur
+                        }
+                    }
+                } else {
+                    // Network drop / EOF / timeout right after sending restart: DO NOT replay! Observe read-only.
+                    rawReply = null
+                }
+            }
+            if (!hostOpsGuard.isCurrent(ticket)) return@launch
+
+            if (sendFailedExplicitly) {
+                _state.update { cur ->
+                    if (cur.host?.deviceId != hostId) return@update cur
+                    cur.copy(
+                        hostOpsActionBusy = false,
+                        hostOpsBusy = hostOpsAnyBusy(cur.hostOpsStatusBusy, false),
+                        hostOpsError = sendErrorText,
+                        hostOpsRestartState = HostOpsRestartState(
+                            hostId = hostId,
+                            hostName = host.name,
+                            mode = mode,
+                            phase = HostOpsRestartPhase.Failed,
+                            message = "下发重启指令失败",
+                            detail = sendErrorText,
+                            baselineBootId = baselineBootId,
+                            legacyMode = legacyMode,
+                            startedAtMs = startedAt,
+                            updatedAtMs = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+                return@launch
+            }
+
+            val cleanReply = rawReply?.trim()?.takeIf { it.isNotEmpty() }
+            val likelyQueued = mode == HostOpsRestartMode.Wait && isRestartAlreadyPendingFromReply(cleanReply)
+            val likelyImmediate = mode == HostOpsRestartMode.Force || isImmediateRestartReply(cleanReply)
+            val initialPhase = when {
+                likelyQueued -> HostOpsRestartPhase.Queued
+                else -> HostOpsRestartPhase.Verifying
+            }
+            val initialMsg = when {
+                likelyQueued -> cleanReply ?: "已加入排队等待空闲重启队列"
+                likelyImmediate -> cleanReply ?: "已下发重启指令，正在等待并核实新进程…"
+                else -> cleanReply ?: "已发送重启请求，正在核实电脑端状态…"
+            }
+            val observeStartState = HostOpsRestartState(
+                hostId = hostId,
+                hostName = host.name,
+                mode = mode,
+                phase = initialPhase,
+                message = initialMsg,
+                detail = if (baselineBootId.isNullOrBlank()) {
+                    "旧版插件只能确认电脑恢复连接，无法确认重启结果。"
+                } else {
+                    "正在等待电脑恢复响应，期间不会重复发送重启指令。"
+                },
+                baselineBootId = baselineBootId,
+                sawQueue = likelyQueued,
+                legacyMode = legacyMode,
+                startedAtMs = System.currentTimeMillis(),
+                updatedAtMs = System.currentTimeMillis(),
+            )
+            _state.update { cur ->
+                if (cur.host?.deviceId != hostId) return@update cur
+                cur.copy(
+                    hostOpsActionBusy = false,
+                    hostOpsBusy = hostOpsAnyBusy(cur.hostOpsStatusBusy, false),
+                    hostOpsRestartState = observeStartState,
+                )
+            }
+            startHostOpsRestartObservation(ticket, observeStartState)
+        }
+    }
+
+    fun resumeHostOpsVerification() {
+        val hostId = syncHostOpsHostContext() ?: return
+        val existing = _state.value.hostOpsRestartState ?: return
+        if (existing.hostId != hostId || existing.phase.isActive || _state.value.hostOpsActionBusy) return
+        val ticket = hostOpsGuard.start(hostId)
+        val restarted = existing.copy(
+            phase = if (_state.value.link == Link.Online) HostOpsRestartPhase.Verifying else HostOpsRestartPhase.WaitingReconnect,
+            message = if (_state.value.link == Link.Online) "正在核实电脑端状态…" else "等待重连后继续核实…",
+            pollCount = 0,
+            startedAtMs = System.currentTimeMillis(),
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        _state.update { cur ->
+            if (cur.host?.deviceId != hostId) return@update cur
+            cur.copy(hostOpsRestartState = restarted, hostOpsError = null)
+        }
+        startHostOpsRestartObservation(ticket, restarted)
+    }
+
+    private fun startHostOpsRestartObservation(
+        ticket: HostOpsObservationGuard.Ticket,
+        initial: HostOpsRestartState,
+    ) {
+        hostOpsObserveJob?.cancel()
+        hostOpsObserveJob = viewModelScope.launch {
+            var current = initial
+            var lastPollAt = 0L
+            while (hostOpsGuard.isCurrent(ticket)) {
+                val now = System.currentTimeMillis()
+                val elapsed = (now - current.startedAtMs).coerceAtLeast(0L)
+                val s = _state.value
+                if (s.host?.deviceId != ticket.hostId) return@launch
+                val online = s.link == Link.Online
+
+                if (!online) {
+                    current = evaluateRestartObservation(
+                        current = current,
+                        probeResult = null,
+                        linkOnline = false,
+                        elapsedMs = elapsed,
+                        nowMs = now,
+                        config = hostOpsPollConfig,
+                    )
+                    _state.update { cur ->
+                        if (cur.host?.deviceId == ticket.hostId && hostOpsGuard.isCurrent(ticket)) {
+                            cur.copy(hostOpsRestartState = current)
+                        } else {
+                            cur
+                        }
+                    }
+                    if (!current.phase.isActive) return@launch
+                    delay(1_500L)
+                    continue
+                }
+
+                val protocol = if (current.legacyMode) HostOpsProtocol.LegacyMarkdown else HostOpsProtocol.ProbeV1
+                if (current.legacyMode && current.pollCount >= hostOpsPollConfig.legacyMaxPolls) {
+                    current = current.copy(
+                        phase = HostOpsRestartPhase.TimedOut,
+                        message = "旧版插件自动观察已达到上限，请手动刷新核实",
+                        detail = "为避免频繁触发更新检查，已停止自动轮询。",
+                        updatedAtMs = now,
+                    )
+                    _state.update { cur ->
+                        if (cur.host?.deviceId == ticket.hostId && hostOpsGuard.isCurrent(ticket)) {
+                            cur.copy(hostOpsRestartState = current)
+                        } else {
+                            cur
+                        }
+                    }
+                    return@launch
+                }
+                val activeTimeout = if (current.phase == HostOpsRestartPhase.Queued) {
+                    hostOpsPollConfig.queueMaxTrackMs
+                } else {
+                    hostOpsPollConfig.reconnectTimeoutMs
+                }
+                if (elapsed >= activeTimeout) {
+                    current = evaluateRestartObservation(
+                        current = current,
+                        probeResult = null,
+                        linkOnline = true,
+                        elapsedMs = elapsed,
+                        nowMs = now,
+                        config = hostOpsPollConfig,
+                    )
+                    _state.update { cur ->
+                        if (cur.host?.deviceId == ticket.hostId && hostOpsGuard.isCurrent(ticket)) {
+                            cur.copy(hostOpsRestartState = current)
+                        } else {
+                            cur
+                        }
+                    }
+                    if (!current.phase.isActive) return@launch
+                }
+                if (lastPollAt > 0L && !shouldPollHostOpsNow(protocol, now - lastPollAt, current.pollCount, hostOpsPollConfig)) {
+                    delay(1_000L)
+                    continue
+                }
+
+                val sid = remoteScreenSessionId()
+                if (sid == null) {
+                    delay(1_500L)
+                    continue
+                }
+
+                lastPollAt = now
+                val probeCall = executeHostOpsProbeRaw(sid)
+                if (!hostOpsGuard.isCurrent(ticket)) return@launch
+
+                val parsedOrNull = probeCall.getOrNull()
+                if (parsedOrNull != null) {
+                    applyHostOpsProbeResultToState(ticket.hostId, parsedOrNull, System.currentTimeMillis())
+                } else {
+                    val err = probeCall.exceptionOrNull()
+                    if (err != null && !isMissingPluginFailure(err) && _state.value.link == Link.Online) {
+                        triggerLivenessProbe("重启核实探测")
+                    }
+                }
+
+                val afterNow = System.currentTimeMillis()
+                val afterElapsed = (afterNow - current.startedAtMs).coerceAtLeast(0L)
+                current = evaluateRestartObservation(
+                    current = current,
+                    probeResult = parsedOrNull,
+                    linkOnline = _state.value.link == Link.Online,
+                    elapsedMs = afterElapsed,
+                    nowMs = afterNow,
+                    config = hostOpsPollConfig,
+                )
+                _state.update { cur ->
+                    if (cur.host?.deviceId == ticket.hostId && hostOpsGuard.isCurrent(ticket)) {
+                        cur.copy(hostOpsRestartState = current)
+                    } else {
+                        cur
+                    }
+                }
+                if (!current.phase.isActive) {
+                    return@launch
+                }
+                delay(if (current.legacyMode) 2_000L else 1_000L)
+            }
+        }
+    }
+
+    fun cancelHostQueuedRestart() {
+        val hostId = syncHostOpsHostContext() ?: return
+        if (_state.value.link != Link.Online) {
+            _state.update { it.copy(hostOpsError = "电脑端当前未在线，无法取消排队重启") }
+            return
+        }
+        val sid = remoteScreenSessionId() ?: run {
+            _state.update { it.copy(hostOpsError = "缺少可用会话，无法取消排队重启") }
+            return
+        }
+        if (_state.value.hostOpsActionBusy || hostOpsActionJob?.isActive == true) return
+        val ticket = hostOpsGuard.start(hostId)
+        hostOpsObserveJob?.cancel()
+        hostOpsObserveJob = null
+        hostOpsActionJob = viewModelScope.launch {
+            _state.update { it.copy(hostOpsActionBusy = true, hostOpsBusy = true, hostOpsError = null) }
+            try {
+                val raw = executeHostOpsCommand(
+                    sid = sid,
+                    line = "/dsh-host cancel",
+                    timeoutMs = hostOpsPollConfig.statusTimeoutMs,
+                    timeoutMessage = "取消排队重启超时，结果待核实",
+                )
+                if (!hostOpsGuard.isCurrent(ticket)) return@launch
+                val cleanReply = raw?.trim()?.takeIf { it.isNotEmpty() }
+                val check = executeHostOpsProbeRaw(sid).getOrNull()
+                if (!hostOpsGuard.isCurrent(ticket)) return@launch
+                if (check != null) applyHostOpsProbeResultToState(hostId, check, System.currentTimeMillis())
+                val stillQueued = when (check) {
+                    is HostOpsProbeParseResult.V1 -> check.probe.pendingRestartActive
+                    is HostOpsProbeParseResult.Legacy -> check.snapshot.pendingRestartActive
+                    else -> null
+                }
+                // A queue can vanish because restart began. Only an explicit cancellation confirms it.
+                val confirmed = stillQueued != true && isCancelConfirmedByReply(cleanReply)
+                val now = System.currentTimeMillis()
+                _state.update { cur ->
+                    if (cur.host?.deviceId != hostId) return@update cur
+                    val prev = cur.hostOpsRestartState
+                    val nextRestart = HostOpsRestartState(
+                        hostId = hostId,
+                        hostName = cur.host?.name ?: prev?.hostName ?: "电脑端主机",
+                        mode = prev?.mode ?: HostOpsRestartMode.Wait,
+                        phase = if (confirmed) HostOpsRestartPhase.Cancelled else HostOpsRestartPhase.QueueDisappearedUnverified,
+                        message = if (confirmed) "电脑端将继续运行" else "已发送取消指令，排队状态待核实",
+                        detail = cleanReply,
+                        baselineBootId = prev?.baselineBootId,
+                        latestBootId = cur.hostOps?.processBootId ?: prev?.latestBootId,
+                        updatedAtMs = now,
+                    )
+                    cur.copy(
+                        hostOpsActionBusy = false,
+                        hostOpsBusy = hostOpsAnyBusy(cur.hostOpsStatusBusy, false),
+                        hostOpsRestartState = nextRestart,
+                        hostOps = if (confirmed) cur.hostOps?.copy(
+                            pendingRestartActive = false, pendingRestartSummary = null,
+                            pendingRestartWaitedSec = null, pendingRestartRemainingCount = null,
+                        ) else cur.hostOps,
+                    )
+                }
+                toast(if (confirmed) "已取消排队重启" else "已发送取消指令，请刷新核实")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Throwable) {
+                if (!hostOpsGuard.isCurrent(ticket)) return@launch
+                val msg = TextLocalization.localizeThrowable(e, "取消排队重启失败")
+                _state.update { cur ->
+                    if (cur.host?.deviceId != hostId) return@update cur
+                    cur.copy(
+                        hostOpsActionBusy = false,
+                        hostOpsBusy = hostOpsAnyBusy(cur.hostOpsStatusBusy, false),
+                        hostOpsError = msg,
+                    )
+                }
+                _state.value.hostOpsRestartState?.takeIf { it.phase.isActive }?.let {
+                    startHostOpsRestartObservation(ticket, it)
+                }
+                toast(msg)
+            }
+        }
+    }
+
+    fun setHostAutoResume(enabled: Boolean) {
+        val hostId = syncHostOpsHostContext() ?: run {
+            _state.update { it.copy(hostOpsError = "尚未选择电脑主机") }
+            return
+        }
+        if (_state.value.link != Link.Online) {
+            _state.update { it.copy(hostOpsError = "电脑端当前未在线，无法修改自动续跑") }
+            return
+        }
+        val sid = remoteScreenSessionId() ?: run {
+            _state.update { it.copy(hostOpsError = "缺少可用会话，无法修改自动续跑") }
+            return
+        }
+        if (_state.value.hostOpsActionBusy || hostOpsActionJob?.isActive == true || hostOpsObserveJob?.isActive == true) return
+        val cmd = if (enabled) "/dsh-host auto-resume on" else "/dsh-host auto-resume off"
+        val ticket = hostOpsGuard.start(hostId)
+        hostOpsActionJob = viewModelScope.launch {
+            _state.update { it.copy(hostOpsActionBusy = true, hostOpsBusy = true, hostOpsError = null) }
+            try {
+                var rawReply: String? = null
+                var errorMsg: String? = null
+                try {
+                    rawReply = executeHostOpsCommand(
+                        sid = sid,
+                        line = cmd,
+                        timeoutMs = hostOpsPollConfig.statusTimeoutMs,
+                        timeoutMessage = "切换自动续跑超时",
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Throwable) {
+                    errorMsg = TextLocalization.localizeThrowable(e, "切换自动续跑失败")
+                }
+                if (!hostOpsGuard.isCurrent(ticket)) return@launch
+
+                val check = if (errorMsg == null) executeHostOpsProbeRaw(sid).getOrNull() else null
+                if (!hostOpsGuard.isCurrent(ticket)) return@launch
+                if (check != null) applyHostOpsProbeResultToState(hostId, check, System.currentTimeMillis())
+                val evaluated = evaluateAutoResumeResult(
+                    hostId = hostId,
+                    requestedEnabled = enabled,
+                    rawReply = rawReply,
+                    afterProbe = (check as? HostOpsProbeParseResult.V1)?.probe,
+                    legacyEnabled = (check as? HostOpsProbeParseResult.Legacy)?.snapshot?.autoResumeEnabled,
+                    errorMessage = errorMsg,
+                    nowMs = System.currentTimeMillis(),
+                )
+                _state.update { cur ->
+                    if (cur.host?.deviceId != hostId) return@update cur
+                    cur.copy(
+                        hostOpsAutoResumeResult = evaluated,
+                        hostOpsActionBusy = false,
+                        hostOpsBusy = hostOpsAnyBusy(cur.hostOpsStatusBusy, false),
+                        hostOpsError = if (errorMsg != null) errorMsg else null,
+                    )
+                }
+                toast(evaluated.message)
+            } finally {
+                if (hostOpsGuard.isSameHost(ticket)) {
+                    _state.update { cur ->
+                        if (cur.host?.deviceId == hostId && cur.hostOpsActionBusy && hostOpsGuard.isCurrent(ticket)) {
+                            cur.copy(hostOpsActionBusy = false, hostOpsBusy = hostOpsAnyBusy(cur.hostOpsStatusBusy, false))
+                        } else {
+                            cur
+                        }
+                    }
+                }
+            }
         }
     }
 
     fun runHostOpsAction(subcommand: String, fallbackMessage: String, refreshAfter: Boolean = true) {
-        val sid = remoteScreenSessionId()
-        if (sid == null) {
+        when (subcommand.trim().lowercase()) {
+            "reload" -> { reloadHostDesktopUi(); return }
+            "restart wait" -> { requestHostRestart(HostOpsRestartMode.Wait); return }
+            "restart force" -> { requestHostRestart(HostOpsRestartMode.Force); return }
+            "cancel" -> { cancelHostQueuedRestart(); return }
+            "auto-resume on" -> { setHostAutoResume(true); return }
+            "auto-resume off" -> { setHostAutoResume(false); return }
+        }
+        val hostId = syncHostOpsHostContext() ?: run {
+            toast("请先连接电脑后再执行维护操作")
+            return
+        }
+        if (_state.value.link != Link.Online) {
+            toast("电脑端当前未在线，请先等待重连")
+            return
+        }
+        val sid = remoteScreenSessionId() ?: run {
             toast("请先打开或新建一个会话后再执行维护操作")
             return
         }
-        viewModelScope.launch {
-            _state.update { it.copy(hostOpsBusy = true, hostOpsError = null) }
-            runCatching { api.execute(sid, "/dsh-host $subcommand") }
-                .onSuccess { raw ->
-                    toast(raw?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackMessage)
-                    if (refreshAfter) {
-                        runCatching { api.execute(sid, "/dsh-host status") }
-                            .onSuccess { st ->
-                                _state.update { it.copy(hostOps = parseHostOpsStatus(st.orEmpty()), hostOpsBusy = false) }
-                            }
-                            .onFailure {
-                                _state.update { it.copy(hostOpsBusy = false) }
-                            }
-                    } else {
-                        _state.update { it.copy(hostOpsBusy = false) }
+        if (_state.value.hostOpsActionBusy || hostOpsActionJob?.isActive == true || hostOpsObserveJob?.isActive == true) return
+        val ticket = hostOpsGuard.start(hostId)
+        hostOpsActionJob = viewModelScope.launch {
+            _state.update { it.copy(hostOpsActionBusy = true, hostOpsBusy = true, hostOpsError = null) }
+            try {
+                val raw = executeHostOpsCommand(
+                    sid = sid,
+                    line = "/dsh-host $subcommand",
+                    timeoutMs = hostOpsPollConfig.statusTimeoutMs,
+                    timeoutMessage = "${fallbackMessage}超时",
+                )
+                if (!hostOpsGuard.isCurrent(ticket)) return@launch
+                toast(raw?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackMessage)
+                if (refreshAfter) {
+                    // Prefer lightweight probe instead of spamming full update checks.
+                    executeHostOpsProbeRaw(sid).onSuccess { parsed ->
+                        if (hostOpsGuard.isCurrent(ticket)) {
+                            applyHostOpsProbeResultToState(hostId, parsed, System.currentTimeMillis())
+                        }
                     }
                 }
-                .onFailure { e ->
-                    val msg = TextLocalization.localizeThrowable(e, "${fallbackMessage}失败")
-                    _state.update { it.copy(hostOpsBusy = false, hostOpsError = msg) }
-                    toast(msg)
+                _state.update { cur ->
+                    if (cur.host?.deviceId != hostId) return@update cur
+                    cur.copy(hostOpsActionBusy = false, hostOpsBusy = hostOpsAnyBusy(cur.hostOpsStatusBusy, false))
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Throwable) {
+                if (!hostOpsGuard.isCurrent(ticket)) return@launch
+                val missing = isMissingPluginFailure(e)
+                val msg = if (missing) "电脑端未安装或未启用 /dsh-host 维护插件" else TextLocalization.localizeThrowable(e, "${fallbackMessage}失败")
+                _state.update { cur ->
+                    if (cur.host?.deviceId != hostId) return@update cur
+                    cur.copy(
+                        hostOpsPluginStatus = if (missing) HostOpsPluginAvailability.Missing else cur.hostOpsPluginStatus,
+                        hostOpsActionBusy = false,
+                        hostOpsBusy = hostOpsAnyBusy(cur.hostOpsStatusBusy, false),
+                        hostOpsError = msg,
+                    )
+                }
+                toast(msg)
+            }
         }
     }
 
@@ -1479,15 +2767,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 if (!probe.exceeded) {
                     probe.bytes
                 } else {
-                    val src = ImageDecoder.createSource(cr, uri)
-                    val bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
-                        val scale = minOf(1f, 1600f / maxOf(info.size.width, info.size.height))
-                        decoder.setTargetSize(
-                            (info.size.width * scale).toInt().coerceAtLeast(1),
-                            (info.size.height * scale).toInt().coerceAtLeast(1),
-                        )
-                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    }
+                    val bmp = AttachmentBitmap.decode(cr, uri, 1600)
                     try {
                         val out = java.io.ByteArrayOutputStream()
                         bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
@@ -1713,7 +2993,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun switchServerAndRelogin(url: String) = launchSafe(busy = true) {
         clearSessionTransientState()
-        tearDownLink()
+        tearDownLink(clearWidget = true)
         val origin = repo.switchServer(url)
         val cur = _state.value
         _state.value = UiState(
@@ -1756,7 +3036,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun logout() = viewModelScope.launch {
         clearSessionTransientState()
-        tearDownLink()
+        tearDownLink(clearWidget = true)
         repo.logout()
         val cur = _state.value
         _state.value = UiState(
@@ -1800,61 +3080,425 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun rejectTrust() = _state.update { it.copy(trust = null) }
 
+    private fun createQuickApprovalHandler(): QuickApprovalHandler = object : QuickApprovalHandler {
+        override fun approveOnce(token: ApprovalToken): ApprovalDecisionResult =
+            submitQuickApprovalDecision(token, allow = true, isModifyReject = false, draft = null)
+
+        override fun deny(token: ApprovalToken): ApprovalDecisionResult =
+            submitQuickApprovalDecision(token, allow = false, isModifyReject = false, draft = null)
+
+        override fun rejectForModify(token: ApprovalToken, draft: String): ApprovalDecisionResult {
+            val trimmed = draft.trim()
+            if (trimmed.isEmpty()) {
+                return ApprovalDecisionResult.INVALID_TOKEN
+            }
+            val snap = approvals.snapshot()
+            val item = ensureQuickItem(token, snap) ?: return ApprovalDecisionResult.NOT_PENDING
+            val guard = QuickApprovalPolicy.canProceedModifyReject(
+                item = item,
+                isLocked = Notifier.isDeviceKeyguardLocked(app),
+                linkOnline = snap.linkOnline,
+                currentHostId = snap.hostId,
+                currentGen = snap.connectionGen,
+                currentPendingToken = snap.tokensByEventId[token.eventId],
+            )
+            if (guard != ModifyGuardResult.ALLOWED) {
+                return when (guard) {
+                    ModifyGuardResult.LOCKED_KEYGUARD -> ApprovalDecisionResult.LOCKED_KEYGUARD
+                    ModifyGuardResult.OFFLINE -> ApprovalDecisionResult.NO_ACTIVE_CONNECTION
+                    ModifyGuardResult.WRONG_HOST -> ApprovalDecisionResult.WRONG_HOST
+                    ModifyGuardResult.STALE_CONNECTION -> ApprovalDecisionResult.STALE_CONNECTION
+                    ModifyGuardResult.INVALID_PHASE -> ApprovalDecisionResult.ALREADY_IN_FLIGHT
+                    else -> ApprovalDecisionResult.NOT_PENDING
+                }
+            }
+            return submitQuickApprovalDecision(token, allow = false, isModifyReject = true, draft = draft)
+        }
+
+        override fun updateModifyDraft(token: ApprovalToken, draft: String) {
+            val key = token.stableKey()
+            val cur = quickApprovalRecords[key] ?: return
+            if (cur.promptSent || cur.phase == QuickApprovalPhase.MODIFY_SENDING_PROMPT) return
+            quickApprovalRecords[key] = cur.copy(draftInstruction = draft)
+            publishQuickApprovalState()
+        }
+
+        override fun setModifyVerifiedNotExecuted(token: ApprovalToken, verified: Boolean) {
+            val key = token.stableKey()
+            val cur = quickApprovalRecords[key] ?: return
+            if (cur.phase != QuickApprovalPhase.MODIFY_REJECT_UNCONFIRMED) return
+            quickApprovalRecords[key] = cur.copy(userVerifiedNotExecuted = verified)
+            publishQuickApprovalState()
+        }
+
+        override fun sendModifiedPrompt(token: ApprovalToken, draft: String): ModifyGuardResult {
+            val snap = approvals.snapshot()
+            val key = token.stableKey()
+            val cur = quickApprovalRecords[key] ?: return ModifyGuardResult.STALE_CONNECTION
+            val sessionExists = _state.value.sessions.any { it.id == token.sessionId } ||
+                _state.value.chat?.sessionId == token.sessionId
+            val guard = QuickApprovalPolicy.canSendModifyPrompt(
+                item = cur,
+                text = draft,
+                isLocked = Notifier.isDeviceKeyguardLocked(app),
+                linkOnline = snap.linkOnline,
+                currentHostId = snap.hostId,
+                currentGen = snap.connectionGen,
+                sessionExists = sessionExists,
+            )
+            if (guard != ModifyGuardResult.ALLOWED) {
+                return guard
+            }
+            val requestId = cur.modifyRequestId ?: java.util.UUID.randomUUID().toString()
+            val cleanText = draft.trim()
+            quickApprovalRecords[key] = cur.copy(
+                draftInstruction = draft,
+                modifyRequestId = requestId,
+                phase = QuickApprovalPhase.MODIFY_SENDING_PROMPT,
+                statusNote = "正在向原会话提交新要求…",
+            )
+            publishQuickApprovalState(snap)
+            val expectedHost = token.hostId
+            val expectedGen = token.connectionGen
+            viewModelScope.launch {
+                runCatching {
+                    api.prompt(
+                        id = token.sessionId,
+                        text = cleanText,
+                        images = emptyList(),
+                        fileReceiptIds = emptyList(),
+                        steer = false,
+                        requestId = requestId,
+                    )
+                }.onSuccess {
+                    if (approvals.currentHostId() != expectedHost || approvals.currentConnectionGen() != expectedGen) {
+                        return@onSuccess
+                    }
+                    val latest = quickApprovalRecords[key] ?: return@onSuccess
+                    if (latest.phase != QuickApprovalPhase.MODIFY_SENDING_PROMPT || latest.modifyRequestId != requestId) return@onSuccess
+                    quickApprovalRecords[key] = latest.copy(
+                        phase = QuickApprovalPhase.MODIFY_PROMPT_SUBMITTED,
+                        promptSent = true,
+                        statusNote = "新要求已提交（已进入原会话队列，尚未确认执行）",
+                    )
+                    publishQuickApprovalState()
+                }.onFailure {
+                    if (approvals.currentHostId() != expectedHost || approvals.currentConnectionGen() != expectedGen) {
+                        return@onFailure
+                    }
+                    val latest = quickApprovalRecords[key] ?: return@onFailure
+                    if (latest.phase != QuickApprovalPhase.MODIFY_SENDING_PROMPT || latest.modifyRequestId != requestId) return@onFailure
+                    quickApprovalRecords[key] = latest.copy(
+                        phase = QuickApprovalPhase.MODIFY_PROMPT_FAILED,
+                        promptSent = false,
+                        statusNote = "发送新要求失败，原输入已保留，可检查连接后手动重试",
+                    )
+                    publishQuickApprovalState()
+                }
+            }
+            return ModifyGuardResult.ALLOWED
+        }
+
+        override fun refresh() {
+            publishQuickApprovalState()
+        }
+    }
+
+    private fun submitQuickApprovalDecision(
+        token: ApprovalToken,
+        allow: Boolean,
+        isModifyReject: Boolean,
+        draft: String?,
+    ): ApprovalDecisionResult {
+        val snap = approvals.snapshot()
+        ensureQuickItem(token, snap)
+        val start = approvals.tryStartApproval(
+            token = token,
+            allow = allow,
+            alwaysForSession = false,
+            fromNotification = true,
+            isKeyguardLocked = Notifier.isDeviceKeyguardLocked(app),
+            isModifyReject = isModifyReject,
+        )
+        return when (start) {
+            is StartApprovalResult.Rejected -> start.reason
+            is StartApprovalResult.Started -> {
+                val key = token.stableKey()
+                quickApprovalRecords[key]?.let { existing ->
+                    quickApprovalRecords[key] = existing.copy(
+                        draftInstruction = draft ?: existing.draftInstruction,
+                        phase = QuickApprovalPhase.SUBMITTING,
+                        userVerifiedNotExecuted = false,
+                        statusNote = if (isModifyReject) "正在提交拒绝原操作…" else "正在提交审批…",
+                    )
+                }
+                executeApproval(start.entry, fromNotification = true)
+                ApprovalDecisionResult.ACCEPTED
+            }
+        }
+    }
+
+    private fun ensureQuickItem(token: ApprovalToken, snap: ApprovalSnapshot): QuickApprovalItem? {
+        val key = token.stableKey()
+        quickApprovalRecords[key]?.let { return it }
+        val req = snap.requests.firstOrNull { it.eventId == token.eventId } as? HostRequest.Approval ?: return null
+        if (snap.tokensByEventId[token.eventId] != token) return null
+        val created = QuickApprovalItem(
+            token = token,
+            hostName = _state.value.host?.name ?: "已连接电脑",
+            sessionTitle = sessionTitle(req.sessionId),
+            tool = req.tool,
+            reason = req.reason,
+        )
+        quickApprovalRecords[key] = created
+        return created
+    }
+
+    private fun publishQuickApprovalState(snapshot: ApprovalSnapshot = approvals.snapshot()) {
+        if (quickRecordsGen != snapshot.connectionGen || quickRecordsHostId != snapshot.hostId) {
+            val hadRecords = quickApprovalRecords.isNotEmpty()
+            quickApprovalRecords.clear()
+            quickRecordsGen = snapshot.connectionGen
+            quickRecordsHostId = snapshot.hostId
+            if (hadRecords) {
+                quickLastNotice = "连接已更新，旧待办状态已重置，请重新核对"
+            }
+        } else if (snapshot.requests.any { it is HostRequest.Approval }) {
+            quickLastNotice = null
+        }
+
+        val hostName = _state.value.host?.name.orEmpty()
+        val activeKeys = HashSet<String>()
+        for (req in snapshot.requests) {
+            if (req !is HostRequest.Approval) continue
+            val token = snapshot.tokensByEventId[req.eventId] ?: continue
+            val key = token.stableKey()
+            activeKeys.add(key)
+            val existing = quickApprovalRecords[key]
+            if (existing == null) {
+                quickApprovalRecords[key] = QuickApprovalItem(
+                    token = token,
+                    hostName = hostName,
+                    sessionTitle = sessionTitle(req.sessionId),
+                    tool = req.tool,
+                    reason = req.reason,
+                    phase = if (req.eventId in snapshot.inFlightApprovalIds) QuickApprovalPhase.SUBMITTING else QuickApprovalPhase.IDLE,
+                )
+            } else {
+                quickApprovalRecords[key] = existing.copy(
+                    hostName = hostName.ifBlank { existing.hostName },
+                    sessionTitle = sessionTitle(req.sessionId),
+                    tool = req.tool,
+                    reason = req.reason,
+                )
+            }
+        }
+
+        // Keep active/in-flight/unfinished-modify items; redact drafts and cap finished receipt cards.
+        val finishedPhases = setOf(
+            QuickApprovalPhase.CONFIRMED,
+            QuickApprovalPhase.SUBMITTED_UNCONFIRMED,
+            QuickApprovalPhase.MODIFY_PROMPT_SUBMITTED,
+            QuickApprovalPhase.EXPIRED_OR_GONE,
+        )
+        val keepPhases = finishedPhases + setOf(
+            QuickApprovalPhase.MODIFY_REJECT_CONFIRMED,
+            QuickApprovalPhase.MODIFY_REJECT_UNCONFIRMED,
+            QuickApprovalPhase.MODIFY_SENDING_PROMPT,
+            QuickApprovalPhase.MODIFY_PROMPT_FAILED,
+        )
+        val iter = quickApprovalRecords.entries.iterator()
+        while (iter.hasNext()) {
+            val (k, item) = iter.next()
+            if (item.phase in finishedPhases && item.draftInstruction.isNotEmpty()) {
+                quickApprovalRecords[k] = item.copy(
+                    draftInstruction = "",
+                    userVerifiedNotExecuted = false,
+                )
+            }
+            if (k !in activeKeys && item.phase !in keepPhases) {
+                iter.remove()
+            }
+        }
+        val finishedKeys = quickApprovalRecords.entries
+            .filter { it.value.phase in finishedPhases }
+            .map { it.key }
+        val overflow = finishedKeys.size - MAX_FINISHED_QUICK_RECORDS
+        if (overflow > 0) {
+            finishedKeys.take(overflow).forEach { quickApprovalRecords.remove(it) }
+        }
+
+        val approvalChannelSyncing = snapshot.linkOnline && (approvalStreamSyncing || snapshot.clientId.isNullOrBlank())
+        val effectiveNotice = when {
+            approvalChannelSyncing && !quickLastNotice.isNullOrBlank() && quickLastNotice != APPROVAL_SYNCING_NOTICE ->
+                "$APPROVAL_SYNCING_NOTICE（$quickLastNotice）"
+            approvalChannelSyncing -> APPROVAL_SYNCING_NOTICE
+            else -> quickLastNotice
+        }
+
+        NotificationActionBus.updateQuickApprovalState(
+            ownerId = notificationConsumerId,
+            state = QuickApprovalFeedState(
+                hasActiveConsumer = true,
+                linkOnline = snapshot.linkOnline && !approvalChannelSyncing,
+                hostName = hostName,
+                hostId = snapshot.hostId,
+                connectionGen = snapshot.connectionGen,
+                items = quickApprovalRecords.values.toList(),
+                lastNotice = effectiveNotice,
+            ),
+        )
+    }
+
+    private fun syncApprovalState(snapshot: ApprovalSnapshot = approvals.snapshot()) {
+        _state.update {
+            it.copy(
+                requests = snapshot.requests,
+                approvalTokens = snapshot.tokensByEventId,
+                autoApproveSessions = snapshot.autoApproveSessions,
+                inFlightApprovalIds = snapshot.inFlightApprovalIds,
+            )
+        }
+        publishQuickApprovalState(snapshot)
+        syncWidget()
+    }
+
     private suspend fun connect(host: FfiHostSummary) {
-        if (_state.value.host?.deviceId != host.deviceId) clearSessionTransientState()
+        if (_state.value.host?.deviceId != host.deviceId) {
+            clearSessionTransientState()
+            resetHostOpsForHost(host.deviceId)
+        } else {
+            hostOpsGuard.setHost(host.deviceId)
+        }
+        livenessJob?.cancel()
+        livenessJob = null
+        linkLiveness.reset()
+        val reset = approvals.beginConnection(host.deviceId)
+        val targetLinkEpoch = reset.linkEpoch
+        approvalStreamRecovery.stop()
+        approvalStreamSyncing = false
+        backgroundNotifiedApprovalKeys.clear()
+        quickApprovalRecords.clear()
+        quickLastNotice = null
+        Notifier.cancelApprovals(app, reset.tokensToCancel)
+        Notifier.cancelAllApprovals(app)
         _state.update { it.copy(host = host, link = Link.Connecting, linkNote = null) }
+        syncApprovalState()
         try {
             repo.connect(host.deviceId, host.fingerprint.orEmpty())
         } catch (e: Throwable) {
-            _state.update { it.copy(link = Link.Offline) }
+            if (approvals.currentLinkEpoch() == targetLinkEpoch) {
+                approvals.onDisconnectedOrCleared(host.deviceId)
+                approvalStreamRecovery.stop()
+                approvalStreamSyncing = false
+                backgroundNotifiedApprovalKeys.clear()
+                _state.update { it.copy(link = Link.Offline) }
+                syncApprovalState()
+            }
             throw e
         }
-        _state.update { it.copy(link = Link.Online, screen = Screen.Workspace) }
+        // Never call repo.disconnect() here: a newer connect() may already own the shared bridge.
+        if (!approvals.markOnline(targetLinkEpoch, host.deviceId)) {
+            return
+        }
+        approvalStreamSyncing = true
+        _state.update {
+            it.copy(
+                link = Link.Online,
+                screen = Screen.Workspace,
+                lastWorkspaceId = repo.lastWorkspace(host.deviceId),
+                hostCapabilities = HostCapabilities(),
+            )
+        }
         LinkService.start(app, host.name)
-        _state.update { it.copy(lastWorkspaceId = repo.lastWorkspace(host.deviceId), hostCapabilities = HostCapabilities()) }
-        syncWidget()
-        openHostEvents()
+        syncApprovalState()
+        approvalStreamRecovery.start(targetLinkEpoch)
         openWorkspaces()
         openMcpWatch()
         openAutoResumeWatch()
         loadCatalogs()
         val sessions = runCatching { Sessions.parse(api.listSessions()) }.getOrDefault(emptyList())
+        // Guard against disconnect or host switch while leaving event-stream ready resets intact.
+        if (approvals.currentLinkEpoch() != targetLinkEpoch) return
         _state.update { it.copy(sessions = sessions) }
         syncSeenWithSessions(sessions)
-        // Priority: notification-targeted session > last active session on this computer.
-        val targetId = pendingOpenSessionId?.also { pendingOpenSessionId = null } ?: repo.lastSession(host.deviceId)
+        // Priority: notification-targeted session matching this host > last active session on this computer.
+        val targetedSession = pendingOpenSessionId
+        val targetedHost = pendingOpenHostId
+        pendingOpenSessionId = null
+        pendingOpenHostId = null
+        val targetId = if (targetedSession != null && (targetedHost == null || targetedHost == host.deviceId)) {
+            targetedSession
+        } else {
+            repo.lastSession(host.deviceId)
+        }
         sessions.firstOrNull { it.id == targetId }?.let { openChat(it) }
         refreshQuotas(silent = true)
         archiveStaleSessions(manual = false)
     }
 
-    private suspend fun tearDownLink() {
+    private suspend fun tearDownLink(clearWidget: Boolean = false) {
         reconnectJob?.cancel()
+        livenessJob?.cancel()
+        livenessJob = null
+        linkLiveness.reset()
+        resetHostOpsForHost(null)
+        val workspaceJobToCancel = synchronized(downloadCommitLock) {
+            if (activeDownloadIsWorkspace) {
+                downloadEpochSeq.incrementAndGet()
+                activeDownloadIsWorkspace = false
+                downloadJob.also { downloadJob = null }
+            } else {
+                null
+            }
+        }
+        if (workspaceJobToCancel != null) {
+            workspaceJobToCancel.cancel()
+            _state.update { it.copy(download = null) }
+        }
+        val reset = approvals.onDisconnectedOrCleared(null)
+        approvalStreamRecovery.stop()
+        approvalStreamSyncing = false
+        backgroundNotifiedApprovalKeys.clear()
+        resetLiveProgressState(clearNotification = true, expectedGen = reset.connectionGen)
+        Notifier.cancelApprovals(app, reset.tokensToCancel)
+        Notifier.cancelAllApprovals(app)
         stopFollow()
         detachTerminal()
         jobsStream?.let { repo.closeStream(it) }
         mcpStream?.let { repo.closeStream(it) }
         autoResumeStream?.let { repo.closeStream(it) }
-        eventsStream = null
         workspaceStream = null
         jobsStream = null
         mcpStream = null
         autoResumeStream = null
-        clientId = null
         LinkService.stop(app)
         repo.disconnect()
-        _state.update { it.copy(hostCapabilities = HostCapabilities()) }
-        syncWidget()
+        quickApprovalRecords.clear()
+        quickLastNotice = null
+        _state.update {
+            it.copy(
+                link = Link.Offline,
+                hostCapabilities = HostCapabilities(),
+                requests = emptyList(),
+                approvalTokens = emptyMap(),
+                autoApproveSessions = emptySet(),
+                inFlightApprovalIds = emptySet(),
+            )
+        }
+        publishQuickApprovalState()
+        syncWidget(clearSnapshot = clearWidget)
     }
 
     fun leaveHost() = viewModelScope.launch {
         clearSessionTransientState()
-        tearDownLink()
+        tearDownLink(clearWidget = true)
         _state.update {
             it.copy(
                 screen = Screen.Hosts, showSettings = false, showLinkageHub = false, showQuotas = false, showTerminal = false, showRemoteScreen = false,
                 host = null, link = Link.Offline, sessions = emptyList(), chat = null,
-                requests = emptyList(), workspaces = WorkspaceState(), dir = null, filesListing = null, filePreview = null,
+                requests = emptyList(), approvalTokens = emptyMap(), autoApproveSessions = emptySet(), inFlightApprovalIds = emptySet(),
+                workspaces = WorkspaceState(), dir = null, filesListing = null, filePreview = null, textPreview = null,
                 schedules = emptyList(), mcpServers = emptyList(), devices = emptyList(), stagedFiles = emptyList(),
                 terminals = emptyList(), activeTerminalId = null, terminalOutput = "", autoResume = null,
             )
@@ -1870,16 +3514,81 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     // ---- Host events ($events): approvals, questions, live session status ------
 
-    private suspend fun openHostEvents() {
-        eventsStream = runCatching { repo.openStream("\$events", JSONObject()) }.getOrNull()
+    private fun isApprovalStreamCurrent(epoch: Long): Boolean =
+        _state.value.link == Link.Online && approvals.currentLinkEpoch() == epoch
+
+    private fun invalidateApprovalStream(epoch: Long) {
+        if (!isApprovalStreamCurrent(epoch)) return
+        approvalStreamSyncing = true
+        backgroundNotifiedApprovalKeys.clear()
+        approvals.onEventStreamReady(null, epoch)?.let { reset ->
+            Notifier.cancelApprovals(app, reset.tokensToCancel)
+            Notifier.cancelAllApprovals(app)
+            syncApprovalState()
+        }
     }
 
-    private fun onHostEvent(frame: JSONObject) {
+    private fun onApprovalStreamSyncing(epoch: Long, syncing: Boolean) {
+        if (!isApprovalStreamCurrent(epoch)) return
+        approvalStreamSyncing = syncing
+        if (!syncing && quickLastNotice == APPROVAL_SYNCING_NOTICE) {
+            quickLastNotice = null
+        }
+        syncApprovalState()
+    }
+
+    private fun notifyApprovalIfNeeded(token: ApprovalToken, sessionTitle: String, reason: String) {
+        if (!token.isValid) return
+        if (token.hostId != approvals.currentHostId() || token.connectionGen != approvals.currentConnectionGen()) return
+        val key = token.stableKey()
+        if (key in backgroundNotifiedApprovalKeys) return
+        if (!Notifier.notifyApproval(app, token, sessionTitle, reason)) return
+        backgroundNotifiedApprovalKeys.add(key)
+        if (backgroundNotifiedApprovalKeys.size > 128) {
+            val iter = backgroundNotifiedApprovalKeys.iterator()
+            if (iter.hasNext()) {
+                iter.next()
+                iter.remove()
+            }
+        }
+    }
+
+    private fun repostPendingApprovalNotificationsIfNeeded() {
+        val snap = approvals.snapshot()
+        val isReady = _state.value.link == Link.Online &&
+            snap.linkOnline &&
+            !snap.clientId.isNullOrBlank() &&
+            !approvalStreamSyncing
+        if (!isReady) return
+        val currentHostId = snap.hostId ?: return
+        val currentGen = snap.connectionGen
+        for (req in snap.requests) {
+            if (req !is HostRequest.Approval) continue
+            if (req.eventId in snap.inFlightApprovalIds) continue
+            val token = snap.tokensByEventId[req.eventId] ?: continue
+            if (!token.isValid || token.hostId != currentHostId || token.connectionGen != currentGen) continue
+            val quickPhase = quickApprovalRecords[token.stableKey()]?.phase
+            if (quickPhase != null &&
+                quickPhase != QuickApprovalPhase.IDLE &&
+                quickPhase != QuickApprovalPhase.FAILED
+            ) {
+                continue
+            }
+            notifyApprovalIfNeeded(token, sessionTitle(req.sessionId), req.reason)
+        }
+    }
+
+    private fun onHostEvent(expectedLinkEpoch: Long, frame: JSONObject) {
+        if (!isApprovalStreamCurrent(expectedLinkEpoch)) return
         when (frame.optString("type")) {
             "ready" -> {
-                clientId = frame.str("clientId")
-                // Pending requests are redelivered to every new generation.
-                _state.update { it.copy(requests = emptyList()) }
+                // Pending requests are redelivered to every new generation; invalidate earlier tokens and auto-allow.
+                val reset = approvals.onEventStreamReady(frame.str("clientId"), expectedLinkEpoch) ?: return
+                backgroundNotifiedApprovalKeys.clear()
+                Notifier.cancelApprovals(app, reset.tokensToCancel)
+                Notifier.cancelAllApprovals(app)
+                syncApprovalState()
+                syncLiveProgressNotification(force = true)
                 refreshGhostSuggestion(pullSessionId = _state.value.chat?.sessionId)
             }
             "settings/document-updated" -> {
@@ -1888,30 +3597,62 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 }
             }
             "waterfall" -> {
+                val eventGen = approvals.currentConnectionGen()
                 val req = HostRequest.parse(frame)
                 if (req == null) {
                     // Not ours to decide: let the next answerer handle it.
-                    frame.str("eventId")?.let { respond(it, JSONObject().put("kind", "next")) }
+                    frame.str("eventId")?.let { sendWaterfallNext(it, eventGen) }
                     return
                 }
-                // Auto-approve if user enabled "always allow" for this session.
-                if (req is HostRequest.Approval && req.sessionId in _state.value.autoApproveSessions) {
-                    respond(req.eventId, api.approve(true))
-                    return
-                }
-                _state.update { s -> s.copy(requests = s.requests.filterNot { it.eventId == req.eventId } + req) }
-                speechAndSound.playCue(SoundCue.Approval)
-                if (!foreground) {
-                    val title = sessionTitle(req.sessionId)
-                    when (req) {
-                        is HostRequest.Approval -> Notifier.notifyApproval(app, req.eventId, req.sessionId, title, req.reason)
-                        is HostRequest.Ask -> Notifier.alert(app, "电脑在问你 · $title", req.questions.firstOrNull()?.question.orEmpty(), req.sessionId)
+                when (val reg = approvals.registerIncomingRequest(req, eventGen)) {
+                    RegisterRequestResult.Ignored -> return
+                    is RegisterRequestResult.AutoApprove -> {
+                        syncApprovalState()
+                        dispatchAutoApproval(reg.req, reg.token)
+                    }
+                    is RegisterRequestResult.Show -> {
+                        syncApprovalState()
+                        speechAndSound.playCue(SoundCue.Approval)
+                        if (!foreground) {
+                            val title = sessionTitle(req.sessionId)
+                            when (req) {
+                                is HostRequest.Approval -> reg.token?.let { token ->
+                                    notifyApprovalIfNeeded(token, title, req.reason)
+                                }
+                                is HostRequest.Ask -> Notifier.alert(
+                                    context = app,
+                                    title = "电脑在问你 · $title",
+                                    text = req.questions.firstOrNull()?.question.orEmpty(),
+                                    sessionId = req.sessionId,
+                                    hostId = approvals.currentHostId(),
+                                    kind = NotificationAlertKind.QUESTION,
+                                )
+                            }
+                        }
                     }
                 }
             }
             "cancel" -> frame.str("eventId")?.let { id ->
-                Notifier.cancelApproval(app, id)
-                _state.update { s -> s.copy(requests = s.requests.filterNot { it.eventId == id }) }
+                val cancelled = approvals.cancelByEventId(id, approvals.currentConnectionGen())
+                var quickMutated = false
+                cancelled.tokenToCancel?.let { cancelledToken ->
+                    backgroundNotifiedApprovalKeys.remove(cancelledToken.stableKey())
+                    Notifier.cancelApproval(app, cancelledToken)
+                }
+                val keysToExpire = quickApprovalRecords.entries
+                    .filter { (_, rec) -> rec.token.eventId == id && !rec.promptSent && rec.phase != QuickApprovalPhase.CONFIRMED }
+                    .map { it.key }
+                for (key in keysToExpire) {
+                    val rec = quickApprovalRecords[key] ?: continue
+                    quickApprovalRecords[key] = rec.copy(
+                        phase = QuickApprovalPhase.EXPIRED_OR_GONE,
+                        draftInstruction = "",
+                        userVerifiedNotExecuted = false,
+                        statusNote = "该请求已被电脑端撤回或过期，无法继续操作",
+                    )
+                    quickMutated = true
+                }
+                if (cancelled.matched || quickMutated) syncApprovalState(cancelled.snapshot)
             }
             "emit" -> {
                 val args = frame.optJSONArray("args") ?: JSONArray()
@@ -1921,7 +3662,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         val running = args.optBoolean(1)
                         _state.update { s -> s.copy(sessions = s.sessions.map { if (it.id == id) it.copy(running = running) else it }) }
                         if (!running && !foreground && _state.value.chat?.sessionId == id) {
-                            Notifier.alert(app, "回复完成 · ${sessionTitle(id)}", "电脑已处理完这一轮", id)
+                            Notifier.alert(
+                                context = app,
+                                title = "回复完成 · ${sessionTitle(id)}",
+                                text = "电脑已处理完这一轮",
+                                sessionId = id,
+                                hostId = approvals.currentHostId(),
+                                kind = NotificationAlertKind.REPLY,
+                            )
                         }
                         syncLiveProgressNotification(force = true)
                     }
@@ -1933,7 +3681,26 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     }
                     "api-session/removed" -> {
                         val id = args.optString(0)
+                        if (id.isBlank()) return
+                        val removedTokens = approvals.removeSession(id, approvals.currentConnectionGen())
+                        removedTokens.forEach { backgroundNotifiedApprovalKeys.remove(it.stableKey()) }
+                        Notifier.cancelApprovals(app, removedTokens)
                         _state.update { s -> s.copy(sessions = s.sessions.filterNot { it.id == id }) }
+                        val expiredKeys = quickApprovalRecords.entries
+                            .filter { (_, rec) -> rec.token.sessionId == id && !rec.promptSent }
+                            .map { it.key }
+                        if (expiredKeys.isNotEmpty()) {
+                            for (key in expiredKeys) {
+                                val rec = quickApprovalRecords[key] ?: continue
+                                quickApprovalRecords[key] = rec.copy(
+                                    phase = QuickApprovalPhase.EXPIRED_OR_GONE,
+                                    draftInstruction = "",
+                                    userVerifiedNotExecuted = false,
+                                    statusNote = "原会话已移除，已禁止发送新要求",
+                                )
+                            }
+                        }
+                        syncApprovalState()
                     }
                     "api-session/error" -> if (args.optString(0) == _state.value.chat?.sessionId) {
                         toast(TextLocalization.localizeError(args.optString(1), null, "会话执行出错"))
@@ -1944,56 +3711,428 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun sessionTitle(id: String) =
-        _state.value.sessions.firstOrNull { it.id == id }?.title ?: _state.value.chat?.title ?: "会话"
+        _state.value.sessions.firstOrNull { it.id == id }?.title
+            ?: _state.value.chat?.takeIf { it.sessionId == id }?.title
+            ?: "会话"
 
-    private fun respond(eventId: String, outcome: JSONObject) = launchSafe {
-        Notifier.cancelApproval(app, eventId)
-        val cid = clientId ?: throw IllegalStateException("与电脑的事件通道尚未就绪，请稍后再试")
-        api.respond(cid, eventId, outcome)
-        _state.update { s -> s.copy(requests = s.requests.filterNot { it.eventId == eventId }) }
+    private fun sendWaterfallNext(eventId: String, expectedGen: Long) {
+        val cid = approvals.nextClientForWaterfall(expectedGen) ?: return
+        viewModelScope.launch {
+            runCatching { api.respond(cid, eventId, JSONObject().put("kind", "next")) }
+                .onFailure { e ->
+                    if (approvals.currentConnectionGen() == expectedGen) {
+                        fail(e)
+                    }
+                }
+        }
     }
 
-    private fun onNotificationAction(action: NotificationAction) {
-        when (action) {
-            is NotificationAction.Approve -> {
-                if (action.allow && action.alwaysForSession && action.sessionId.isNotBlank()) {
-                    _state.update { it.copy(autoApproveSessions = it.autoApproveSessions + action.sessionId) }
+    private fun dispatchAutoApproval(req: HostRequest.Approval, token: ApprovalToken) {
+        when (val start = approvals.tryStartAutoApproval(token)) {
+            is StartApprovalResult.Started -> executeApproval(start.entry, fromNotification = false)
+            is StartApprovalResult.Rejected -> {
+                if (start.reason == ApprovalDecisionResult.NO_ACTIVE_CONNECTION) {
+                    val snap = approvals.disableAutoApprove(req.sessionId)
+                    syncApprovalState(snap)
                 }
-                respond(action.eventId, api.approve(action.allow))
-            }
-            is NotificationAction.Interrupt -> {
-                launchSafe {
-                    api.cancel(action.sessionId)
-                    Notifier.clearLiveProgress(app)
+                if (!foreground) {
+                    notifyApprovalIfNeeded(token, sessionTitle(req.sessionId), req.reason)
                 }
             }
         }
     }
 
-    private fun syncLiveProgressNotification(force: Boolean = false) {
+    private fun executeApproval(entry: InFlightApproval, fromNotification: Boolean) {
+        val entryKey = entry.token.stableKey()
+        quickApprovalRecords[entryKey]?.let { cur ->
+            quickApprovalRecords[entryKey] = cur.copy(
+                phase = QuickApprovalPhase.SUBMITTING,
+                statusNote = if (entry.isModifyReject) "正在提交拒绝原操作…" else "正在提交审批…",
+            )
+        }
+        syncApprovalState()
+        viewModelScope.launch {
+            try {
+                val rawReceipt = api.respond(entry.clientId, entry.token.eventId, api.approve(entry.allow))
+                val parsed = ApprovalReceiptParser.parse(rawReceipt)
+                when (val done = approvals.finishApproval(entry, parsed.outcome)) {
+                    is FinishApprovalResult.StaleIgnored -> {
+                        // Never cancel notifications from a stale/late callback.
+                        return@launch
+                    }
+                    is FinishApprovalResult.AlreadyCancelled -> {
+                        if (done.cancelNotification) Notifier.cancelApproval(app, done.token)
+                        if (entry.token.connectionGen == approvals.currentConnectionGen() &&
+                            entry.token.hostId == approvals.currentHostId()
+                        ) {
+                            quickApprovalRecords[entryKey]?.let { cur ->
+                                quickApprovalRecords[entryKey] = cur.copy(
+                                    phase = QuickApprovalPhase.EXPIRED_OR_GONE,
+                                    statusNote = "该审批已撤回或失效，未继续执行",
+                                )
+                            }
+                        }
+                        syncApprovalState(done.snapshot)
+                    }
+                    is FinishApprovalResult.Succeeded -> {
+                        if (done.cancelNotification) Notifier.cancelApproval(app, done.token)
+                        quickApprovalRecords[entryKey]?.let { cur ->
+                            quickApprovalRecords[entryKey] = when {
+                                entry.isModifyReject && done.confirmed -> cur.copy(
+                                    phase = QuickApprovalPhase.MODIFY_REJECT_CONFIRMED,
+                                    statusNote = "原操作已拒绝（电脑已确认），可手动点击发送新要求",
+                                )
+                                entry.isModifyReject && !done.confirmed -> cur.copy(
+                                    phase = QuickApprovalPhase.MODIFY_REJECT_UNCONFIRMED,
+                                    userVerifiedNotExecuted = false,
+                                    statusNote = "已提交拒绝，电脑未确认，尚未发送新要求",
+                                )
+                                done.confirmed -> cur.copy(
+                                    phase = QuickApprovalPhase.CONFIRMED,
+                                    statusNote = "电脑已确认本次操作",
+                                )
+                                else -> cur.copy(
+                                    phase = QuickApprovalPhase.SUBMITTED_UNCONFIRMED,
+                                    statusNote = "已提交，电脑未返回明确确认，请核对实际状态",
+                                )
+                            }
+                        }
+                        syncApprovalState(done.snapshot)
+                        if (!done.confirmed && fromNotification && !entry.isModifyReject) {
+                            Notifier.notifyRecoverableReminder(
+                                context = app,
+                                sessionId = entry.token.sessionId,
+                                hostId = entry.token.hostId,
+                                kind = NotificationAlertKind.SUBMITTED_UNCONFIRMED,
+                            )
+                        }
+                        when {
+                            done.enabledAlwaysAllow -> toast("电脑已确认，本会话已开启自动允许")
+                            done.alwaysAllowRejectedUnconfirmed ->
+                                toast("已提交本次允许；电脑未返回明确确认，暂不开启始终允许")
+                            done.revertedAutoApprove ->
+                                toast("电脑未返回明确确认，已恢复手动审批")
+                            !done.confirmed && entry.isModifyReject ->
+                                toast("已提交拒绝，电脑未确认，尚未发送新要求")
+                            !done.confirmed -> toast("已提交审批请求，等待电脑端更新")
+                        }
+                    }
+                    is FinishApprovalResult.Failed -> {
+                        handleApprovalFailure(entry, done, parsed.detail, fromNotification, null)
+                    }
+                }
+            } catch (e: Throwable) {
+                when (val done = approvals.finishApproval(entry, ApprovalRpcOutcome.EXPLICIT_FAILED)) {
+                    is FinishApprovalResult.StaleIgnored -> return@launch
+                    is FinishApprovalResult.AlreadyCancelled -> {
+                        if (done.cancelNotification) Notifier.cancelApproval(app, done.token)
+                        syncApprovalState(done.snapshot)
+                    }
+                    is FinishApprovalResult.Failed -> {
+                        handleApprovalFailure(entry, done, null, fromNotification, e)
+                    }
+                    is FinishApprovalResult.Succeeded -> Unit
+                }
+            }
+        }
+    }
+
+    private fun handleApprovalFailure(
+        entry: InFlightApproval,
+        done: FinishApprovalResult.Failed,
+        receiptDetail: String?,
+        fromNotification: Boolean,
+        error: Throwable?,
+    ) {
+        val failureNote = if (error != null) {
+            TextLocalization.localizeThrowable(error, "处理失败，请重试")
+        } else {
+            receiptDetail?.takeIf { it.isNotBlank() }?.let {
+                TextLocalization.localizeError(it, null, "电脑未能确认该审批，请重试")
+            } ?: "电脑未能确认该审批，请重试"
+        }
+        val entryKey = entry.token.stableKey()
+        quickApprovalRecords[entryKey]?.let { cur ->
+            quickApprovalRecords[entryKey] = cur.copy(
+                phase = QuickApprovalPhase.FAILED,
+                statusNote = failureNote,
+            )
+        }
+        syncApprovalState(done.snapshot)
+        val pendingReq = done.snapshot.requests
+            .firstOrNull { it.eventId == entry.token.eventId } as? HostRequest.Approval
+        if (done.revertedAutoApprove) {
+            toast("自动允许失败，已恢复手动审批")
+            if (!foreground && pendingReq != null) {
+                Notifier.notifyApproval(
+                    context = app,
+                    token = entry.token,
+                    sessionTitle = sessionTitle(pendingReq.sessionId),
+                    reason = pendingReq.reason,
+                )
+            }
+        } else if (fromNotification && !foreground) {
+            Notifier.notifyRecoverableReminder(
+                context = app,
+                sessionId = entry.token.sessionId,
+                hostId = entry.token.hostId,
+                kind = NotificationAlertKind.RECOVER,
+            )
+        }
+        if (error != null) {
+            if (error !is CancellationException) fail(error)
+        } else {
+            showError(failureNote)
+        }
+    }
+
+    private fun respondNonApproval(eventId: String, outcome: JSONObject) {
+        val start = approvals.tryStartNonApproval(eventId)
+        when (start.result) {
+            ApprovalDecisionResult.ACCEPTED -> Unit
+            ApprovalDecisionResult.NO_ACTIVE_CONNECTION -> {
+                toast("与电脑的事件通道尚未就绪，请稍后再试")
+                return
+            }
+            ApprovalDecisionResult.ALREADY_IN_FLIGHT -> {
+                toast("正在提交，请稍候")
+                return
+            }
+            else -> {
+                toast("该请求已失效或已处理")
+                return
+            }
+        }
+        val cid = start.clientId ?: return
+        val expectedHost = start.hostId ?: return
+        val expectedGen = start.connectionGen
+        val attemptId = start.attemptId
+        viewModelScope.launch {
+            try {
+                val rawReceipt = api.respond(cid, eventId, outcome)
+                val parsed = ApprovalReceiptParser.parse(rawReceipt)
+                val succeeded = parsed.outcome != ApprovalRpcOutcome.EXPLICIT_FAILED
+                val snap = approvals.finishNonApproval(eventId, expectedGen, expectedHost, attemptId, succeeded = succeeded)
+                if (snap != null) {
+                    syncApprovalState(snap)
+                    if (!succeeded) {
+                        val localized = parsed.detail?.takeIf { it.isNotBlank() }?.let {
+                            TextLocalization.localizeError(it, null, "电脑未能确认该答复，请重试")
+                        } ?: "电脑未能确认该答复，请重试"
+                        showError(localized)
+                    }
+                }
+            } catch (e: Throwable) {
+                val snap = approvals.finishNonApproval(eventId, expectedGen, expectedHost, attemptId, succeeded = false)
+                if (snap != null) {
+                    syncApprovalState(snap)
+                    if (e !is CancellationException) fail(e)
+                }
+            }
+        }
+    }
+
+    private fun onNotificationAction(action: NotificationAction): ApprovalDecisionResult = when (action) {
+        is NotificationAction.Approve -> {
+            if (action.alwaysForSession) {
+                ApprovalDecisionResult.ALWAYS_ALLOW_DISALLOWED
+            } else {
+                when (
+                    val start = approvals.tryStartApproval(
+                        token = action.token,
+                        allow = action.allow,
+                        alwaysForSession = false,
+                        fromNotification = true,
+                        isKeyguardLocked = Notifier.isDeviceKeyguardLocked(app),
+                    )
+                ) {
+                    is StartApprovalResult.Rejected -> start.reason
+                    is StartApprovalResult.Started -> {
+                        executeApproval(start.entry, fromNotification = true)
+                        ApprovalDecisionResult.ACCEPTED
+                    }
+                }
+            }
+        }
+        is NotificationAction.Interrupt -> {
+            val baseValid = approvals.validateInterrupt(
+                token = action.token,
+                isKeyguardLocked = Notifier.isDeviceKeyguardLocked(app),
+            )
+            val capturedStartedAt = liveProgressStartedAt
+            val valid = LiveTaskPolicy.validateScopedInterrupt(
+                token = action.token,
+                baseValidation = baseValid,
+                activeSnapshot = currentLiveTaskSnapshot(),
+                currentLiveSessionId = liveProgressSessionId,
+                currentLiveStartedAtMs = capturedStartedAt,
+            )
+            if (valid != ApprovalDecisionResult.ACCEPTED) {
+                valid
+            } else {
+                val expectedRun = LiveTaskRunKey(
+                    hostId = action.token.hostId,
+                    connectionGen = action.token.connectionGen,
+                    sessionId = action.token.sessionId,
+                    startedAtMs = capturedStartedAt,
+                )
+                launchSafe {
+                    val stillValid = LiveTaskPolicy.validateScopedInterrupt(
+                        token = action.token,
+                        baseValidation = approvals.validateInterrupt(
+                            token = action.token,
+                            isKeyguardLocked = Notifier.isDeviceKeyguardLocked(app),
+                        ),
+                        activeSnapshot = currentLiveTaskSnapshot(),
+                        currentLiveSessionId = liveProgressSessionId,
+                        currentLiveStartedAtMs = liveProgressStartedAt,
+                        expectedStartedAtMs = expectedRun.startedAtMs,
+                    )
+                    if (stillValid != ApprovalDecisionResult.ACCEPTED) {
+                        return@launchSafe
+                    }
+                    api.cancel(expectedRun.sessionId)
+                    if (LiveTaskPolicy.shouldClearLiveProgressAfterInterrupt(
+                            expected = expectedRun,
+                            currentHostId = approvals.currentHostId(),
+                            currentConnectionGen = approvals.currentConnectionGen(),
+                            activeSnapshot = currentLiveTaskSnapshot(),
+                            currentLiveSessionId = liveProgressSessionId,
+                            currentLiveStartedAtMs = liveProgressStartedAt,
+                        )
+                    ) {
+                        resetLiveProgressState(
+                            clearNotification = true,
+                            expectedGen = expectedRun.connectionGen,
+                        )
+                    }
+                }
+                ApprovalDecisionResult.ACCEPTED
+            }
+        }
+    }
+
+    private fun currentLiveTaskSnapshot(): LiveTaskSnapshot? =
+        LiveTaskHub.progress.value?.let { p ->
+            LiveTaskSnapshot(
+                hostId = p.hostId,
+                connectionGen = p.connectionGen,
+                sessionId = p.sessionId,
+                done = p.done,
+                total = p.total,
+                selected = p.selected,
+            )
+        }
+
+    private fun resetLiveProgressState(clearNotification: Boolean, expectedGen: Long? = null) {
+        liveProgressSyncJob?.cancel()
+        liveProgressSyncJob = null
+        val prevStarted = maxOf(liveProgressStartedAt, lastLiveProgressRecord?.startedAtMs ?: 0L)
+        if (prevStarted > lastLiveProgressEndedStartedAt) {
+            lastLiveProgressEndedStartedAt = prevStarted
+        }
+        val hadActive = liveProgressSessionId != null ||
+            lastLiveProgressRecord != null ||
+            liveProgressStartedAt > 0L
+        liveProgressSessionId = null
+        liveProgressStartedAt = 0L
+        lastLiveProgressRecord = null
+        if (clearNotification && hadActive) {
+            Notifier.clearLiveProgress(app, expectedGen = expectedGen)
+        }
+    }
+
+    private fun syncLiveProgressNotification(
+        force: Boolean = false,
+        flushPendingCount: Boolean = false,
+    ) {
         val state = _state.value
         val activeChat = state.chat?.takeIf { it.running }
         val activeRow = if (activeChat == null) state.sessions.firstOrNull { it.running } else null
         val activeId = activeChat?.sessionId ?: activeRow?.id
-        if (activeId == null || state.link != Link.Online) {
-            if (liveProgressSessionId != null) {
-                liveProgressSessionId = null
-                liveProgressStartedAt = 0L
-                Notifier.clearLiveProgress(app)
-            }
+        val currentHostId = approvals.currentHostId().orEmpty()
+        val currentGen = approvals.currentConnectionGen()
+        if (activeId == null ||
+            state.link != Link.Online ||
+            !LiveTaskPolicy.isValidTaskKey(currentHostId, currentGen, activeId)
+        ) {
+            resetLiveProgressState(clearNotification = true, expectedGen = currentGen)
             return
         }
-        val now = System.currentTimeMillis()
-        if (!force && activeId == liveProgressSessionId && now - lastLiveProgressPushMs < 1200L) return
-        if (activeId != liveProgressSessionId || liveProgressStartedAt == 0L) {
-            liveProgressSessionId = activeId
-            liveProgressStartedAt = now
-        }
-        lastLiveProgressPushMs = now
 
-        val title = activeChat?.title ?: activeRow?.title ?: sessionTitle(activeId)
         val todos = activeChat?.projections?.todos.orEmpty()
         val doneCount = todos.count { it.status == "completed" }
+        val totalCount = todos.size
+        val (safeDone, safeTotal) = LiveTaskPolicy.normalizeCounts(doneCount, totalCount)
+        val isSelected = activeChat != null && activeId == activeChat.sessionId
+        val now = System.currentTimeMillis()
+        val decision = LiveTaskPolicy.evaluateProgressSync(
+            previous = lastLiveProgressRecord,
+            hostId = currentHostId,
+            connectionGen = currentGen,
+            sessionId = activeId,
+            selected = isSelected,
+            done = safeDone,
+            total = safeTotal,
+            nowMs = now,
+            force = force,
+            flushPendingCount = flushPendingCount,
+            lastEndedStartedAtMs = lastLiveProgressEndedStartedAt,
+        )
+
+        val startedAtMs = when (decision) {
+            LiveProgressSyncDecision.Skip -> return
+            is LiveProgressSyncDecision.Defer -> {
+                if (liveProgressSyncJob?.isActive != true) {
+                    val expectedHost = currentHostId
+                    val expectedGen = currentGen
+                    val expectedSession = activeId
+                    val expectedStartedAt = liveProgressStartedAt
+                    liveProgressSyncJob = viewModelScope.launch {
+                        delay(decision.delayMs)
+                        if (liveProgressSyncJob === coroutineContext[Job]) {
+                            liveProgressSyncJob = null
+                        }
+                        if (_state.value.link != Link.Online ||
+                            approvals.currentHostId() != expectedHost ||
+                            approvals.currentConnectionGen() != expectedGen ||
+                            liveProgressSessionId != expectedSession ||
+                            liveProgressStartedAt != expectedStartedAt
+                        ) {
+                            return@launch
+                        }
+                        syncLiveProgressNotification(flushPendingCount = true)
+                    }
+                }
+                return
+            }
+            is LiveProgressSyncDecision.PushNow -> {
+                liveProgressSyncJob?.cancel()
+                liveProgressSyncJob = null
+                if (decision.resetTimer) {
+                    val prevStarted = maxOf(liveProgressStartedAt, lastLiveProgressRecord?.startedAtMs ?: 0L)
+                    if (prevStarted > lastLiveProgressEndedStartedAt) {
+                        lastLiveProgressEndedStartedAt = prevStarted
+                    }
+                }
+                decision.startedAtMs
+            }
+        }
+
+        liveProgressSessionId = activeId
+        liveProgressStartedAt = startedAtMs
+        lastLiveProgressRecord = LiveProgressRecord(
+            hostId = currentHostId,
+            connectionGen = currentGen,
+            sessionId = activeId,
+            selected = isSelected,
+            done = safeDone,
+            total = safeTotal,
+            startedAtMs = startedAtMs,
+            lastPushMs = now,
+        )
+
+        val title = activeChat?.title ?: activeRow?.title ?: sessionTitle(activeId)
         val currentTodo = todos.firstOrNull { it.status == "in_progress" }?.content
         val rows = activeChat?.rows.orEmpty()
         val activeTool = rows.lastOrNull { it is ChatItem.Tool && !it.done } as? ChatItem.Tool
@@ -2009,34 +4148,66 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         Notifier.updateLiveProgress(
             context = app,
+            hostId = currentHostId,
+            connectionGen = currentGen,
             sessionId = activeId,
             title = title,
             detail = detail,
-            startedAtMs = liveProgressStartedAt,
-            progressDone = doneCount,
-            progressTotal = todos.size,
+            startedAtMs = startedAtMs,
+            progressDone = safeDone,
+            progressTotal = safeTotal,
+            isSelectedActiveTask = isSelected,
         )
         syncWidget()
     }
 
-    fun answerApproval(req: HostRequest.Approval, allow: Boolean, alwaysForSession: Boolean = false) {
-        if (allow && alwaysForSession) {
-            _state.update { it.copy(autoApproveSessions = it.autoApproveSessions + req.sessionId) }
-            toast("本会话已开启自动允许")
+    fun answerApproval(
+        req: HostRequest.Approval,
+        allow: Boolean,
+        alwaysForSession: Boolean = false,
+        expectedToken: ApprovalToken? = null,
+    ) {
+        val token = approvals.tokenFor(req.eventId)
+        if (token == null || (expectedToken != null && token != expectedToken)) {
+            toast("该审批已更新或已失效，请重新确认")
+            return
         }
-        respond(req.eventId, api.approve(allow))
+        when (
+            val start = approvals.tryStartApproval(
+                token = token,
+                allow = allow,
+                alwaysForSession = alwaysForSession,
+                fromNotification = false,
+                isKeyguardLocked = false,
+            )
+        ) {
+            is StartApprovalResult.Started -> executeApproval(start.entry, fromNotification = false)
+            is StartApprovalResult.Rejected -> {
+                val msg = when (start.reason) {
+                    ApprovalDecisionResult.ALREADY_IN_FLIGHT -> "正在提交审批，请稍候"
+                    ApprovalDecisionResult.NO_ACTIVE_CONNECTION -> "与电脑的事件通道尚未就绪，请稍后再试"
+                    else -> "该审批已失效或已处理"
+                }
+                toast(msg)
+            }
+        }
     }
 
     fun disableAutoApprove(sessionId: String) {
-        _state.update { it.copy(autoApproveSessions = it.autoApproveSessions - sessionId) }
+        syncApprovalState(approvals.disableAutoApprove(sessionId))
         toast("已恢复手动审批")
     }
 
-    fun openSessionById(sessionId: String) {
+    fun openSessionById(sessionId: String, hostId: String? = null) {
         if (sessionId.isBlank()) return
         val s = _state.value
         if (s.link != Link.Online) {
             pendingOpenSessionId = sessionId
+            pendingOpenHostId = hostId?.takeIf { it.isNotBlank() }
+            return
+        }
+        if (!hostId.isNullOrBlank() && approvals.currentHostId() != hostId) {
+            toast("该通知属于另一台电脑，请先切换主机后再查看")
             return
         }
         val row = s.sessions.firstOrNull { it.id == sessionId }
@@ -2118,9 +4289,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun answerQuestion(req: HostRequest.Ask, answers: List<Triple<String, List<String>, String?>>) =
-        respond(req.eventId, api.answers(answers))
+        respondNonApproval(req.eventId, api.answers(answers))
 
-    fun declineQuestion(req: HostRequest.Ask) = respond(req.eventId, api.declineQuestion())
+    fun declineQuestion(req: HostRequest.Ask) = respondNonApproval(req.eventId, api.declineQuestion())
 
     // ---- Sessions -------------------------------------------------------------
 
@@ -2355,6 +4526,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 chat = ChatState(row.id, row.title, running = row.running),
                 filesListing = null,
                 filePreview = null,
+                textPreview = null,
             )
         }
         startFollow(row.id)
@@ -2379,7 +4551,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         stopFollow()
         engine.reset()
         _state.value.host?.let { repo.rememberSession(it.deviceId, null) }
-        _state.update { it.copy(chat = null, filesListing = null, filePreview = null) }
+        _state.update { it.copy(chat = null, filesListing = null, filePreview = null, textPreview = null) }
         loadSessions()
     }
 
@@ -2521,17 +4693,48 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun syncWidget() {
+    private fun syncWidget(clearSnapshot: Boolean = false) {
         val s = _state.value
-        val hostName = s.host?.name ?: "DSH Muscle Go -bslab"
+        val host = s.host
+        if (clearSnapshot ||
+            host == null ||
+            s.screen == Screen.Login ||
+            (s.screen == Screen.Hosts && s.link == Link.Offline)
+        ) {
+            MuscleWidgetProvider.updateState(
+                context = app,
+                hostName = "",
+                online = false,
+                statusText = "",
+                runningCount = 0,
+                pendingApprovals = 0,
+                approvalSyncing = false,
+                clearSnapshot = true,
+            )
+            return
+        }
+        val hostName = host.name
         val online = s.link == Link.Online
-        val runningCount = s.sessions.count { it.running }.coerceAtLeast(if (s.chat?.running == true) 1 else 0)
-        val pendingApprovals = s.requests.count { it is HostRequest.Approval }
-        val statusText = when {
-            !online -> "未连接电脑"
-            pendingApprovals > 0 -> "有 $pendingApprovals 项待审批"
-            runningCount > 0 -> "正在执行 $runningCount 个任务"
-            else -> "在线待命 · 端到端加密"
+        val snap = approvals.snapshot()
+        val approvalSyncing = online && (approvalStreamSyncing || !snap.linkOnline || snap.clientId.isNullOrBlank())
+        val runningCount = if (online && !approvalSyncing) {
+            s.sessions.count { it.running }.coerceAtLeast(if (s.chat?.running == true) 1 else 0)
+        } else {
+            0
+        }
+        val pendingApprovals = if (online && !approvalSyncing) {
+            snap.requests.count { it is HostRequest.Approval }
+        } else {
+            0
+        }
+        val statusText = if (approvalSyncing) {
+            "正在同步，请稍候"
+        } else {
+            QuickApprovalPolicy.buildWidgetStatusText(
+                online = online,
+                runningCount = runningCount,
+                pendingApprovals = pendingApprovals,
+            )
         }
         MuscleWidgetProvider.updateState(
             context = app,
@@ -2540,15 +4743,20 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             statusText = statusText,
             runningCount = runningCount,
             pendingApprovals = pendingApprovals,
+            approvalSyncing = approvalSyncing,
+            clearSnapshot = false,
         )
     }
 
     fun cancelDownload() {
-        val job = downloadJob
-        downloadJob = null
+        val job = synchronized(downloadCommitLock) {
+            downloadEpochSeq.incrementAndGet()
+            activeDownloadIsWorkspace = false
+            downloadJob.also { downloadJob = null }
+        }
+        _state.update { it.copy(download = null, updateVerifying = false) }
         if (job != null) {
             job.cancel()
-            _state.update { it.copy(download = null) }
             toast("已取消下载")
         }
     }
@@ -2567,9 +4775,23 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             ?.id
     }
 
+    private fun isDownloadCurrent(epoch: Long, hostId: String?, linkEpoch: Long): Boolean =
+        downloadEpochSeq.get() == epoch &&
+            approvals.currentHostId() == hostId &&
+            approvals.currentLinkEpoch() == linkEpoch
+
+    private fun parseContentLengthHeader(conn: HttpURLConnection): Long? {
+        val raw = conn.getHeaderField("Content-Length")?.trim()
+        if (!raw.isNullOrEmpty()) {
+            return raw.toLongOrNull() ?: -1L
+        }
+        return conn.contentLengthLong.takeIf { it >= 0L }
+    }
+
     /**
      * Attempts direct LAN HTTP streaming via `/dsh-host lan-ticket` when phone and Mac are on the same WiFi.
-     * Returns true if the full file was written to [tmp]; silently returns false to fall back to relay.
+     * Strictly checks HTTP 200, disables redirects, rejects missing lengths, verifies Content-Encoding,
+     * ticket size vs Content-Length, and exact byte count. Propagates outer [CancellationException].
      */
     private suspend fun tryLanDirectDownload(
         sid: String,
@@ -2577,59 +4799,91 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         tmp: File,
         fileName: String,
         startedAt: Long,
+        downloadEpoch: Long,
+        hostId: String?,
+        linkEpoch: Long,
     ): Boolean {
         if (!_state.value.hostCapabilities.hasHostOps) return false
-        val raw = runCatching {
-            kotlinx.coroutines.withTimeout(2_200L) {
+        val rawText = try {
+            kotlinx.coroutines.withTimeoutOrNull(2_200L) {
                 api.execute(sid, "/dsh-host lan-ticket $cleanPath")
             }
-        }.getOrNull()?.trim().orEmpty()
-        if (!raw.startsWith("{")) return false
-        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return false
-        if (!json.optBoolean("ok", false)) return false
-        val urlsArr = json.optJSONArray("urls") ?: return false
-        val urls = (0 until urlsArr.length()).mapNotNull { urlsArr.optString(it).takeIf { u -> u.startsWith("http://") } }
-        if (urls.isEmpty()) return false
-        val expectedSize = json.optLong("size", -1L).takeIf { it > 0L }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            return false
+        }
+        val raw = rawText?.trim().orEmpty()
+        val ticket = LanTicket.parse(raw) ?: return false
 
-        for (urlStr in urls) {
-            val ok = runCatching {
+        for (urlStr in ticket.urls) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val ok = try {
                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 1_200
                     readTimeout = 15_000
                     requestMethod = "GET"
+                    instanceFollowRedirects = false
                     setRequestProperty("Accept-Encoding", "identity")
                 }
                 try {
-                    if (conn.responseCode != HttpURLConnection.HTTP_OK) return@runCatching false
-                    val total = conn.contentLengthLong.takeIf { it > 0L } ?: expectedSize
-                    var received = 0L
-                    var lastUiMs = 0L
-                    conn.inputStream.use { input ->
-                        FileOutputStream(tmp).use { fos ->
-                            val buf = ByteArray(64 * 1024)
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n <= 0) break
-                                fos.write(buf, 0, n)
-                                received += n
-                                val now = System.currentTimeMillis()
-                                if (now - lastUiMs >= 100L || (total != null && received >= total)) {
-                                    lastUiMs = now
-                                    val elapsed = (now - startedAt).coerceAtLeast(1L)
-                                    val bps = (received * 1000L) / elapsed
-                                    _state.update {
-                                        it.copy(download = FileDownload(fileName, received, total, bps, lanDirect = true))
+                    val statusCode = conn.responseCode
+                    val contentLength = parseContentLengthHeader(conn)
+                    val validation = LanDownloadValidator.validateResponse(
+                        statusCode = statusCode,
+                        ticketSize = ticket.expectedSize,
+                        contentLengthHeader = contentLength,
+                        contentEncoding = conn.contentEncoding,
+                    )
+                    if (!validation.accepted || validation.expectedLength == null) {
+                        false
+                    } else {
+                        val expectedLen = validation.expectedLength
+                        var received = 0L
+                        var lastUiMs = 0L
+                        var exceeded = false
+                        conn.inputStream.use { input ->
+                            FileOutputStream(tmp).use { fos ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    if (n == 0) continue
+                                    if (n.toLong() > expectedLen - received) {
+                                        exceeded = true
+                                        break
+                                    }
+                                    fos.write(buf, 0, n)
+                                    received += n
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastUiMs >= 100L || received >= expectedLen) {
+                                        lastUiMs = now
+                                        val elapsed = (now - startedAt).coerceAtLeast(1L)
+                                        val bps = (received * 1000L) / elapsed
+                                        _state.update { s ->
+                                            if (isDownloadCurrent(downloadEpoch, hostId, linkEpoch)) {
+                                                s.copy(download = FileDownload(fileName, received, expectedLen, bps, lanDirect = true))
+                                            } else {
+                                                s
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
+                        !exceeded && LanDownloadValidator.verifyReceivedLength(received, expectedLen) &&
+                            tmp.exists() && tmp.length() == received
                     }
-                    expectedSize == null || received >= expectedSize
                 } finally {
                     conn.disconnect()
                 }
-            }.getOrDefault(false)
+            } catch (ce: CancellationException) {
+                if (tmp.exists()) tmp.delete()
+                throw ce
+            } catch (_: Throwable) {
+                false
+            }
             if (ok) return true
             if (tmp.exists()) tmp.delete()
         }
@@ -2637,11 +4891,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Pulls any file from the connected computer: prefers same-WiFi LAN direct HTTP streaming
-     * when available, and seamlessly falls back to pipelined 4-way concurrent relay chunks.
+     * Pulls any file from the connected computer: prefers verified same-WiFi LAN direct HTTP
+     * streaming when available, and falls back to bounded 4-way concurrent relay chunks with
+     * strict completeness verification and same-directory atomic replacement.
      */
-    fun downloadAndOpen(rawPath: String, asTheme: Boolean = false) {
+    fun downloadAndOpen(rawPath: String, asTheme: Boolean = false, external: Boolean = false) {
         val currentSid = _state.value.chat?.sessionId ?: return
+        val startHostId = approvals.currentHostId()
+        val startLinkEpoch = approvals.currentLinkEpoch()
         val clean = rawPath.trim()
             .removePrefix("file://")
             .substringBefore('#')
@@ -2649,20 +4906,41 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         if (clean.isBlank()) return
         val fileName = clean.substringAfterLast('/').ifBlank { "download.bin" }
 
-        // Cancel any previous in-flight download so downloads never fight each other.
+        // Invalidate and cancel any previous in-flight download so old jobs cannot race or hijack UI.
+        val myEpoch = synchronized(downloadCommitLock) {
+            activeDownloadIsWorkspace = true
+            downloadEpochSeq.incrementAndGet()
+        }
         downloadJob?.cancel()
         downloadJob = viewModelScope.launch {
-            val dir = File(app.cacheDir, "downloads").apply { mkdirs() }
-            val safeName = fileName.replace(SAFE_FILE_NAME_REGEX, "_")
-            val dest = File(dir, safeName)
-            val tmp = File(dir, "$safeName.${System.nanoTime()}.part")
+            val baseDir = File(app.cacheDir, "downloads").apply { mkdirs() }
+            val safeName = WorkspaceDownloadPaths.sanitizeFileName(fileName)
+            val isoKey = WorkspaceDownloadPaths.isolationKey(startHostId, currentSid, clean)
+            val targetDir = File(baseDir, isoKey).apply { mkdirs() }
+            val dest = File(targetDir, safeName)
+            val tmp = File(targetDir, "$safeName.$myEpoch.${System.nanoTime()}.part")
             val startedAt = System.currentTimeMillis()
-            _state.update { it.copy(download = FileDownload(fileName, 0L, null, 0L)) }
+            _state.update { s ->
+                if (isDownloadCurrent(myEpoch, startHostId, startLinkEpoch)) {
+                    s.copy(download = FileDownload(fileName, 0L, null, 0L), updateVerifying = false)
+                } else {
+                    s
+                }
+            }
             try {
                 withContext(Dispatchers.IO) {
-                    val gotViaLan = tryLanDirectDownload(currentSid, clean, tmp, fileName, startedAt)
+                    val gotViaLan = tryLanDirectDownload(
+                        sid = currentSid,
+                        cleanPath = clean,
+                        tmp = tmp,
+                        fileName = fileName,
+                        startedAt = startedAt,
+                        downloadEpoch = myEpoch,
+                        hostId = startHostId,
+                        linkEpoch = startLinkEpoch,
+                    )
                     if (!gotViaLan) {
-                        val chunkSize = 768 * 1024 // 768 KiB keeps Base64 frames safely under 1 MiB relay limits
+                        val chunkSize = WorkspaceDownloadEngine.DEFAULT_CHUNK_SIZE
                         var activeSid = currentSid
                         val firstChunk = try {
                             api.readWorkspaceBytes(activeSid, clean, offset = 0L, length = chunkSize)
@@ -2683,104 +4961,169 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                             }
                         }
 
-                        val totalBytes = firstChunk.totalBytes
-                        val received = AtomicLong(firstChunk.bytes.size.toLong())
-                        val updateProgress: () -> Unit = {
-                            val got = received.get()
-                            val elapsedMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-                            val bps = (got * 1000L) / elapsedMs
-                            _state.update { it.copy(download = FileDownload(fileName, got, totalBytes, bps)) }
-                        }
-                        updateProgress()
-
-                        if (firstChunk.eof || firstChunk.bytes.isEmpty() || (totalBytes != null && firstChunk.bytes.size >= totalBytes)) {
-                            FileOutputStream(tmp).use { it.write(firstChunk.bytes) }
-                        } else if (totalBytes != null && totalBytes > firstChunk.bytes.size) {
-                            // 4-way concurrent chunk pipeline eliminates serial relay RTT waits.
-                            val step = firstChunk.bytes.size.coerceAtLeast(256 * 1024)
-                            val offsets = mutableListOf<Long>()
-                            var pos = firstChunk.bytes.size.toLong()
-                            while (pos < totalBytes) {
-                                offsets += pos
-                                pos += step
-                            }
-                            RandomAccessFile(tmp, "rw").use { raf ->
-                                raf.setLength(totalBytes)
-                                raf.seek(0L)
-                                raf.write(firstChunk.bytes)
-                                val writeLock = Any()
-                                val sem = Semaphore(4)
-                                coroutineScope {
-                                    offsets.map { off ->
-                                        async(Dispatchers.IO) {
-                                            sem.withPermit {
-                                                val reqLen = minOf(step.toLong(), totalBytes - off).toInt()
-                                                var written = 0
-                                                while (written < reqLen) {
-                                                    val c = api.readWorkspaceBytes(
-                                                        activeSid,
-                                                        clean,
-                                                        offset = off + written,
-                                                        length = reqLen - written,
-                                                    )
-                                                    if (c.bytes.isEmpty()) break
-                                                    synchronized(writeLock) {
-                                                        raf.seek(off + written)
-                                                        raf.write(c.bytes)
-                                                    }
-                                                    written += c.bytes.size
-                                                    received.addAndGet(c.bytes.size.toLong())
-                                                    updateProgress()
-                                                    if (c.eof) break
-                                                }
-                                            }
+                        val reusedTotal = AtomicLong(0L)
+                        val resumeSession: WorkspaceResumeSession? = resumeStore.openSession(
+                            WorkspaceResumeKeyInput(
+                                hostId = startHostId,
+                                activeSessionId = activeSid,
+                                path = clean,
+                                fileVersion = firstChunk.version,
+                                totalBytes = firstChunk.totalBytes,
+                                chunkSize = chunkSize,
+                                firstChunkBytes = firstChunk.bytes,
+                            ),
+                        )
+                        try {
+                            var lastUiMs = 0L
+                            val updateProgress: (Long, Long?) -> Unit = { got, totalBytes ->
+                                val now = System.currentTimeMillis()
+                                if (now - lastUiMs >= 60L || (totalBytes != null && got >= totalBytes)) {
+                                    lastUiMs = now
+                                    val elapsedMs = (now - startedAt).coerceAtLeast(1L)
+                                    val reused = reusedTotal.get()
+                                    val netBytes = (got - reused).coerceAtLeast(0L)
+                                    val bps = (netBytes * 1000L) / elapsedMs
+                                    _state.update { s ->
+                                        if (isDownloadCurrent(myEpoch, startHostId, startLinkEpoch)) {
+                                            s.copy(
+                                                download = FileDownload(
+                                                    name = fileName,
+                                                    received = got,
+                                                    total = totalBytes,
+                                                    bytesPerSec = bps,
+                                                    reusedBytes = reused,
+                                                ),
+                                            )
+                                        } else {
+                                            s
                                         }
-                                    }.awaitAll()
+                                    }
                                 }
                             }
-                        } else {
-                            // Unknown total size fallback: sequential stream write.
-                            FileOutputStream(tmp).use { fos ->
-                                fos.write(firstChunk.bytes)
-                                var offset = firstChunk.bytes.size.toLong()
-                                while (true) {
-                                    val chunk = api.readWorkspaceBytes(activeSid, clean, offset = offset, length = chunkSize)
-                                    if (chunk.bytes.isNotEmpty()) {
-                                        fos.write(chunk.bytes)
-                                        offset += chunk.bytes.size
-                                        received.set(offset)
-                                        updateProgress()
-                                    }
-                                    if (chunk.eof || chunk.bytes.isEmpty()) break
+
+                            try {
+                                WorkspaceDownloadEngine.downloadToFile(
+                                    firstChunk = firstChunk,
+                                    tempFile = tmp,
+                                    chunkSize = chunkSize,
+                                    maxConcurrency = WorkspaceDownloadEngine.MAX_CONCURRENCY,
+                                    maxRetriesPerOffset = WorkspaceDownloadEngine.MAX_RETRIES_PER_OFFSET,
+                                    resumeSession = resumeSession,
+                                    onReusedProgress = { delta -> reusedTotal.addAndGet(delta) },
+                                    readChunk = { offset, length ->
+                                        if (!isDownloadCurrent(myEpoch, startHostId, startLinkEpoch)) {
+                                            throw CancellationException("Download superseded or host changed")
+                                        }
+                                        try {
+                                            api.readWorkspaceBytes(activeSid, clean, offset = offset, length = length)
+                                        } catch (pf: PocketFailure) {
+                                            val retryable = pf.code in TRANSIENT_DOWNLOAD_ERROR_CODES
+                                            throw DownloadIntegrityException(pf.message ?: pf.code, retryable = retryable)
+                                        }
+                                    },
+                                    onProgress = updateProgress,
+                                )
+                            } catch (di: DownloadIntegrityException) {
+                                if (!di.retryable && di.message?.contains("SHA-256") == true) {
+                                    resumeSession?.deleteCache()
                                 }
+                                throw di
+                            }
+
+                            // When cached segments were reused, re-verify the first chunk against the live host
+                            // before committing so a same-size replacement can never overwrite the old file.
+                            if (resumeSession != null && resumeSession.hasReusedBytes()) {
+                                val freshFirst = try {
+                                    api.readWorkspaceBytes(activeSid, clean, offset = 0L, length = firstChunk.bytes.size)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (pf: PocketFailure) {
+                                    throw DownloadIntegrityException(pf.message ?: pf.code, retryable = false)
+                                }
+                                try {
+                                    resumeSession.verifyFreshFirstChunk(freshFirst)
+                                } catch (mismatch: DownloadIntegrityException) {
+                                    resumeSession.deleteCache()
+                                    throw mismatch
+                                }
+                            }
+
+                            // Tight non-suspending critical section: verify epoch/host and atomically move.
+                            val committed = synchronized(downloadCommitLock) {
+                                if (!isDownloadCurrent(myEpoch, startHostId, startLinkEpoch)) {
+                                    false
+                                } else {
+                                    WorkspaceDownloadEngine.commitTempFileAtomically(tmp, dest)
+                                    true
+                                }
+                            }
+                            if (!committed) {
+                                throw CancellationException("Download superseded or host changed before commit")
+                            }
+                            resumeSession?.deleteCache()
+                        } finally {
+                            resumeSession?.close()
+                        }
+                    } else {
+                        // LAN path already verified in full; atomically commit inside the short critical section.
+                        val committed = synchronized(downloadCommitLock) {
+                            if (!isDownloadCurrent(myEpoch, startHostId, startLinkEpoch)) {
+                                false
+                            } else {
+                                WorkspaceDownloadEngine.commitTempFileAtomically(tmp, dest)
+                                true
                             }
                         }
+                        if (!committed) {
+                            throw CancellationException("Download superseded or host changed before commit")
+                        }
                     }
-
-                    if (dest.exists()) dest.delete()
-                    if (!tmp.renameTo(dest)) {
-                        tmp.copyTo(dest, overwrite = true)
-                        tmp.delete()
-                    }
-                    pruneDownloadCache(dir, keep = dest)
+                    pruneDownloadCache(baseDir, keep = dest)
                 }
-                _state.update { it.copy(download = null) }
+
+                coroutineContext.ensureActive()
+                if (!isDownloadCurrent(myEpoch, startHostId, startLinkEpoch)) return@launch
+                _state.update { s ->
+                    if (isDownloadCurrent(myEpoch, startHostId, startLinkEpoch)) {
+                        s.copy(download = null)
+                    } else {
+                        s
+                    }
+                }
                 when {
                     asTheme -> importThemePack(Uri.fromFile(dest))
                     isImagePath(dest.name) || isSvgPath(dest.name) -> _state.update { it.copy(imagePreview = ImagePreview(dest, fileName)) }
                     isVideoPath(dest.name) -> _state.update { it.copy(videoPreview = VideoPreview(dest, fileName)) }
                     dest.name.lowercase().endsWith(".apk") -> installApkFile(dest)
+                    !external && opensInTextReader(dest.name, dest.length()) -> {
+                        val full = withContext(Dispatchers.IO) { dest.readText(Charsets.UTF_8) }
+                        val page = localTextPage(clean, full, dest.length(), INLINE_TEXT_PAGE_LINES)
+                        _state.update { s ->
+                            if (isDownloadCurrent(myEpoch, startHostId, startLinkEpoch) && s.chat?.sessionId == currentSid) {
+                                s.copy(textPreview = TextPreview(dest, full, page))
+                            } else {
+                                s
+                            }
+                        }
+                    }
                     else -> openLocalFile(dest)
                 }
             } catch (_: CancellationException) {
-                // User cancelled or superseded by a newer download; exit cleanly.
+                // User cancelled, host switched, or superseded by a newer download; keep old file intact.
             } catch (e: Throwable) {
-                fail(e)
+                if (downloadEpochSeq.get() == myEpoch) {
+                    fail(e)
+                }
             } finally {
-                if (tmp.exists()) tmp.delete()
-                if (downloadJob == coroutineContext[Job]) {
-                    downloadJob = null
-                    _state.update { it.copy(download = null) }
+                if (tmp.exists()) runCatching { tmp.delete() }
+                synchronized(downloadCommitLock) {
+                    if (downloadEpochSeq.get() == myEpoch && downloadJob == coroutineContext[Job]) {
+                        downloadJob = null
+                        activeDownloadIsWorkspace = false
+                        _state.update { s ->
+                            if (downloadEpochSeq.get() == myEpoch) s.copy(download = null) else s
+                        }
+                    }
                 }
             }
         }
@@ -2811,13 +5154,29 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun pruneDownloadCache(dir: File, keep: File) {
         runCatching {
-            val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") && it.absolutePath != keep.absolutePath }
-                ?.sortedByDescending { it.lastModified() } ?: return
+            val keepPath = keep.canonicalPath
+            val staleCutoffMs = System.currentTimeMillis() - 60L * 60_000L
+            val allFiles = mutableListOf<File>()
+            dir.walkBottomUp().forEach { f ->
+                if (f.isFile) {
+                    if (f.name.endsWith(".part")) {
+                        if (f.lastModified() < staleCutoffMs) runCatching { f.delete() }
+                    } else if (f.canonicalPath != keepPath) {
+                        allFiles.add(f)
+                    }
+                } else if (f.isDirectory && f != dir && f.listFiles().isNullOrEmpty()) {
+                    runCatching { f.delete() }
+                }
+            }
             var totalBytes = keep.length()
-            files.forEachIndexed { index, f ->
+            allFiles.sortedByDescending { it.lastModified() }.forEachIndexed { index, f ->
                 totalBytes += f.length()
                 if (index >= 11 || totalBytes > 150L * 1024 * 1024) {
-                    f.delete()
+                    runCatching { f.delete() }
+                    val parent = f.parentFile
+                    if (parent != null && parent != dir && parent.listFiles().isNullOrEmpty()) {
+                        runCatching { parent.delete() }
+                    }
                 }
             }
         }
@@ -2826,6 +5185,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     fun closeImagePreview() = _state.update { it.copy(imagePreview = null) }
 
     fun closeVideoPreview() = _state.update { it.copy(videoPreview = null) }
+
+    fun closeTextPreview() = _state.update { it.copy(textPreview = null) }
+
+    fun loadMoreTextPreview() = _state.update { s ->
+        val cur = s.textPreview ?: return@update s
+        val next = localTextPage(cur.page.path, cur.fullText, cur.file.length(), cur.page.lines + INLINE_TEXT_PAGE_LINES)
+        s.copy(textPreview = cur.copy(page = next))
+    }
 
     fun openLocalFile(file: File) {
         if (file.name.lowercase().endsWith(".apk")) {
@@ -2931,6 +5298,79 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     _state.update { s -> s.copy(stagedFiles = files + s.stagedFiles) }
                     publish()
                     fail(it)
+                }
+        }
+    }
+
+    /**
+     * Sends a choice card payload directly without consuming composer draft text or staged files,
+     * and reports completion so the card clears selections only after confirmed submission.
+     */
+    fun sendChoiceText(
+        expectedHostId: String?,
+        expectedSessionId: String,
+        text: String,
+        onResult: (Boolean) -> Unit,
+    ) {
+        val body = text.trim()
+        if (body.isEmpty()) {
+            onResult(false)
+            return
+        }
+        val chat = _state.value.chat
+        val currentHostId = _state.value.host?.deviceId
+        if (chat == null || chat.sessionId != expectedSessionId || currentHostId != expectedHostId) {
+            onResult(false)
+            return
+        }
+        if (_state.value.link != Link.Online) {
+            toast("与电脑的连接已断开，请重连后重试")
+            onResult(false)
+            return
+        }
+        val targetEpoch = activeSessionEpoch
+        val targetHostId = expectedHostId
+        val targetGen = approvals.currentConnectionGen()
+        val targetSid = chat.sessionId
+        val localKey = "p${System.nanoTime()}"
+        val requestId = java.util.UUID.randomUUID().toString()
+        val isQueued = chat.running
+        engine.addPending(localKey, body, 0, files = emptyList())
+        engine.bindPending(requestId, localKey)
+        publish()
+        viewModelScope.launch {
+            runCatching {
+                api.prompt(
+                    id = targetSid,
+                    text = body,
+                    images = emptyList(),
+                    fileReceiptIds = emptyList(),
+                    steer = false,
+                    requestId = requestId,
+                )
+            }
+                .onSuccess {
+                    if (!isActiveSession(targetEpoch, targetSid) ||
+                        approvals.currentHostId() != targetHostId ||
+                        approvals.currentConnectionGen() != targetGen
+                    ) {
+                        onResult(false)
+                        return@onSuccess
+                    }
+                    engine.confirmSent(requestId, localKey, queued = isQueued)
+                    publish()
+                    onResult(true)
+                }
+                .onFailure {
+                    val stillSame = isActiveSession(targetEpoch, targetSid) &&
+                        approvals.currentHostId() == targetHostId &&
+                        approvals.currentConnectionGen() == targetGen
+                    if (stillSame) {
+                        engine.dropPending(localKey)
+                        publish()
+                        fail(it)
+                    }
+                    onResult(false)
                 }
         }
     }
@@ -3165,61 +5605,55 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun onIncoming(event: Incoming) {
         when (event) {
-            is Incoming.Frame -> when (event.streamId) {
-                followStream -> {
-                    followReopenAttempts = 0
-                    onFollowFrame(event.value)
-                }
-                eventsStream -> {
-                    eventsReopenAttempts = 0
-                    onHostEvent(event.value)
-                }
-                workspaceStream -> {
-                    workspaceReopenAttempts = 0
-                    val wasLoaded = _state.value.workspaces.loaded
-                    _state.update { it.copy(workspaces = it.workspaces.apply(event.value)) }
-                    if (!wasLoaded && _state.value.workspaces.loaded) {
-                        archiveStaleSessions(manual = false)
+            is Incoming.Frame -> {
+                if (approvalStreamRecovery.onFrame(event.streamId, event.value)) return
+                when (event.streamId) {
+                    followStream -> {
+                        followReopenAttempts = 0
+                        onFollowFrame(event.value)
                     }
-                    notifyActiveSessionAutoPinViewedIfNeeded()
+                    workspaceStream -> {
+                        workspaceReopenAttempts = 0
+                        val wasLoaded = _state.value.workspaces.loaded
+                        _state.update { it.copy(workspaces = it.workspaces.apply(event.value)) }
+                        if (!wasLoaded && _state.value.workspaces.loaded) {
+                            archiveStaleSessions(manual = false)
+                        }
+                        notifyActiveSessionAutoPinViewedIfNeeded()
+                    }
+                    jobsStream -> _state.value.chat?.sessionId?.let { sid ->
+                        updateChat(sid) { it.copy(jobs = BgJob.parseList(event.value)) }
+                    }
+                    mcpStream -> _state.update { it.copy(mcpServers = McpServerItem.parseList(event.value)) }
+                    autoResumeStream -> _state.update { it.copy(autoResume = AutoResumeView.parse(event.value)) }
+                    terminalStream -> onTerminalFrame(event.value)
                 }
-                jobsStream -> _state.value.chat?.sessionId?.let { sid ->
-                    updateChat(sid) { it.copy(jobs = BgJob.parseList(event.value)) }
-                }
-                mcpStream -> _state.update { it.copy(mcpServers = McpServerItem.parseList(event.value)) }
-                autoResumeStream -> _state.update { it.copy(autoResume = AutoResumeView.parse(event.value)) }
-                terminalStream -> onTerminalFrame(event.value)
             }
-            is Incoming.StreamClosed -> when (event.streamId) {
-                followStream -> {
-                    followStream = null
-                    val chat = _state.value.chat ?: return
-                    val backoff = streamReopenBackoffMs(followReopenAttempts++)
-                    viewModelScope.launch {
-                        delay(backoff)
-                        if (_state.value.chat?.sessionId == chat.sessionId && _state.value.link == Link.Online) startFollow(chat.sessionId)
+            is Incoming.StreamClosed -> {
+                if (approvalStreamRecovery.onClosed(event.streamId)) return
+                when (event.streamId) {
+                    followStream -> {
+                        followStream = null
+                        val chat = _state.value.chat ?: return
+                        val backoff = streamReopenBackoffMs(followReopenAttempts++)
+                        viewModelScope.launch {
+                            delay(backoff)
+                            if (_state.value.chat?.sessionId == chat.sessionId && _state.value.link == Link.Online) startFollow(chat.sessionId)
+                        }
                     }
-                }
-                eventsStream -> {
-                    eventsStream = null
-                    val backoff = streamReopenBackoffMs(eventsReopenAttempts++)
-                    viewModelScope.launch {
-                        delay(backoff)
-                        if (_state.value.link == Link.Online) openHostEvents()
+                    workspaceStream -> {
+                        workspaceStream = null
+                        val backoff = streamReopenBackoffMs(workspaceReopenAttempts++)
+                        viewModelScope.launch {
+                            delay(backoff)
+                            if (_state.value.link == Link.Online) openWorkspaces()
+                        }
                     }
+                    jobsStream -> jobsStream = null
+                    mcpStream -> mcpStream = null
+                    autoResumeStream -> autoResumeStream = null
+                    terminalStream -> terminalStream = null
                 }
-                workspaceStream -> {
-                    workspaceStream = null
-                    val backoff = streamReopenBackoffMs(workspaceReopenAttempts++)
-                    viewModelScope.launch {
-                        delay(backoff)
-                        if (_state.value.link == Link.Online) openWorkspaces()
-                    }
-                }
-                jobsStream -> jobsStream = null
-                mcpStream -> mcpStream = null
-                autoResumeStream -> autoResumeStream = null
-                terminalStream -> terminalStream = null
             }
             is Incoming.Disconnected -> onDisconnected(event.reason)
         }
@@ -3262,18 +5696,35 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         if (!immediate && _state.value.link != Link.Online) return
         val localizedReason = TextLocalization.localizeDisconnectReason(reason)
         followStream = null
-        eventsStream = null
         workspaceStream = null
         jobsStream = null
         mcpStream = null
         autoResumeStream = null
         terminalStream = null
         terminalAttachmentId = null
-        clientId = null
+        val reset = approvals.onDisconnectedOrCleared(host.deviceId)
+        val reconnectLinkEpoch = reset.linkEpoch
+        approvalStreamRecovery.stop()
+        approvalStreamSyncing = false
+        backgroundNotifiedApprovalKeys.clear()
+        quickApprovalRecords.clear()
+        quickLastNotice = null
+        Notifier.cancelApprovals(app, reset.tokensToCancel)
+        Notifier.cancelAllApprovals(app)
         followReopenAttempts = 0
-        eventsReopenAttempts = 0
         workspaceReopenAttempts = 0
-        _state.update { it.copy(link = Link.Reconnecting, linkNote = localizedReason, requests = emptyList()) }
+        _state.update {
+            it.copy(
+                link = Link.Reconnecting,
+                linkNote = localizedReason,
+                requests = emptyList(),
+                approvalTokens = emptyMap(),
+                autoApproveSessions = emptySet(),
+                inFlightApprovalIds = emptySet(),
+            )
+        }
+        publishQuickApprovalState()
+        syncWidget()
         syncLiveProgressNotification(force = true)
         reconnectJob?.cancel()
         reconnectJob = viewModelScope.launch {
@@ -3284,10 +5735,19 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             }
             for (wait in delays) {
                 delay(wait)
+                if (approvals.currentLinkEpoch() != reconnectLinkEpoch || approvals.currentHostId() != host.deviceId) {
+                    return@launch
+                }
                 val ok = runCatching { repo.connect(host.deviceId, host.fingerprint.orEmpty()) }.isSuccess
                 if (ok) {
+                    // Never call repo.disconnect() here: a newer connect() may already own the shared bridge.
+                    if (!approvals.markOnline(reconnectLinkEpoch, host.deviceId)) {
+                        return@launch
+                    }
+                    approvalStreamSyncing = true
                     _state.update { it.copy(link = Link.Online, linkNote = null) }
-                    openHostEvents()
+                    syncApprovalState()
+                    approvalStreamRecovery.start(reconnectLinkEpoch)
                     openWorkspaces()
                     openMcpWatch()
                     openAutoResumeWatch()
@@ -3301,7 +5761,99 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
             }
-            _state.update { it.copy(link = Link.Offline, linkNote = "多次重连失败：$localizedReason") }
+            if (approvals.currentLinkEpoch() == reconnectLinkEpoch) {
+                approvalStreamRecovery.stop()
+                approvalStreamSyncing = false
+                backgroundNotifiedApprovalKeys.clear()
+                _state.update { it.copy(link = Link.Offline, linkNote = "多次重连失败：$localizedReason") }
+                syncApprovalState()
+            }
+        }
+    }
+
+    private fun currentTransportKind(caps: NetworkCapabilities?): NetworkTransportKind {
+        if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            return NetworkTransportKind.None
+        }
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkTransportKind.Wifi
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkTransportKind.Cellular
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetworkTransportKind.Ethernet
+            else -> NetworkTransportKind.Other
+        }
+    }
+
+    /**
+     * Lightweight, side-effect-free liveness probe against the real desktop host
+     * (`commands/list` when a session exists, else `session/list`). Protected by
+     * single-flight, debounce, jitter retry, and host/linkEpoch/connectionGen guards.
+     */
+    private fun triggerLivenessProbe(reason: String, bypassDebounce: Boolean = false) {
+        val s = _state.value
+        if (s.screen == Screen.Hosts || s.link != Link.Online) return
+        val hostId = s.host?.deviceId ?: return
+        val snap = approvals.snapshot()
+        val decision = linkLiveness.tryBegin(
+            hostId = hostId,
+            linkEpoch = snap.linkEpoch,
+            connectionGen = snap.connectionGen,
+            linkOnline = s.link == Link.Online,
+            reason = reason,
+            nowMs = System.currentTimeMillis(),
+            bypassDebounce = bypassDebounce,
+        )
+        if (decision !is LivenessTriggerDecision.ProbeNow) return
+        livenessJob?.cancel()
+        livenessJob = viewModelScope.launch {
+            runLivenessTicket(decision.ticket)
+        }
+    }
+
+    private suspend fun runLivenessTicket(initialTicket: LivenessTicket) {
+        var ticket = initialTicket
+        while (true) {
+            val sid = remoteScreenSessionId()
+            val outcome = try {
+                val ok = withTimeoutOrNull(4_500L) {
+                    if (sid != null) {
+                        api.commands(sid)
+                    } else {
+                        api.listSessions()
+                    }
+                    true
+                }
+                if (ok == true) LivenessProbeOutcome.Alive else LivenessProbeOutcome.Failed
+            } catch (_: CancellationException) {
+                LivenessProbeOutcome.Cancelled
+            } catch (_: Throwable) {
+                LivenessProbeOutcome.Failed
+            }
+            val cur = _state.value
+            val snap = approvals.snapshot()
+            when (
+                val finished = linkLiveness.finish(
+                    ticket = ticket,
+                    outcome = outcome,
+                    currentHostId = cur.host?.deviceId,
+                    currentLinkEpoch = snap.linkEpoch,
+                    currentConnectionGen = snap.connectionGen,
+                    currentLinkOnline = cur.link == Link.Online,
+                )
+            ) {
+                LivenessFinishResult.IgnoreStale -> return
+                LivenessFinishResult.Alive -> {
+                    approvalStreamRecovery.ensureRunning(snap.linkEpoch)
+                    return
+                }
+                is LivenessFinishResult.Retry -> {
+                    delay(finished.delayMs)
+                    ticket = finished.ticket
+                }
+                is LivenessFinishResult.ConfirmDead -> {
+                    onDisconnected("${finished.reason}，检测到电脑端无响应，正在重连", immediate = true)
+                    return
+                }
+            }
         }
     }
 
@@ -3311,6 +5863,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             if (s.link != Link.Online) {
                 onDisconnected("回到前台，正在重连", immediate = true)
             } else {
+                triggerLivenessProbe("回到前台")
+                approvalStreamRecovery.ensureRunning(approvals.currentLinkEpoch())
                 loadSessions(silent = true)
             }
         }
@@ -3329,10 +5883,29 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             override fun onAvailable(network: Network) {
                 val caps = cm.getNetworkCapabilities(network) ?: return
                 if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return
+                val transport = currentTransportKind(caps)
+                val changed = linkLiveness.recordNetworkAndShouldProbe(network.toString(), transport, true)
                 viewModelScope.launch {
                     val s = _state.value
-                    if (s.host != null && s.link != Link.Online && s.screen != Screen.Hosts) {
-                        onDisconnected("网络已恢复，正在重连", immediate = true)
+                    if (s.host != null && s.screen != Screen.Hosts) {
+                        if (s.link != Link.Online) {
+                            onDisconnected("网络已恢复，正在重连", immediate = true)
+                        } else if (changed) {
+                            triggerLivenessProbe("网络切换")
+                        }
+                    }
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return
+                val transport = currentTransportKind(caps)
+                val changed = linkLiveness.recordNetworkAndShouldProbe(network.toString(), transport, true)
+                if (!changed) return
+                viewModelScope.launch {
+                    val s = _state.value
+                    if (s.host != null && s.screen != Screen.Hosts && s.link == Link.Online) {
+                        triggerLivenessProbe("网络类型切换")
                     }
                 }
             }
@@ -3341,6 +5914,53 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        downloadEpochSeq.incrementAndGet()
+        NotificationActionBus.unregister(notificationConsumerId)
+        val reset = approvals.onDisconnectedOrCleared(null)
+        approvalStreamRecovery.stop()
+        approvalStreamSyncing = false
+        backgroundNotifiedApprovalKeys.clear()
+        quickApprovalRecords.clear()
+        quickLastNotice = null
+        Notifier.cancelApprovals(app, reset.tokensToCancel)
+        Notifier.cancelAllApprovals(app)
+        resetLiveProgressState(clearNotification = false)
+        Notifier.clearLiveProgress(app)
+        _state.update {
+            it.copy(
+                link = Link.Offline,
+                requests = emptyList(),
+                approvalTokens = emptyMap(),
+                autoApproveSessions = emptySet(),
+                inFlightApprovalIds = emptySet(),
+            )
+        }
+        syncWidget()
+        if (reset.tokensToCancel.isNotEmpty()) {
+            val first = reset.tokensToCancel.first()
+            Notifier.notifyRecoverableReminder(
+                context = app,
+                sessionId = first.sessionId,
+                hostId = first.hostId,
+                kind = NotificationAlertKind.RECOVER,
+            )
+        }
+        reconnectJob?.cancel()
+        hostOpsObserveJob?.cancel()
+        hostOpsProbeJob?.cancel()
+        hostOpsStatusJob?.cancel()
+        hostOpsActionJob?.cancel()
+        livenessJob?.cancel()
+        linkLiveness.reset()
+        hostOpsGuard.cancelActive()
+        followJob?.cancel()
+        ghostPollJob?.cancel()
+        downloadJob?.cancel()
+        fileRefJob?.cancel()
+        dirSearchJob?.cancel()
+        voiceTranscribeJob?.cancel()
+        uploadJobs.toList().forEach { it.cancel() }
+        uploadJobs.clear()
         periodicUpdateJob?.cancel()
         updateCheckJob?.cancel()
         speechAndSound.release()
@@ -3352,8 +5972,21 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private companion object {
+        const val APPROVAL_META_PREFS = "dsh_approval_meta"
+        const val KEY_LAST_GEN_SEED = "last_gen_seed"
+        const val MAX_FINISHED_QUICK_RECORDS = 8
+        const val APPROVAL_SYNCING_NOTICE = "正在同步审批通道，暂不可操作，请稍候…"
+        val TRANSIENT_DOWNLOAD_ERROR_CODES = setOf("NETWORK_ERROR", "TIMEOUT", "DEADLINE_EXCEEDED", "HOST_OFFLINE")
         val ANSI_CSI_REGEX = Regex("\u001B\\[[0-?]*[ -/]*[@-~]")
         val ANSI_OSC_REGEX = Regex("\u001B\\][^\u0007]*(\u0007|\u001B\\\\)")
         val SAFE_FILE_NAME_REGEX = Regex("[^A-Za-z0-9._\\-\\u4e00-\\u9fff]")
+
+        fun allocateInitialConnectionGen(app: Application): Long = runCatching {
+            val prefs = app.getSharedPreferences(APPROVAL_META_PREFS, Context.MODE_PRIVATE)
+            val saved = prefs.getLong(KEY_LAST_GEN_SEED, 0L)
+            val next = ApprovalCoordinator.uniqueSeed(persistedFloor = saved)
+            prefs.edit().putLong(KEY_LAST_GEN_SEED, next).commit()
+            next
+        }.getOrElse { ApprovalCoordinator.uniqueSeed() }
     }
 }

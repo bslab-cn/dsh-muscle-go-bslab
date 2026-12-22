@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.MediaStore
 import android.speech.RecognizerIntent
@@ -75,8 +74,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.bslab.dshmuscle.data.AttachmentBitmap
 import com.bslab.dshmuscle.data.FileRefCandidate
 import com.bslab.dshmuscle.data.GhostSuggestionItem
 import com.bslab.dshmuscle.data.HostDisplayAction
@@ -110,14 +112,7 @@ private const val MAX_EDGE = 1600
 private const val MAX_TOTAL_BYTES = 1_500_000
 
 private fun encode(context: Context, uri: Uri): PickedImage? = runCatching {
-    val src = ImageDecoder.createSource(context.contentResolver, uri)
-    val bitmap = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
-        val w = info.size.width
-        val h = info.size.height
-        val scale = minOf(1f, MAX_EDGE.toFloat() / maxOf(w, h))
-        decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
-        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-    }
+    val bitmap = AttachmentBitmap.decode(context.contentResolver, uri, MAX_EDGE)
     val out = ByteArrayOutputStream()
     bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
     val bytes = out.toByteArray()
@@ -178,7 +173,24 @@ fun Composer(
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     var pendingFocus by remember { mutableStateOf(false) }
-    var text by rememberSaveable(sessionId) { mutableStateOf(initialDraft) }
+    var textValue by rememberSaveable(sessionId, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(
+            TextFieldValue(
+                text = initialDraft,
+                selection = TextRange(initialDraft.length),
+            ),
+        )
+    }
+    val text = textValue.text
+    fun updateTextValue(next: TextFieldValue) {
+        val textChanged = next.text != textValue.text
+        textValue = next
+        if (textChanged) onDraftChange(next.text)
+    }
+    fun replaceTextAndMoveCursor(next: String, cursor: Int = next.length) {
+        val safeCursor = cursor.coerceIn(0, next.length)
+        updateTextValue(TextFieldValue(text = next, selection = TextRange(safeCursor)))
+    }
     // Default is queue (排队) while running; user explicitly toggles steer (插话) when needed.
     var steerMode by remember(sessionId) { mutableStateOf(false) }
     var showAttachMenu by remember(sessionId) { mutableStateOf(false) }
@@ -239,8 +251,8 @@ fun Composer(
 
     LaunchedEffect(pendingInsert) {
         if (!pendingInsert.isNullOrEmpty()) {
-            text = if (text.isEmpty()) pendingInsert else text + (if (text.endsWith("\n") || text.endsWith(" ")) "" else " ") + pendingInsert
-            onDraftChange(text)
+            val next = if (text.isEmpty()) pendingInsert else text + (if (text.endsWith("\n") || text.endsWith(" ")) "" else " ") + pendingInsert
+            replaceTextAndMoveCursor(next)
             onConsumeInsert()
             if (collapsed) {
                 pendingFocus = true
@@ -442,8 +454,7 @@ fun Composer(
         if (res.resultCode == Activity.RESULT_OK) {
             val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
             if (!spoken.isNullOrEmpty()) {
-                text = if (text.isEmpty()) spoken else "$text $spoken"
-                onDraftChange(text)
+                replaceTextAndMoveCursor(if (text.isEmpty()) spoken else "$text $spoken")
             }
         }
     }
@@ -503,7 +514,7 @@ fun Composer(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clickable { haptics?.tick(); text = "/" + c.name + if (c.takesInput) " " else "" }
+                            .clickable { haptics?.tick(); replaceTextAndMoveCursor("/" + c.name + if (c.takesInput) " " else "") }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                     ) {
                         Text("/" + c.name, style = MaterialTheme.typography.titleMedium.copy(fontFamily = Mono), color = p.accent)
@@ -529,8 +540,7 @@ fun Composer(
                             .fillMaxWidth()
                             .clickable {
                                 val next = replaceAtToken(text, ref.mention + " ")
-                                text = next
-                                onDraftChange(next)
+                                replaceTextAndMoveCursor(next)
                                 onClearFileRefs()
                             }
                             .padding(horizontal = 12.dp, vertical = 9.dp),
@@ -679,8 +689,7 @@ fun Composer(
                     .combinedClickable(
                         onClick = {
                             haptics?.tick()
-                            text = item.text
-                            onDraftChange(item.text)
+                            replaceTextAndMoveCursor(item.text)
                             pendingFocus = true
                         },
                         onLongClick = {
@@ -949,11 +958,8 @@ fun Composer(
                         )
                     }
                     BasicTextField(
-                        value = text,
-                        onValueChange = {
-                            text = it
-                            onDraftChange(it)
-                        },
+                        value = textValue,
+                        onValueChange = ::updateTextValue,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.text),
                         cursorBrush = SolidColor(p.accent),
                         maxLines = 6,
@@ -1038,10 +1044,9 @@ fun Composer(
                             return@IconButton
                         }
                         haptics?.click()
-                        onSend(text, images.map { it.attachment }, steerMode)
-                        text = ""
+                        onSend(textValue.text, images.map { it.attachment }, steerMode)
+                        replaceTextAndMoveCursor("")
                         steerMode = false
-                        onDraftChange("")
                         onClearFileRefs()
                         images.clear()
                     },

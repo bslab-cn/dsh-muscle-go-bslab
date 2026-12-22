@@ -227,9 +227,30 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    private fun consumeNotificationExtras(intent: Intent) {
+        intent.action = Intent.ACTION_MAIN
+        intent.data = null
+        intent.removeExtra(Notifier.EXTRA_HOST_ID)
+        intent.removeExtra(Notifier.EXTRA_CONNECTION_GEN)
+        intent.removeExtra(Notifier.EXTRA_SESSION_ID)
+        intent.removeExtra(Notifier.EXTRA_EVENT_ID)
+    }
+
     @Suppress("DEPRECATION")
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        // MainActivity is exported; never execute approve/deny/always/interrupt actions from it.
+        // Action execution is restricted to non-exported NotificationActionReceiver (API 31+)
+        // and non-exported NotificationConfirmActivity (API 26-30).
+        when (intent.action) {
+            Notifier.ACTION_APPROVE_ALWAYS,
+            Notifier.ACTION_APPROVE_ALLOW,
+            Notifier.ACTION_APPROVE_DENY,
+            Notifier.ACTION_INTERRUPT -> {
+                consumeNotificationExtras(intent)
+                return
+            }
+        }
         if (intent.getBooleanExtra(MuscleWidgetProvider.EXTRA_OPEN_REMOTE_SCREEN, false)) {
             vm.openRemoteScreen()
             intent.removeExtra(MuscleWidgetProvider.EXTRA_OPEN_REMOTE_SCREEN)
@@ -238,12 +259,16 @@ class MainActivity : ComponentActivity() {
             vm.openUpdateDialogFromNotification()
             intent.removeExtra(Notifier.EXTRA_OPEN_UPDATE)
         }
-        intent.data?.takeIf { it.scheme.equals("dshmuscle", ignoreCase = true) }?.let { uri ->
+        intent.data?.takeIf { it.scheme.equals("dshmuscle", ignoreCase = true) && it.host.equals("pair", ignoreCase = true) }?.let { uri ->
             vm.handlePairingUri(uri.toString())
         }
         intent.getStringExtra(Notifier.EXTRA_SESSION_ID)?.takeIf { it.isNotBlank() }?.let { sid ->
-            vm.openSessionById(sid)
+            val hostId = intent.getStringExtra(Notifier.EXTRA_HOST_ID)
+            vm.openSessionById(sid, hostId)
             intent.removeExtra(Notifier.EXTRA_SESSION_ID)
+            intent.removeExtra(Notifier.EXTRA_HOST_ID)
+            intent.removeExtra(Notifier.EXTRA_CONNECTION_GEN)
+            intent.removeExtra(Notifier.EXTRA_EVENT_ID)
         }
         when (intent.action) {
             Intent.ACTION_SEND -> {

@@ -11,8 +11,8 @@
 
 <sub><em>原仓库 <code>dsh-muscle-go</code> 已统一更名为 <code>dsh-muscle-go-bslab</code>（BSLab 系列）；旧链接自动 301 跳转，底层包名 <code>com.bslab.dshmuscle</code> 不变，已装手机可直接覆盖升级。</em></sub>
 
-<h3>同类跨端重壳动辄 200–300 MB，这个纯原生只要 6.0 MB——专治转圈断连、长会话慢、外网拉不动文件，还内置电脑副屏直控与画圈问 AI。</h3>
-<p>安装包仅 <strong>6.0 MB</strong>（解压 <strong>7.8 MB</strong>），不套重壳、冷启秒开；实打实解决连接不稳、长 Session 等待、外网传大文件、手机直开成果、现场拍录喂 AI 与<strong>手机秒变电脑实时副屏（多屏切换 / 触控板直控 / 红圈标注直发 AI / 语音控电脑 / 一键息屏锁屏）</strong>。免费开源、端到端加密、零遥测、不绑中转。</p>
+<h3>同类跨端重壳动辄 200–300 MB，这个纯原生只要 6.2 MiB——专治转圈断连、长会话慢、外网拉不动文件，还内置电脑副屏直控与画圈问 AI。</h3>
+<p>安装包仅 <strong>6.2 MiB</strong>（解压 <strong>8.2 MiB</strong>），不套重壳、冷启秒开；实打实解决连接不稳、长 Session 等待、外网传大文件、手机直开成果、现场拍录喂 AI 与<strong>手机秒变电脑实时副屏（多屏切换 / 触控板直控 / 红圈标注直发 AI / 语音控电脑 / 一键息屏锁屏）</strong>。免费开源、端到端加密、零遥测、不绑中转。</p>
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
@@ -21,7 +21,7 @@
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases">
     <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go-bslab/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
   </a>
-  <img src="https://img.shields.io/badge/APK-6.0%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.0 MB" />
+  <img src="https://img.shields.io/badge/APK-6.2%20MiB-34d399?style=for-the-badge" alt="APK Size 6.2 MiB" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-AGPL--3.0-f59e0b?style=for-the-badge" alt="AGPL-3.0" />
@@ -31,7 +31,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v1.2.8)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v1.2.14)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK" />
   </a>
   &nbsp;
   <a href="deploy/README.md">
@@ -42,6 +42,12 @@
 </div>
 
 ---
+
+## 1.2.14 新功能
+
+选择卡可以分组选、一起提交。聊天中可直接阅读 Markdown 和文本，支持导出完整会话和下载断点续传。输入框保留多行输入和草稿，打字时能看到更多对话。通知和桌面组件可以处理待办，按需开启鲸尾胶囊即可在其他应用上方查看进度。
+
+远程重启前，请先将[电脑端插件升级到 0.13.0 或以上版本](https://github.com/bslab-cn/dsh-quota-gemini-bslab/releases/tag/v0.13.0)。旧版可能在退出 DSH 后无法重新打开。首次使用时，请在能直接操作电脑的情况下确认重启和重连正常。
 
 ## 实机演示与截屏
 
@@ -67,7 +73,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 6. **看不到也控不了电脑屏幕**：需要核对电脑桌面窗口、随手点一下报错弹窗或把界面圈给 AI 改时，还得另外装远程桌面软件来回切；
 7. **现场素材不好喂给 AI**：想随手拍张照、录段视频或录段原声直接发给 AI 很别扭，还容易串会话。
 
-**DSH Muscle Go -bslab** 甩掉一切跨端重壳，纯原生重写，**整包仅 6.0 MB（解压 7.8 MB）**，只交付你掏出手机那一刻能直接感知的结果。
+**DSH Muscle Go -bslab** 甩掉一切跨端重壳，纯原生重写，**整包仅 6.2 MiB（解压 8.2 MiB）**，只交付你掏出手机那一刻能直接感知的结果。
 
 ---
 
@@ -75,7 +81,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 
 | 使用场景 | 常见跨端重壳的体验 | 换成 DSH Muscle Go -bslab 后的结果 |
 | :--- | :--- | :--- |
-| **1. 体积与启动** | 动辄 200–300 MB，冷启慢、内存吃紧 | **全功能 APK 仅 6.0 MB（解压 7.8 MB）**，比同类重壳小几十倍；点开即用，极低内存常驻 |
+| **1. 体积与启动** | 动辄 200–300 MB，冷启慢、内存吃紧 | **全功能 APK 仅 6.2 MiB（解压 8.2 MiB）**，比同类重壳小几十倍；点开即用，极低内存常驻 |
 | **2. 连接与切会话** | 切会话、切后台动不动一直转圈 | **秒连、稳在线，切回前台与切换会话直接接着干活**；局域网 / Tailscale / 自建中转随时切 |
 | **3. 打开长 Session** | 几十轮会话读取半天、干等或超时 | **长会话首屏秒开**，点开立刻能看最新回复、立刻发下一条指令，历史记录按需上翻 |
 | **4. 外网拉文件** | 外网/5G 下几乎不可用，动不动卡死 | **外网直接跑满你中转服务器的带宽上限（中转有多快就能拉多快）**，同 WiFi 自动无感切局域网满速；支持 50 MB 大文件并随时一键取消 |

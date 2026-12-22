@@ -61,21 +61,89 @@ data class WorkspaceBytesChunk(
     val bytes: ByteArray,
     val eof: Boolean,
     val totalBytes: Long?,
+    val version: String? = null,
+    val offset: Long? = null,
 ) {
     companion object {
-        fun parse(o: JSONObject?): WorkspaceBytesChunk {
-            val rawData = o?.opt("data")
-            val decoded = when (rawData) {
-                is String -> android.util.Base64.decode(rawData, android.util.Base64.DEFAULT)
-                is org.json.JSONArray -> ByteArray(rawData.length()) { rawData.optInt(it).toByte() }
-                else -> ByteArray(0)
+        fun parse(o: JSONObject?): WorkspaceBytesChunk = parseWithDecoder(o) { raw ->
+            android.util.Base64.decode(raw, android.util.Base64.DEFAULT)
+        }
+
+        internal fun parseWithDecoder(
+            o: JSONObject?,
+            decodeBase64: (String) -> ByteArray,
+        ): WorkspaceBytesChunk {
+            if (o == null) {
+                throw DownloadIntegrityException("电脑未返回文件数据块")
             }
-            val total = if (o != null && o.has("bytes") && !o.isNull("bytes")) o.optLong("bytes") else null
+            if (!o.has("data") || o.isNull("data")) {
+                throw DownloadIntegrityException("文件数据块缺少 data 字段")
+            }
+            val decoded = when (val rawData = o.opt("data")) {
+                is String -> try {
+                    decodeBase64(rawData)
+                } catch (e: IllegalArgumentException) {
+                    throw DownloadIntegrityException("文件数据块编码无效")
+                }
+                is org.json.JSONArray -> ByteArray(rawData.length()) { idx ->
+                    val v = rawData.opt(idx)
+                    if (v !is Number) {
+                        throw DownloadIntegrityException("文件字节数组包含非法元素")
+                    }
+                    val n = v.toInt()
+                    if (n !in 0..255 || n.toDouble() != v.toDouble()) {
+                        throw DownloadIntegrityException("文件字节数组取值越界")
+                    }
+                    n.toByte()
+                }
+                else -> throw DownloadIntegrityException("文件数据块格式不支持")
+            }
+            val total = parseNonNegativeLong(o, "bytes")
+            val offset = parseNonNegativeLong(o, "offset")
+            val version = extractOptionalVersion(o)
             return WorkspaceBytesChunk(
                 bytes = decoded,
-                eof = o?.optBoolean("eof") == true,
+                eof = o.optBoolean("eof") == true,
                 totalBytes = total,
+                version = version,
+                offset = offset,
             )
+        }
+
+        private fun parseNonNegativeLong(o: JSONObject, key: String): Long? {
+            if (!o.has(key) || o.isNull(key)) return null
+            val raw = o.opt(key)
+            val parsed = when (raw) {
+                is Number -> {
+                    val d = raw.toDouble()
+                    if (!d.isFinite() || d % 1.0 != 0.0 || d < 0.0 || d > Long.MAX_VALUE.toDouble()) {
+                        throw DownloadIntegrityException("文件总大小字段无效")
+                    }
+                    raw.toLong()
+                }
+                is String -> raw.trim().toLongOrNull()
+                    ?: throw DownloadIntegrityException("文件总大小字段无效")
+                else -> throw DownloadIntegrityException("文件总大小字段无效")
+            }
+            if (parsed < 0L) {
+                throw DownloadIntegrityException("文件总大小不能为负数")
+            }
+            return parsed
+        }
+
+        /**
+         * Reads optional version/freshness metadata ONLY if the host actually includes it;
+         * does not invent or require any new host protocol field.
+         */
+        private fun extractOptionalVersion(o: JSONObject): String? {
+            val candidates = listOf("sha256", "etag", "version", "revision", "mtimeMs", "mtime")
+            for (k in candidates) {
+                if (o.has(k) && !o.isNull(k)) {
+                    val v = o.opt(k)?.toString()?.trim().orEmpty()
+                    if (v.isNotEmpty()) return "$k:$v"
+                }
+            }
+            return null
         }
     }
 }
@@ -100,6 +168,31 @@ fun isLikelyTextPath(path: String): Boolean {
         ".ini", ".conf", ".env", ".properties", ".gradle", ".dart", ".swift", ".rb", ".php", ".log", ".svg",
     )
     return exts.any { lower.endsWith(it) } || !path.substringAfterLast('/').contains('.')
+}
+
+const val INLINE_TEXT_MAX_BYTES = 2L * 1024 * 1024
+const val INLINE_TEXT_PAGE_LINES = 400
+
+/** Downloaded files that open in the built-in reader. HTML and CSV stay with external apps. */
+fun opensInTextReader(path: String, bytes: Long): Boolean {
+    val name = path.substringAfterLast('/').lowercase()
+    if (bytes > INLINE_TEXT_MAX_BYTES || !name.contains('.')) return false
+    if (name.endsWith(".html") || name.endsWith(".csv") || name.endsWith(".svg")) return false
+    return isLikelyTextPath(name)
+}
+
+/** First [lineLimit] lines of an already downloaded text file. */
+fun localTextPage(path: String, fullText: String, bytes: Long, lineLimit: Int): WorkspaceFileText {
+    val all = if (fullText.isEmpty()) emptyList() else fullText.removePrefix("\uFEFF").lines()
+    val shown = all.take(lineLimit)
+    return WorkspaceFileText(
+        path = path,
+        text = shown.joinToString("\n"),
+        offset = 1,
+        lines = shown.size,
+        eof = shown.size >= all.size,
+        bytes = bytes,
+    )
 }
 
 fun guessMimeType(name: String): String {
@@ -137,11 +230,17 @@ fun guessMimeType(name: String): String {
 data class HistoryPage(
     val events: List<JSONObject>,
     val hasMore: Boolean,
+    val completeResponse: Boolean = true,
 ) {
     companion object {
         fun parse(o: JSONObject?): HistoryPage {
-            val events = o?.optJSONArray("records").objects().mapNotNull { it.optJSONObject("event") }
-            return HistoryPage(events = events, hasMore = o?.optBoolean("hasMore") == true)
+            val records = o?.optJSONArray("records")
+            val events = records.objects().mapNotNull { it.optJSONObject("event") }
+            return HistoryPage(
+                events = events,
+                hasMore = o?.optBoolean("hasMore") == true,
+                completeResponse = o?.opt("hasMore") is Boolean && records?.length() == events.size,
+            )
         }
     }
 }

@@ -105,6 +105,11 @@ fun DownloadProgressBanner(
                 )
                 val stats = download.statusText ?: buildString {
                     if (download.lanDirect) append("⚡ 局域网直连 · ")
+                    if (download.reusedBytes > 0L) {
+                        append("已续传 ")
+                        append(formatFileSize(download.reusedBytes))
+                        append(" · ")
+                    }
                     append(formatFileSize(download.received))
                     if (download.total != null && download.total > 0) {
                         val pct = ((download.received * 100L) / download.total).coerceIn(0, 100)
