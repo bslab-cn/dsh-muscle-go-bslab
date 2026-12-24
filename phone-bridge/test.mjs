@@ -332,49 +332,67 @@ test("MCP reports a clear error when the plugin socket is missing", async () => 
   }
 });
 
-test("resolveFastRoute strictly prefers deepseek-flash over heavier models", async () => {
+test("resolveFastRoute strictly prefers deepseek-flash and selects lowest supported reasoning effort", async () => {
   const fakeLlm = {
     async listProviders() {
       return [{ id: "agy" }, { id: "deepseek" }];
     },
     async listModels(pid) {
       if (pid === "agy") return [{ id: "gemini-4-neon" }, { id: "gemini-4-helium" }];
-      if (pid === "deepseek") return [{ id: "deepseek-chat" }, { id: "deepseek-flash" }];
+      if (pid === "deepseek") {
+        return [
+          { id: "deepseek-chat" },
+          { id: "deepseek-flash", reasoning: { efforts: [{ id: "low" }, { id: "high" }, { id: "max" }] } }
+        ];
+      }
       return [];
     }
   };
   const route = await resolveFastRoute(fakeLlm);
-  assert.deepEqual(route, { provider: "deepseek", model: "deepseek-flash" });
+  assert.deepEqual(route, { provider: "deepseek", model: "deepseek-flash", reasoningEffort: "low" });
 });
 
-test("voice_task runs direct DeepSeek Flash loop: open Alipay then close_app without workspace session", async () => {
+test("voice_task preserves reasoning block, replayState, provider/model source and role=tool across multi-step loop", async () => {
   const bridge = createBridge();
   const executed = [];
   let stepCall = 0;
+  const fakeReplay1 = { version: 1, response: { provider: "deepseek", model: "deepseek-flash" }, blocks: [{ type: "reasoning" }, { type: "tool-call" }] };
 
   const fakeLlm = {
     async listProviders() {
       return [{ id: "deepseek" }];
     },
     async listModels() {
-      return [{ id: "deepseek-flash" }];
+      return [{ id: "deepseek-flash", reasoning: { efforts: [{ id: "low" }, { id: "high" }] } }];
     },
     async *stream(opts) {
       stepCall++;
       assert.equal(opts.provider, "deepseek");
       assert.equal(opts.model, "deepseek-flash");
-      assert.equal(opts.reasoningEffort, undefined);
+      assert.equal(opts.reasoningEffort, "low");
+      assert.equal(opts.maxTokens, 2048);
       if (stepCall === 1) {
-        yield { type: "block-start", index: 0, blockType: "tool-call" };
+        yield { type: "block-start", index: 0, blockType: "reasoning" };
+        yield { type: "reasoning-delta", index: 0, text: "先打开同花顺" };
+        yield { type: "block-end", index: 0, block: { type: "reasoning", text: "先打开同花顺" } };
+        yield { type: "block-start", index: 1, blockType: "tool-call" };
         yield {
           type: "tool-call-delta",
-          index: 0,
+          index: 1,
           id: "tc-1",
           name: "phone_act",
-          argumentsDelta: JSON.stringify({ action: "launch_app", appName: "支付宝" })
+          argumentsDelta: JSON.stringify({ action: "launch_app", appName: "同花顺" })
         };
-        yield { type: "finish", reason: { kind: "tool-use" } };
+        yield { type: "finish", reason: { kind: "tool-calls" }, replayState: fakeReplay1 };
       } else if (stepCall === 2) {
+        const assistantMsg = opts.messages[opts.messages.length - 2];
+        assert.equal(assistantMsg.role, "assistant");
+        assert.equal(assistantMsg.source.provider, "deepseek");
+        assert.equal(assistantMsg.source.model, "deepseek-flash");
+        assert.deepEqual(assistantMsg.source.replayState, fakeReplay1);
+        assert.equal(assistantMsg.content[0].type, "reasoning");
+        assert.equal(assistantMsg.content[1].type, "tool-call");
+
         const lastMsg = opts.messages[opts.messages.length - 1];
         assert.equal(lastMsg.role, "tool");
         assert.equal(lastMsg.toolCallId, "tc-1");
@@ -383,21 +401,21 @@ test("voice_task runs direct DeepSeek Flash loop: open Alipay then close_app wit
         yield {
           type: "block-end",
           index: 0,
-          block: { type: "tool-call", id: "tc-2", name: "phone_act", arguments: JSON.stringify({ action: "close_app", observeAfter: false }) }
+          block: { type: "tool-call", id: "tc-2", name: "phone_act", arguments: JSON.stringify({ action: "click", nodeId: "n1" }) }
         };
-        yield { type: "finish", reason: { kind: "tool-use" } };
+        yield { type: "finish", reason: { kind: "tool-calls" } };
       } else {
         yield {
           type: "block-end",
           index: 0,
-          block: { type: "tool-call", id: "tc-3", name: "phone_done", arguments: JSON.stringify({ summary: "已打开并关闭支付宝" }) }
+          block: { type: "tool-call", id: "tc-3", name: "phone_done", arguments: JSON.stringify({ summary: "已打开同花顺第一只股票：贵州茅台" }) }
         };
-        yield { type: "finish", reason: { kind: "tool-use" } };
+        yield { type: "finish", reason: { kind: "tool-calls" } };
       }
     }
   };
 
-  const agent = createVoiceAgent({ bridge, getLlm: () => fakeLlm });
+  const agent = createVoiceAgent({ bridge, getLlm: () => fakeLlm, launchRetryWaitMs: 0 });
 
   // Fake phone polling loop
   const notified = [];
@@ -420,9 +438,13 @@ test("voice_task runs direct DeepSeek Flash loop: open Alipay then close_app wit
           ok: true,
           data: {
             action: "launch_app",
-            package: "com.eg.android.AlipayGphone",
+            package: "com.hexin.plat.android",
             done: true,
-            observation: { package: "com.eg.android.AlipayGphone", nodes: [{ id: "n1", text: "扫一扫", clickable: true, bounds: [0, 0, 100, 100] }] }
+            observation: {
+              package: "com.hexin.plat.android",
+              screen: [1260, 2800],
+              nodes: [{ id: "n1", text: "贵州茅台 | 600519 | 1520.00", clickable: true, bounds: [0, 300, 1260, 440] }]
+            }
           }
         }, agent);
       } else {
@@ -432,24 +454,26 @@ test("voice_task runs direct DeepSeek Flash loop: open Alipay then close_app wit
   })();
 
   try {
-    const start = await handlePhoneAction(bridge, { action: "voice_task", text: "打开支付宝再关上", currentPackage: "com.bbk.launcher2" }, agent);
+    const start = await handlePhoneAction(bridge, { action: "voice_task", text: "打开同花顺点第一只股票", currentPackage: "com.bbk.launcher2" }, agent);
     assert.equal(start.ok, true);
     assert.equal(start.status, "started");
-    assert.deepEqual(start.route, { provider: "deepseek", model: "deepseek-flash" });
+    assert.deepEqual(start.route, { provider: "deepseek", model: "deepseek-flash", reasoningEffort: "low" });
 
     const finished = await agent.waitActive();
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(finished.status, "done");
-    assert.equal(finished.reply, "已打开并关闭支付宝");
+    assert.equal(finished.reply, "已打开同花顺第一只股票：贵州茅台");
     assert.equal(executed.length, 2);
     assert.equal(executed[0].action, "launch_app");
-    assert.equal(executed[0].appName, "支付宝");
+    assert.equal(executed[0].appName, "同花顺");
     assert.equal(executed[0].observeDelayMs, 1500);
     assert.equal(executed[0].maxNodes, 100);
-    assert.equal(executed[1].action, "close_app");
+    assert.equal(executed[1].action, "click");
+    assert.equal(executed[1].nodeId, "n1");
     assert.equal(notified.length, 1);
-    assert.equal(notified[0].text, "已打开并关闭支付宝");
-    assert.equal(compactObservation({ package: "p", nodes: [{ id: "n1", text: "hi", clickable: true, bounds: [1, 2, 3, 4] }] }).nodes[0].f, "c");
+    assert.equal(notified[0].text, "已打开同花顺第一只股票：贵州茅台");
+    assert.equal(finished.trace.length, 3);
+    assert.deepEqual(compactObservation({ package: "p", screen: [1080, 2400], nodes: [{ id: "n1", text: "hi", clickable: true, bounds: [1, 2, 3, 4] }] }).screen, [1080, 2400]);
   } finally {
     running = false;
     await phone;

@@ -52,6 +52,7 @@ object PhoneControlBridge {
     const val ACTION_EMERGENCY_STOP = "com.bslab.dshmuscle.phone.EMERGENCY_STOP"
     const val ACTION_CONFIRM_ALLOW = "com.bslab.dshmuscle.phone.CONFIRM_ALLOW"
     const val ACTION_CONFIRM_DENY = "com.bslab.dshmuscle.phone.CONFIRM_DENY"
+    const val ACTION_TOGGLE_OVERLAY = "com.bslab.dshmuscle.phone.TOGGLE_OVERLAY"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var appContext: Context? = null
@@ -112,10 +113,35 @@ object PhoneControlBridge {
 
     fun isOverlayPermissionGranted(context: Context): Boolean = Settings.canDrawOverlays(context)
 
+    fun isOverlayVisibleSetting(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_OVERLAY_ENABLED, false)
+
     fun setOverlayEnabled(enabled: Boolean) {
         prefs()?.edit()?.putBoolean(KEY_OVERLAY_ENABLED, enabled)?.apply()
         _ui.update { it.copy(overlayEnabled = enabled) }
         syncOverlayService()
+        appContext?.let { PhoneVoiceOverlayTileService.requestRefresh(it) }
+    }
+
+    /** 通知栏按钮或系统下拉快捷磁贴一键显示/隐藏悬浮球；隐藏悬浮球不会停掉后台控机保活。 */
+    fun toggleOverlayFromSystem(context: Context) {
+        val app = context.applicationContext
+        if (appContext == null) appContext = app
+        val next = !isOverlayVisibleSetting(app)
+        if (next && !Settings.canDrawOverlays(app)) {
+            runCatching {
+                app.startActivity(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${app.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+            return
+        }
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_OVERLAY_ENABLED, next).apply()
+        _ui.update { it.copy(overlayEnabled = next) }
+        syncOverlayService()
+        PhoneVoiceOverlayTileService.requestRefresh(app)
     }
 
     /** 控机待命（后台保活）或悬浮球开启且已授权时，保证前台服务在跑；否则停掉。 */
@@ -322,10 +348,12 @@ object PhoneControlBridge {
                 val svc = PhoneControlAccessibilityService.instance
                 val localAction = PhoneLocalVoiceRouter.match(text, svc?.currentPackage())
                 if (localAction != null && svc != null) {
-                    handleLocalVoiceAction(svc, text, localAction)
-                    delay(VOICE_RESET_MS)
-                    setVoice(VoiceOrbPhase.IDLE)
-                    return@launch
+                    val handledLocally = handleLocalVoiceAction(svc, text, localAction)
+                    if (handledLocally) {
+                        delay(VOICE_RESET_MS)
+                        setVoice(VoiceOrbPhase.IDLE)
+                        return@launch
+                    }
                 }
                 val sid = sessionProvider()
                 val result = if (sid.isNullOrBlank()) {
@@ -354,7 +382,7 @@ object PhoneControlBridge {
         svc: PhoneControlAccessibilityService,
         spokenText: String,
         action: LocalVoiceAction,
-    ) {
+    ): Boolean {
         when (action) {
             LocalVoiceAction.EmergencyStop -> {
                 emergencyStop("voice")
@@ -369,10 +397,13 @@ object PhoneControlBridge {
                     if (!action.packageName.isNullOrBlank()) put("packageName", action.packageName)
                     put("appName", action.appName)
                 }
-                runCatching { svc.act("launch_app", params) }.fold(
-                    onSuccess = { setVoice(VoiceOrbPhase.DISPATCHED, "已打开：${action.appName}") },
-                    onFailure = { setVoice(VoiceOrbPhase.ERROR, TextLocalization.localizeThrowable(it, "打开失败").take(30)) },
-                )
+                val r = runCatching { svc.act("launch_app", params) }
+                if (r.isSuccess) {
+                    setVoice(VoiceOrbPhase.DISPATCHED, "已打开：${action.appName}")
+                } else {
+                    // 端侧找不到（可能是口语简称、泛称如「炒股软件」或语音错字）：自动升级交给电脑端 AI 对照已装应用清单挑选
+                    return false
+                }
             }
             is LocalVoiceAction.DualInstancePick -> {
                 val targetKey = if (action.side == "left") ":id/main" else ":id/clone"
@@ -399,6 +430,7 @@ object PhoneControlBridge {
                 )
             }
         }
+        return true
     }
 
     private suspend fun execLocalNav(svc: PhoneControlAccessibilityService, navAction: String, spokenText: String) {
@@ -417,6 +449,7 @@ object PhoneControlBridge {
             cmd.payload.optBoolean("includeScreenshot", false),
             cmd.payload.optInt("maxNodes", PhoneControlProtocol.DEFAULT_MAX_NODES),
         )
+        "list_apps" -> svc.listAppsJson(cmd.payload.optInt("limit", 100))
         "act" -> {
             val action = cmd.payload.optString("action").ifBlank { cmd.payload.optString("type") }
             val params = cmd.payload.optJSONObject("params") ?: cmd.payload
@@ -593,6 +626,7 @@ class PhoneControlReceiver : BroadcastReceiver() {
             PhoneControlBridge.ACTION_EMERGENCY_STOP -> PhoneControlBridge.emergencyStop("user")
             PhoneControlBridge.ACTION_CONFIRM_ALLOW -> PhoneControlBridge.resolveConfirmation(true)
             PhoneControlBridge.ACTION_CONFIRM_DENY -> PhoneControlBridge.resolveConfirmation(false)
+            PhoneControlBridge.ACTION_TOGGLE_OVERLAY -> PhoneControlBridge.toggleOverlayFromSystem(context)
         }
     }
 }

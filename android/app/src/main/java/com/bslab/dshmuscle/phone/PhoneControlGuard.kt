@@ -43,14 +43,20 @@ object PhoneControlGuard {
         "com.android.permissioncontroller",
     )
 
-    /** 目标控件文字命中即拦截。 */
+    /** 目标操作按钮命中即拦截（短控件名）。 */
     private val targetRiskKeywords = listOf(
         "确认支付", "立即支付", "立即付款", "确认转账", "支付", "付款", "转账", "收银台",
         "红包", "提现", "删除", "清空", "卸载", "格式化", "恢复出厂", "允许所有权限",
     )
 
-    /** 当前屏幕出现这些强信号时，任何点击都需要确认。 */
-    private val screenRiskKeywords = listOf("收银台", "确认支付", "立即支付", "确认转账", "提现", "恢复出厂", "允许所有权限")
+    /** 聚合列表条目（如短信/微信聊天/行情行）点开仅查看详情，只拦截明确强执行动词，避免误杀「微信支付通知」「提现提醒」等。 */
+    private val strongTargetRiskKeywords = listOf(
+        "确认支付", "立即支付", "立即付款", "确认转账", "确认收款", "确认下单", "市价委托",
+        "删除聊天", "确认删除", "卸载", "格式化", "恢复出厂", "允许所有权限",
+    )
+
+    /** 当前屏幕出现这些强收银台/破坏性信号时，任何点击都需要确认（不包含短信/账单里常见的泛词「提现」）。 */
+    private val screenRiskKeywords = listOf("收银台", "确认支付", "立即支付", "确认转账", "请输入支付密码", "恢复出厂", "允许所有权限")
 
     /** 微信：目标按钮本身带资金/删除关键词即拦截。 */
     private val wechatTargetRiskKeywords = listOf(
@@ -66,11 +72,20 @@ object PhoneControlGuard {
 
     private val sendLabels = setOf("发送", "send", "Send", "SEND")
 
+    private fun isSmsPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower.contains(".mms") || lower.contains("messaging") || lower.contains(".sms") || lower == "com.vivo.message"
+    }
+
+    private fun isAggregatedListEntry(target: String): Boolean =
+        target.contains(" | ") || target.length > 14
+
     fun evaluate(input: GuardInput): GuardDecision {
         val action = input.action
         if (action !in interactiveActions) return allow()
         val pkg = input.packageName.orEmpty()
         val target = input.targetText.orEmpty().trim()
+        val listEntry = isAggregatedListEntry(target)
 
         if (isPaymentPackage(pkg)) return block("支付/银行类应用：$pkg")
         if (systemPermissionPackages.any { pkg.equals(it, ignoreCase = true) }) {
@@ -79,7 +94,8 @@ object PhoneControlGuard {
 
         if (pkg in officePackages) {
             if (pkg == "com.tencent.mm") {
-                val targetHit = wechatTargetRiskKeywords.firstOrNull { target.contains(it) }
+                val keywords = if (listEntry) strongTargetRiskKeywords else wechatTargetRiskKeywords
+                val targetHit = keywords.firstOrNull { target.contains(it) }
                 if (targetHit != null) return block("微信资金/删除操作：$targetHit")
                 val screenHit = wechatScreenStrongSignals.firstOrNull { k -> input.screenTexts.any { it.contains(k) } }
                 if (screenHit != null) return block("微信收银台/转账/红包界面：$screenHit")
@@ -91,11 +107,14 @@ object PhoneControlGuard {
             }
         }
 
-        val targetHit = targetRiskKeywords.firstOrNull { target.contains(it) }
+        val keywords = if (listEntry) strongTargetRiskKeywords else targetRiskKeywords
+        val targetHit = keywords.firstOrNull { target.contains(it) }
         if (targetHit != null) return block("高危按钮：$targetHit")
 
-        val screenHit = screenRiskKeywords.firstOrNull { k -> input.screenTexts.any { it.contains(k) } }
-        if (screenHit != null) return block("当前界面涉及：$screenHit")
+        if (!isSmsPackage(pkg)) {
+            val screenHit = screenRiskKeywords.firstOrNull { k -> input.screenTexts.any { it.contains(k) } }
+            if (screenHit != null) return block("当前界面涉及：$screenHit")
+        }
 
         return allow()
     }

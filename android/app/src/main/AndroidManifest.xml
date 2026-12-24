@@ -85,6 +85,16 @@
                 android:value="Keeps phone-control bridge alive and shows the user-enabled floating voice control orb" />
         </service>
         <service
+            android:name=".phone.PhoneVoiceOverlayTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat"
+            android:label="AI 语音球"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
             android:name=".UpdateCheckJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
@@ -118,6 +128,7 @@
                 <action android:name="com.bslab.dshmuscle.phone.EMERGENCY_STOP" />
                 <action android:name="com.bslab.dshmuscle.phone.CONFIRM_ALLOW" />
                 <action android:name="com.bslab.dshmuscle.phone.CONFIRM_DENY" />
+                <action android:name="com.bslab.dshmuscle.phone.TOGGLE_OVERLAY" />
             </intent-filter>
         </receiver>
         <activity

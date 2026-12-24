@@ -91,6 +91,9 @@ class PhoneLocalVoiceRouterTest {
         assertNull(PhoneLocalVoiceRouter.match("打开支付宝然后看看余额"))
         assertNull(PhoneLocalVoiceRouter.match("打开一个超级长名字的应用程序"))
         assertNull(PhoneLocalVoiceRouter.match("打开小红书，看推荐"))
+        assertNull(PhoneLocalVoiceRouter.match("打开短信进第一条"))
+        assertNull(PhoneLocalVoiceRouter.match("打开同花顺把第一只打开"))
+        assertNull(PhoneLocalVoiceRouter.match("打开微信并关掉"))
         assertNull(PhoneLocalVoiceRouter.match("   。！？  "))
     }
 }

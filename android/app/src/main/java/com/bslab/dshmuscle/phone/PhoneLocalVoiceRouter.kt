@@ -81,12 +81,16 @@ object PhoneLocalVoiceRouter {
 
     private val CLAUSE_MARKERS = listOf(
         "给", "帮", "查", "发", "搜", "点", "买", "看", "问", "说", "找",
+        "把", "并", "后", "进", "选", "关", "退", "停", "等", "读", "播", "滑", "翻",
         "，", ",", "然后", "再",
     )
 
     private val APP_PACKAGE_MAP: Map<String, String?> = mapOf(
         "微信" to "com.tencent.mm",
         "支付宝" to "com.eg.android.AlipayGphone",
+        "同花顺" to "com.hexin.plat.android",
+        "短信" to null,
+        "信息" to null,
         "淘宝" to "com.taobao.taobao",
         "抖音" to "com.ss.android.ugc.aweme",
         "美团" to "com.sankuai.meituan",

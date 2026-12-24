@@ -3,6 +3,7 @@ package com.bslab.dshmuscle.phone
 import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -92,37 +93,57 @@ class PhoneVoiceOverlayService : Service() {
 
     // ---- 前台保活通知 ----
 
-    private fun enterForeground() {
-        val nm = getSystemService(NotificationManager::class.java)
-        if (nm?.getNotificationChannel(CHANNEL_ID) == null) {
-            nm?.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "AI 控机后台保活", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "保持控机桥接在后台运行，并可一键急停"
-                    setShowBadge(false)
-                },
-            )
-        }
+    private var lastNotificationOrbVisible: Boolean? = null
+
+    private fun buildKeepAliveNotification(orbVisible: Boolean): Notification {
         val stop = PendingIntent.getBroadcast(
             this, 11, Intent(PhoneControlBridge.ACTION_EMERGENCY_STOP).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val toggleOrb = PendingIntent.getBroadcast(
+            this, 13, Intent(PhoneControlBridge.ACTION_TOGGLE_OVERLAY).setPackage(packageName),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val open = PendingIntent.getActivity(
             this, 12, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val n = NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("AI 控机后台运行中")
-            .setContentText("切到其他应用时仍可被电脑端 AI 操作，随时可急停")
+            .setContentText(
+                if (orbVisible) "悬浮语音球显示中，不需要时可点下方「隐藏悬浮球」"
+                else "悬浮语音球已隐藏（后台控机仍在线），需要时点「显示悬浮球」",
+            )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(open)
+            .addAction(0, if (orbVisible) "隐藏悬浮球" else "显示悬浮球", toggleOrb)
             .addAction(0, "急停", stop)
             .build()
+    }
+
+    private fun enterForeground() {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm?.getNotificationChannel(CHANNEL_ID) == null) {
+            nm?.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "AI 控机后台保活", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "保持控机桥接在后台运行，并可一键显示/隐藏悬浮球或急停"
+                    setShowBadge(false)
+                },
+            )
+        }
+        val orbVisible = PhoneControlBridge.ui.value.overlayEnabled && Settings.canDrawOverlays(this)
+        lastNotificationOrbVisible = orbVisible
         val started = runCatching {
-            ServiceCompat.startForeground(this, NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                buildKeepAliveNotification(orbVisible),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
         }
         if (started.isFailure) stopSelf()
     }
@@ -135,6 +156,12 @@ class PhoneVoiceOverlayService : Service() {
 
     private fun render(ui: PhoneControlUi) {
         val canShow = ui.overlayEnabled && Settings.canDrawOverlays(this)
+        if (lastNotificationOrbVisible != canShow) {
+            lastNotificationOrbVisible = canShow
+            runCatching {
+                getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildKeepAliveNotification(canShow))
+            }
+        }
         if (!canShow) {
             removeOrb()
             return

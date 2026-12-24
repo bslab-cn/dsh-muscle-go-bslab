@@ -75,4 +75,19 @@ class PhoneControlGuardTest {
     @Test fun permissionDialogBlocked() {
         assertTrue(click("com.google.android.permissioncontroller", "允许").needsConfirm)
     }
+
+    @Test fun aggregatedListEntriesAndSmsNotificationsNotFalseBlocked() {
+        // 微信聊天列表第一条恰好是微信支付/红包提醒，点开查看详情不应误拦
+        assertEquals(
+            GuardRisk.ALLOW,
+            click("com.tencent.mm", "微信支付 | 您已支付 12.00 元 | 14:20", listOf("微信", "通讯录")).risk,
+        )
+        // 短信列表里存在银行提现/支付提醒短信时，打开第一条短信不应误拦
+        assertEquals(
+            GuardRisk.ALLOW,
+            click("com.android.mms", "10086 | 您本月话费余额 82.5 元 | 14:10", listOf("收银台提醒", "提现已到账")).risk,
+        )
+        // 短信内直接点高危短按钮「删除」仍必须拦截
+        assertTrue(click("com.android.mms", "删除").needsConfirm)
+    }
 }

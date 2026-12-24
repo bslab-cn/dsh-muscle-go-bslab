@@ -12,6 +12,7 @@ import android.util.Base64
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
@@ -63,10 +64,19 @@ class PhoneControlAccessibilityService : AccessibilityService() {
 
     // ---- observe ----
 
+    private fun activeRoot(): AccessibilityNodeInfo? {
+        rootInActiveWindow?.let { return it }
+        return runCatching {
+            windows?.lastOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root != null }?.root
+        }.getOrNull()
+    }
+
     suspend fun observe(includeScreenshot: Boolean, maxNodes: Int): JSONObject {
         val limit = PhoneControlProtocol.clampMaxNodes(maxNodes)
-        val root = rootInActiveWindow
+        val dm = resources.displayMetrics
+        val root = activeRoot()
         val out = JSONObject()
+        out.put("screen", JSONArray().put(dm.widthPixels).put(dm.heightPixels))
         val nodes = JSONArray()
         var truncated = false
         clearNodeCache()
@@ -74,7 +84,6 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             out.put("package", lastPackage ?: JSONObject.NULL)
             out.put("nodes", nodes).put("truncated", false).put("error", "当前窗口不可读取")
         } else {
-            val dm = resources.displayMetrics
             val screenArea = dm.widthPixels.toLong().coerceAtLeast(1L) * dm.heightPixels.toLong().coerceAtLeast(1L)
             var counter = 0
             fun walk(n: AccessibilityNodeInfo, depth: Int) {
@@ -85,13 +94,13 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                     val area = r.width().toLong().coerceAtLeast(0L) * r.height().toLong().coerceAtLeast(0L)
                     // 复合可点击卡片（如短信条目、股票行）：外层 clickable，文字在子节点里，直接聚合为单个可点节点
                     if (!pw && n.isClickable && !n.isEditable && !n.isScrollable &&
-                        n.childCount > 0 && area > 0L && area < screenArea / 2L &&
-                        !hasInteractiveDescendant(n, 0)
+                        n.childCount > 0 && area > 0L && area < screenArea / 2L
                     ) {
+                        val hasInnerInteractive = hasInteractiveDescendant(n, 0)
                         val parts = ArrayList<String>(8)
                         collectSubtreeLabels(n, parts, 0)
                         val merged = PhoneControlProtocol.aggregateCardLabels(parts, maxLen = 96)
-                        if (merged.isNotEmpty() || !n.viewIdResourceName.isNullOrBlank()) {
+                        if (merged.isNotEmpty() || (!hasInnerInteractive && !n.viewIdResourceName.isNullOrBlank())) {
                             if (counter >= limit) {
                                 truncated = true
                                 return
@@ -104,13 +113,12 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                             )
                             nodes.put(json)
                             synchronized(nodeCache) { nodeCache["n$counter"] = AccessibilityNodeInfo.obtain(n) }
-                            return
+                            if (!hasInnerInteractive) return
                         }
                     }
                     if (PhoneControlProtocol.shouldKeepNode(n.text, n.contentDescription, n.isClickable, n.isEditable, n.isScrollable, pw)) {
                         val hasLabel = !n.text.isNullOrBlank() || !n.contentDescription.isNullOrBlank()
                         val meaningfulId = PhoneControlProtocol.isMeaningfulViewId(n.viewIdResourceName)
-                        // 过滤既无文字又非输入/滚动且无语义 ID 的空壳 clickable 容器，把节点名额留给正文列表
                         val skipEmptyShell = !hasLabel && !pw && !n.isEditable && !n.isScrollable && !meaningfulId
                         if (!skipEmptyShell) {
                             if (counter >= limit) {
@@ -198,12 +206,20 @@ class PhoneControlAccessibilityService : AccessibilityService() {
     /** 供护栏评估：当前包名、目标控件文字与屏幕可见文字。 */
     fun guardInput(action: String, params: JSONObject): GuardInput {
         val node = params.optString("nodeId").takeIf { it.isNotBlank() }?.let { synchronized(nodeCache) { nodeCache[it] } }
-        var target = node?.let { listOfNotNull(it.text?.toString(), it.contentDescription?.toString()).joinToString(" ") }
+        var target = node?.let { n ->
+            val direct = listOfNotNull(n.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }, n.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() })
+                .joinToString(" ")
+            if (direct.isNotBlank()) direct else {
+                val sub = ArrayList<String>(6)
+                collectSubtreeLabels(n, sub, 0)
+                PhoneControlProtocol.aggregateCardLabels(sub, maxLen = 80)
+            }
+        }
         if (target.isNullOrBlank() && action == "launch_app") {
             target = params.optString("packageName").ifBlank { params.optString("appName") }
         }
         val screen = ArrayList<String>()
-        rootInActiveWindow?.let { collectTexts(it, screen, 0) }
+        activeRoot()?.let { collectTexts(it, screen, 0) }
         return GuardInput(action, currentPackage(), target, screen, params.optString("text").takeIf { it.isNotBlank() })
     }
 
@@ -226,12 +242,14 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                 val nodeId = params.optString("nodeId")
                 if (nodeId.isNotBlank()) {
                     val node = synchronized(nodeCache) { nodeCache[nodeId] } ?: error("找不到节点 $nodeId，请先重新 observe")
+                    runCatching { node.refresh() }
                     val label = node.text?.toString() ?: node.contentDescription?.toString() ?: nodeId
                     PhoneControlBridge.postStatus(if (long) "AI 正在长按 $label" else "AI 正在点击 $label")
-                    val acted = if (!long && node.isEnabled) {
-                        node.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
-                            clickCenter(node, long)
-                    } else clickCenter(node, long)
+                    val acted = if (!long) {
+                        tryClickNodeOrAncestor(node) || clickCenter(node, false)
+                    } else {
+                        clickCenter(node, true)
+                    }
                     if (!acted) error("点击未生效")
                 } else {
                     if (!params.has("x") || !params.has("y")) error("缺少 nodeId 或 x/y")
@@ -306,7 +324,28 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun tryClickNodeOrAncestor(node: AccessibilityNodeInfo): Boolean {
+        if (node.isEnabled && node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        val dm = resources.displayMetrics
+        val maxArea = dm.widthPixels.toLong().coerceAtLeast(1L) * dm.heightPixels.toLong().coerceAtLeast(1L) / 2L
+        var cur = runCatching { node.parent }.getOrNull()
+        var hops = 0
+        while (cur != null && hops < 3) {
+            val r = Rect().also { cur.getBoundsInScreen(it) }
+            val area = r.width().toLong().coerceAtLeast(0L) * r.height().toLong().coerceAtLeast(0L)
+            if (cur.isEnabled && cur.isClickable && area in 1L..maxArea) {
+                if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            }
+            cur = runCatching { cur.parent }.getOrNull()
+            hops++
+        }
+        return false
+    }
+
     private suspend fun clickCenter(node: AccessibilityNodeInfo, long: Boolean): Boolean {
+        runCatching { node.refresh() }
         val r = Rect().also { node.getBoundsInScreen(it) }
         if (r.width() <= 0 || r.height() <= 0) return false
         return gesture(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), if (long) 600 else 60)
@@ -337,12 +376,44 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             if (!accepted && cont.isActive) cont.resume(false)
         }
 
+    fun listInstalledApps(limit: Int = 120): List<InstalledApp> {
+        val pm = packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val infos = runCatching { pm.queryIntentActivities(launcher, 0) }.getOrDefault(emptyList())
+        return infos.asSequence()
+            .mapNotNull { info ->
+                val pkg = info.activityInfo?.packageName?.trim().orEmpty()
+                if (pkg.isEmpty() || pkg == packageName) return@mapNotNull null
+                val label = runCatching { info.loadLabel(pm).toString().trim() }.getOrDefault("")
+                InstalledApp(label = label.ifEmpty { pkg }, packageName = pkg)
+            }
+            .distinctBy { it.packageName }
+            .sortedBy { it.label }
+            .take(limit.coerceIn(1, 200))
+            .toList()
+    }
+
+    fun listAppsJson(limit: Int = 100): JSONObject {
+        val apps = listInstalledApps(limit)
+        val arr = JSONArray()
+        for (app in apps) {
+            arr.put(JSONObject().put("name", app.label).put("package", app.packageName))
+        }
+        return JSONObject().put("count", apps.size).put("apps", arr)
+    }
+
     private fun launchApp(pkgArg: String, appName: String): String {
         val pm = packageManager
         var pkg = pkgArg.takeIf { it.isNotBlank() }
         if (pkg == null || pm.getLaunchIntentForPackage(pkg) == null) {
             val query = appName.ifBlank { pkgArg }
-            pkg = resolvePackageByName(query) ?: error("未找到应用：$query")
+            val installed = listInstalledApps(200)
+            pkg = PhoneAppMatcher.match(query, installed)?.packageName
+                ?: resolvePackageByName(query)
+                ?: run {
+                    val hint = PhoneAppMatcher.formatInstalledSummary(installed, limit = 60)
+                    error("未找到应用：$query。手机已装应用：$hint")
+                }
         }
         val intent = pm.getLaunchIntentForPackage(pkg) ?: error("应用无可启动入口：$pkg")
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -360,27 +431,45 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         }
         PhoneControlBridge.postStatus("AI 正在关闭当前应用")
         if (!performGlobalAction(GLOBAL_ACTION_RECENTS)) error("打开最近任务失败")
-        delay(450)
+        delay(550)
         val dm = resources.displayMetrics
         val w = dm.widthPixels.toFloat().coerceAtLeast(360f)
         val h = dm.heightPixels.toFloat().coerceAtLeast(640f)
-        val swiped = gesture(w * 0.5f, h * 0.58f, w * 0.5f, h * 0.14f, 220)
+        val swiped = gesture(w * 0.5f, h * 0.62f, w * 0.5f, h * 0.10f, 200)
         if (!swiped) error("划掉当前应用失败")
-        delay(300)
+        delay(350)
         performGlobalAction(GLOBAL_ACTION_HOME)
         return pkg to false
     }
 
     private fun resolvePackageByName(name: String): String? {
-        if (name.isBlank()) return null
-        KNOWN_APPS.entries.firstOrNull { name.contains(it.key, ignoreCase = true) }?.value?.let { p ->
-            if (packageManager.getLaunchIntentForPackage(p) != null) return p
+        val clean = name.trim()
+        if (clean.isBlank()) return null
+        val pm = packageManager
+        KNOWN_APPS.entries.firstOrNull { clean.contains(it.key, ignoreCase = true) }?.value?.let { p ->
+            if (pm.getLaunchIntentForPackage(p) != null) return p
+        }
+        val aliasCandidates = APP_ALIASES.entries
+            .firstOrNull { clean.equals(it.key, ignoreCase = true) || clean.contains(it.key, ignoreCase = true) }
+            ?.value.orEmpty()
+        for (cand in aliasCandidates) {
+            if (cand.contains('.') && pm.getLaunchIntentForPackage(cand) != null) return cand
         }
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val infos = packageManager.queryIntentActivities(launcher, 0)
-        val exact = infos.firstOrNull { it.loadLabel(packageManager).toString().equals(name, ignoreCase = true) }
-        val fuzzy = exact ?: infos.firstOrNull { it.loadLabel(packageManager).toString().contains(name, ignoreCase = true) }
-        return fuzzy?.activityInfo?.packageName
+        val infos = pm.queryIntentActivities(launcher, 0)
+        val searchTerms = buildList {
+            add(clean)
+            aliasCandidates.filterNot { it.contains('.') }.forEach(::add)
+        }
+        for (term in searchTerms) {
+            infos.firstOrNull { it.loadLabel(pm).toString().equals(term, ignoreCase = true) }
+                ?.activityInfo?.packageName?.let { return it }
+        }
+        for (term in searchTerms) {
+            infos.firstOrNull { it.loadLabel(pm).toString().contains(term, ignoreCase = true) }
+                ?.activityInfo?.packageName?.let { return it }
+        }
+        return null
     }
 
     companion object {
@@ -395,7 +484,29 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             "QQ" to "com.tencent.mobileqq",
             "WPS" to "cn.wps.moffice_eng",
             "支付宝" to "com.eg.android.AlipayGphone",
+            "同花顺" to "com.hexin.plat.android",
+            "淘宝" to "com.taobao.taobao",
+            "抖音" to "com.ss.android.ugc.aweme",
+            "美团" to "com.sankuai.meituan",
+            "高德" to "com.autonavi.minimap",
+            "小红书" to "com.xingin.xhs",
+            "哔哩哔哩" to "tv.danmaku.bili",
+            "B站" to "tv.danmaku.bili",
             "设置" to "com.android.settings",
+        )
+
+        /** 常见口语称呼到真实应用名/系统包名映射（如 vivo 上「短信」实际叫「信息」）。 */
+        val APP_ALIASES: Map<String, List<String>> = mapOf(
+            "短信" to listOf("com.android.mms", "com.vivo.message", "com.google.android.apps.messaging", "信息", "短信", "消息"),
+            "信息" to listOf("com.android.mms", "com.vivo.message", "com.google.android.apps.messaging", "信息", "短信"),
+            "电话" to listOf("电话", "拨号"),
+            "通讯录" to listOf("联系人", "通讯录"),
+            "相册" to listOf("相册", "图库"),
+            "图库" to listOf("相册", "图库"),
+            "浏览器" to listOf("com.vivo.browser", "com.android.browser", "浏览器", "Chrome"),
+            "同花顺" to listOf("com.hexin.plat.android", "同花顺"),
+            "东方财富" to listOf("com.eastmoney.android.berlin", "东方财富"),
+            "雪球" to listOf("com.xueqiu.android", "雪球"),
         )
     }
 }

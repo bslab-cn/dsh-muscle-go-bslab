@@ -142,6 +142,10 @@ export async function startBridgeServer(bridge, socketPath = defaultSocketPath()
   try {
     fs.chmodSync(socketPath, 0o600);
   } catch {}
+  let ownedIno = null;
+  try {
+    ownedIno = fs.statSync(socketPath).ino;
+  } catch {}
   let closed = false;
   return {
     server,
@@ -152,7 +156,9 @@ export async function startBridgeServer(bridge, socketPath = defaultSocketPath()
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(() => resolve()));
       try {
-        fs.unlinkSync(socketPath);
+        if (ownedIno === null || fs.statSync(socketPath).ino === ownedIno) {
+          fs.unlinkSync(socketPath);
+        }
       } catch {}
     }
   };

@@ -1232,7 +1232,7 @@ private fun PhoneOverlayToggleRow(p: Palette, enabled: Boolean) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("全局悬浮语音球（按住说话松手直发）", style = MaterialTheme.typography.bodyMedium, color = p.text)
-            Text("在任意应用上按住圆球说话，松手自动识别并发给电脑端 AI", style = MaterialTheme.typography.labelMedium, color = p.muted)
+            Text("不用时可在通知栏或系统下拉快捷磁贴「AI 语音球」一键隐藏/呼出（隐藏后后台控机仍在线）", style = MaterialTheme.typography.labelMedium, color = p.muted)
         }
         Spacer(Modifier.width(10.dp))
         Switch(
