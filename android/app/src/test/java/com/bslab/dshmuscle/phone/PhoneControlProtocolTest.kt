@@ -165,5 +165,20 @@ class PhoneControlProtocolTest {
         val parsed = JSONObject(safe.removePrefix("/phone-bridge "))
         assertTrue(parsed.getBoolean("ok"))
         assertEquals(fakeB64, parsed.getJSONObject("data").getString("screenshotBase64"))
+
+        // 分片后每一条命令行严格 <= 1850（远低于 ds-harness-remote 的 2048 字符硬上限），且重组后逐字节一致
+        val chunks = PhoneControlProtocol.buildChunkedSafeResults("cmd_shot", true, payload)
+        assertTrue(chunks.size > 10)
+        val joined = StringBuilder()
+        chunks.forEachIndexed { idx, line ->
+            assertTrue("chunk $idx length=${line.length} must be <= 1850", line.length <= PhoneControlProtocol.MAX_SINGLE_COMMAND_CHARS)
+            val obj = JSONObject(line.removePrefix("/phone-bridge "))
+            assertEquals("result_chunk", obj.getString("action"))
+            assertEquals(idx, obj.getInt("seq"))
+            assertEquals(chunks.size, obj.getInt("total"))
+            joined.append(obj.getString("part"))
+        }
+        val reassembled = JSONObject(joined.toString())
+        assertEquals(fakeB64, reassembled.getJSONObject("data").getString("screenshotBase64"))
     }
 }

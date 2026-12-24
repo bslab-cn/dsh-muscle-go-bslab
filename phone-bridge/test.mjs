@@ -569,9 +569,54 @@ test("voice_task attaches screenshot via DSH attachments on phone_observe(includ
     assert.equal(clickedArgs[0].rx, 280);
     assert.equal(clickedArgs[0].ry, 420);
     assert.equal(fin.trace[0].screenshot, true);
+
+    // Verify requestId deduplication prevents running the same voice_task twice on network fallback retry
+    const dup1 = await handlePhoneAction(bridge, { action: "voice_task", text: "点开第一个视频", requestId: "req-idem-1" }, agent);
+    const dup2 = await handlePhoneAction(bridge, { action: "voice_task", text: "点开第一个视频", requestId: "req-idem-1" }, agent);
+    assert.equal(dup1.ok, true);
+    assert.equal(dup2.ok, true);
+    assert.equal(dup2.status, "deduplicated");
+    assert.equal(dup2.taskId, dup1.taskId);
+    await agent.waitActive();
   } finally {
     running = false;
     await phone;
+    bridge.dispose();
+  }
+});
+
+test("result_chunk reassembles multi-chunk observation + screenshot strictly under 2048-char command limit", async () => {
+  const bridge = createBridge();
+  try {
+    const bigShot = "A".repeat(48_000);
+    const cmdPromise = bridge.enqueueCommand("observe", { includeScreenshot: true }, 5000);
+    const polled = await handlePhoneAction(bridge, { action: "poll", device: dev, timeoutMs: 100 });
+    assert.ok(polled.command);
+    const fullPayload = JSON.stringify({
+      action: "result",
+      id: polled.command.id,
+      ok: true,
+      data: {
+        package: "tv.danmaku.bili",
+        nodes: [{ id: "n1", text: "第一个视频" }],
+        screenshotBase64: bigShot,
+        screenshotMime: "image/jpeg"
+      }
+    });
+    const chunkSize = 1200;
+    const parts = [];
+    for (let i = 0; i < fullPayload.length; i += chunkSize) parts.push(fullPayload.slice(i, i + chunkSize));
+    for (let seq = 0; seq < parts.length; seq++) {
+      const cmdLine = "/phone-bridge " + JSON.stringify({ action: "result_chunk", id: polled.command.id, seq, total: parts.length, part: parts[seq] });
+      assert.ok(cmdLine.length <= 2048, `chunk ${seq} exceeded 2048 chars: ${cmdLine.length}`);
+      const r = await handlePhoneAction(bridge, { action: "result_chunk", id: polled.command.id, seq, total: parts.length, part: parts[seq] });
+      assert.equal(r.ok, true);
+      assert.equal(r.assembled, seq === parts.length - 1);
+    }
+    const resolved = await cmdPromise;
+    assert.equal(resolved.package, "tv.danmaku.bili");
+    assert.equal(resolved.screenshotBase64, bigShot);
+  } finally {
     bridge.dispose();
   }
 });

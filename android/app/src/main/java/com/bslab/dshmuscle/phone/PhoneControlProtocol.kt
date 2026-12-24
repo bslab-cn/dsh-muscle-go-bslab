@@ -31,6 +31,9 @@ object PhoneControlProtocol {
     const val DEFAULT_POLL_TIMEOUT_MS = 8000
     const val MAX_RESULT_BYTES = 12_000
     const val MAX_SCREENSHOT_RESULT_BYTES = 260_000
+    /** ds-harness-remote 对 commands/execute.line 有 2048 字符硬上限，单条命令严控 <= 1850 字符。 */
+    const val MAX_SINGLE_COMMAND_CHARS = 1_850
+    const val RESULT_CHUNK_RAW_CHARS = 1_250
 
     fun buildPoll(device: PhoneDeviceInfo, timeoutMs: Int = DEFAULT_POLL_TIMEOUT_MS): String =
         COMMAND_PREFIX + JSONObject()
@@ -151,18 +154,81 @@ object PhoneControlProtocol {
         return sanitizeUtf16(buildResult(id, ok, minimal, cleanErr))
     }
 
+    /**
+     * 生成一条或多条严格 <= 2048 字符的回执命令：
+     * - 小结果直接返回单条 /phone-bridge {"action":"result",...}；
+     * - 大控件树或带屏幕截图的结果自动拆分为若干 /phone-bridge {"action":"result_chunk",...}，
+     *   每条命令长度严格低于 ds-harness-remote 的 2048 字符硬上限，电脑端无损重组！
+     */
+    fun buildChunkedSafeResults(
+        id: String,
+        ok: Boolean,
+        data: JSONObject? = null,
+        error: String? = null,
+        maxBytes: Int = MAX_RESULT_BYTES,
+        maxSingleChars: Int = MAX_SINGLE_COMMAND_CHARS,
+    ): List<String> {
+        val fullCmd = buildSafeResult(id, ok, data, error, maxBytes)
+        if (fullCmd.length <= maxSingleChars) return listOf(fullCmd)
+
+        val payloadJson = fullCmd.removePrefix(COMMAND_PREFIX)
+        val rawParts = ArrayList<String>()
+        var offset = 0
+        while (offset < payloadJson.length) {
+            var end = minOf(offset + RESULT_CHUNK_RAW_CHARS, payloadJson.length)
+            // 避免把 UTF-16 合法代理对从中间劈开
+            if (end < payloadJson.length && Character.isHighSurrogate(payloadJson[end - 1])) {
+                end--
+            }
+            // JSONObject.quote 会转义引号/反斜杠导致膨胀，动态收缩确保最终整行严格 <= maxSingleChars
+            var slice = payloadJson.substring(offset, end)
+            while (slice.length > 64) {
+                val testLine = COMMAND_PREFIX + JSONObject()
+                    .put("action", "result_chunk")
+                    .put("id", id)
+                    .put("seq", 999)
+                    .put("total", 999)
+                    .put("part", slice)
+                    .toString()
+                if (testLine.length <= maxSingleChars) break
+                val shrink = (slice.length * 3) / 4
+                var cut = shrink.coerceAtLeast(64)
+                if (cut < slice.length && Character.isHighSurrogate(slice[cut - 1])) cut--
+                slice = slice.substring(0, cut)
+            }
+            rawParts.add(slice)
+            offset += slice.length
+        }
+        val total = rawParts.size
+        return rawParts.mapIndexed { seq, part ->
+            COMMAND_PREFIX + JSONObject()
+                .put("action", "result_chunk")
+                .put("id", id)
+                .put("seq", seq)
+                .put("total", total)
+                .put("part", part)
+                .toString()
+        }
+    }
+
     fun buildCancelTask(reason: String = "overlay_stop"): String =
         COMMAND_PREFIX + JSONObject().put("action", "cancel_task").put("reason", reason).toString()
 
     fun buildEmergencyStop(reason: String = "user"): String =
         COMMAND_PREFIX + JSONObject().put("action", "emergency_stop").put("reason", reason).toString()
 
-    fun buildVoiceTask(text: String, currentPackage: String? = null, autoResume: Boolean = true): String =
+    fun buildVoiceTask(
+        text: String,
+        currentPackage: String? = null,
+        autoResume: Boolean = true,
+        requestId: String? = null,
+    ): String =
         COMMAND_PREFIX + JSONObject()
             .put("action", "voice_task")
             .put("text", text)
             .put("currentPackage", currentPackage ?: JSONObject.NULL)
             .put("autoResume", autoResume)
+            .apply { if (!requestId.isNullOrBlank()) put("requestId", requestId) }
             .toString()
 
     fun parseVoiceTaskResponse(raw: String?): Result<String> {

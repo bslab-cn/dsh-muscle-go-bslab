@@ -63,6 +63,9 @@ export async function handlePhoneAction(bridge, payload, voiceAgent = null) {
       const matched = bridge.handleResult(payload.id, payload.ok === true, payload.data, payload.error);
       return matched ? { ok: true } : { ok: true, ignored: true };
     }
+    case "result_chunk": {
+      return bridge.handleResultChunk(payload.id, payload.seq, payload.total, payload.part);
+    }
     case "cancel_task":
       voiceAgent?.cancelActive(payload.reason || "user stopped task");
       bridge.cancelPending(payload.reason || "user stopped task");
@@ -78,7 +81,8 @@ export async function handlePhoneAction(bridge, payload, voiceAgent = null) {
       }
       return voiceAgent.startTask({
         text: payload.text,
-        currentPackage: payload.currentPackage ?? payload.device?.currentPackage ?? null
+        currentPackage: payload.currentPackage ?? payload.device?.currentPackage ?? null,
+        requestId: typeof payload.requestId === "string" ? payload.requestId : null
       });
     }
     case "voice_status":
@@ -217,6 +221,7 @@ export function apply(ctx, _entryConfig = {}) {
       name: "phone-bridge",
       description: "DSH Go 手机远程操作桥接通道（内部调用）",
       input: { hint: "<json>" },
+      recordInput: false,
       handler: async (invocation) => {
         const raw = String(invocation?.rawInput ?? invocation?.input ?? "").trim();
         let payload = { action: "status" };

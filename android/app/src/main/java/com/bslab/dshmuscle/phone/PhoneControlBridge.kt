@@ -69,6 +69,7 @@ object PhoneControlBridge {
     @Volatile private var pendingConfirm: CompletableDeferred<Boolean>? = null
     @Volatile var pendingConfirmReason: String = ""
         private set
+    private val recentCmdIds = LinkedHashSet<String>()
 
     private val auditLog = PhoneControlAuditLog()
     val auditEntries: StateFlow<List<PhoneControlAuditEntry>> = auditLog.entries
@@ -243,7 +244,17 @@ object PhoneControlBridge {
         currentPackage = svc.currentPackage(),
     )
 
+    private fun markCommandHandled(id: String): Boolean = synchronized(recentCmdIds) {
+        if (!recentCmdIds.add(id)) return false
+        while (recentCmdIds.size > 64) {
+            val first = recentCmdIds.iterator().next()
+            recentCmdIds.remove(first)
+        }
+        true
+    }
+
     private suspend fun runCommand(sid: String, svc: PhoneControlAccessibilityService, cmd: PhoneCommand) {
+        if (!markCommandHandled(cmd.id)) return
         busy = true
         _ui.update { it.copy(currentAction = actionLabel(cmd)) }
         refreshStatus()
@@ -264,11 +275,18 @@ object PhoneControlBridge {
         if (emergencyStopped) return
         refreshStatus()
         try {
-            executor(sid, PhoneControlProtocol.buildSafeResult(cmd.id, ok, data, error))
+            val lines = PhoneControlProtocol.buildChunkedSafeResults(cmd.id, ok, data, error)
+            for (chunkLine in lines) {
+                if (emergencyStopped) return
+                val resp = executor(sid, chunkLine)
+                if (lines.size > 1 && resp != null && resp.contains("unknown action")) {
+                    throw IllegalStateException("legacy host does not support result_chunk")
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            // 若完整回执被远程网关拒收，立即降级重发极简回执，避免电脑端干等超时
+            // 仅在极端网络异常或旧版电脑插件不认识 result_chunk 时降级发极简回执，避免电脑端干等超时
             val minimal = if (ok && data != null) {
                 JSONObject().apply {
                     for (k in listOf("action", "done", "package", "closedPackage", "skipped", "stopped")) {
@@ -277,7 +295,7 @@ object PhoneControlBridge {
                 }
             } else null
             runCatching {
-                executor(sid, PhoneControlProtocol.buildSafeResult(cmd.id, ok, minimal, error, maxBytes = 2_000))
+                executor(sid, PhoneControlProtocol.buildSafeResult(cmd.id, ok, minimal, error, maxBytes = 1_600))
             }
         }
     }
@@ -364,7 +382,11 @@ object PhoneControlBridge {
                     Result.failure(IllegalStateException("请先连接电脑端并保持在线"))
                 } else {
                     try {
-                        val raw = executor(sid, PhoneControlProtocol.buildVoiceTask(text, svc?.currentPackage(), autoResume = true))
+                        val reqId = java.util.UUID.randomUUID().toString()
+                        val raw = executor(
+                            sid,
+                            PhoneControlProtocol.buildVoiceTask(text, svc?.currentPackage(), autoResume = true, requestId = reqId),
+                        )
                         PhoneControlProtocol.parseVoiceTaskResponse(raw).map { Unit }
                     } catch (e: CancellationException) {
                         throw e

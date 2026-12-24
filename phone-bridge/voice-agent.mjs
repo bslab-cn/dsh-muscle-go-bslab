@@ -396,6 +396,7 @@ export function createVoiceAgent({
   let cachedRouteAt = 0;
   let active = null; // { id, abort, promise }
   let lastTask = null;
+  const seenRequests = new Map(); // requestId -> { taskId, route, at }
 
   async function pickRoute(llm) {
     const now = Date.now();
@@ -731,9 +732,19 @@ export function createVoiceAgent({
     }
   }
 
-  async function startTask({ text, currentPackage = null }) {
+  async function startTask({ text, currentPackage = null, requestId = null }) {
     const cleanText = String(text || "").trim();
     if (!cleanText) return { ok: false, error: "voice text is required", code: "bad_request" };
+    if (requestId) {
+      const nowMs = Date.now();
+      for (const [k, v] of seenRequests) {
+        if (nowMs - v.at > 60_000) seenRequests.delete(k);
+      }
+      const prev = seenRequests.get(requestId);
+      if (prev) {
+        return { ok: true, taskId: prev.taskId, status: "deduplicated", route: prev.route };
+      }
+    }
     if (bridge.getStatus().emergencyStopped) {
       return { ok: false, error: "emergency stop is active", code: "emergency_stopped" };
     }
@@ -747,8 +758,12 @@ export function createVoiceAgent({
     }
 
     cancelActive("superseded by new voice_task");
+    bridge.cancelPending?.("superseded by new voice_task");
 
     const id = randomUUID();
+    if (requestId) {
+      seenRequests.set(requestId, { taskId: id, route, at: Date.now() });
+    }
     const abort = new AbortController();
     const task = {
       id,

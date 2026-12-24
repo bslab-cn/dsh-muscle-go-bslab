@@ -76,6 +76,16 @@ export function createBridge(options = {}) {
     }
   }
 
+  const chunkBuffers = new Map(); // id -> { total, parts: Map<seq, string>, updatedAt }
+  const CHUNK_TTL_MS = 30_000;
+
+  function pruneExpiredChunks() {
+    const cutoff = now() - CHUNK_TTL_MS;
+    for (const [id, buf] of chunkBuffers) {
+      if (buf.updatedAt < cutoff) chunkBuffers.delete(id);
+    }
+  }
+
   return {
     enqueueCommand(type, payload = {}, timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS) {
       if (typeof type !== "string" || !type) {
@@ -118,6 +128,7 @@ export function createBridge(options = {}) {
     },
 
     handleResult(id, ok, data, error) {
+      chunkBuffers.delete(id);
       const p = pending.get(id);
       if (!p) return false;
       clearTimeout(p.timer);
@@ -131,9 +142,48 @@ export function createBridge(options = {}) {
       return true;
     },
 
+    /** 接收分片回执（绕过 commands/execute 2048 字符上限）；收齐后自动重组并完成原命令。 */
+    handleResultChunk(id, seq, total, part) {
+      pruneExpiredChunks();
+      if (typeof id !== "string" || !id || !Number.isInteger(seq) || !Number.isInteger(total) || total < 1 || total > 512 || seq < 0 || seq >= total || typeof part !== "string") {
+        return { ok: false, error: "invalid result_chunk parameters" };
+      }
+      if (!pending.has(id)) {
+        chunkBuffers.delete(id);
+        return { ok: true, ignored: true };
+      }
+      let buf = chunkBuffers.get(id);
+      if (!buf || buf.total !== total) {
+        buf = { total, parts: new Map(), updatedAt: now() };
+        chunkBuffers.set(id, buf);
+      }
+      buf.parts.set(seq, part);
+      buf.updatedAt = now();
+      if (buf.parts.size < total) {
+        return { ok: true, assembled: false, received: buf.parts.size, total };
+      }
+      chunkBuffers.delete(id);
+      let joined = "";
+      for (let i = 0; i < total; i++) {
+        const piece = buf.parts.get(i);
+        if (typeof piece !== "string") return { ok: false, error: `missing chunk ${i}` };
+        joined += piece;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(joined);
+      } catch {
+        this.handleResult(id, false, undefined, "reassembled result json invalid");
+        return { ok: false, error: "reassembled result json invalid" };
+      }
+      const matched = this.handleResult(id, parsed.ok === true, parsed.data, parsed.error);
+      return { ok: true, assembled: true, matched };
+    },
+
     /** 仅取消当前排队与在途命令，不进入全局急停锁死状态，允许下一条新语音立即执行。 */
     cancelPending(reason = "task cancelled") {
       queue.length = 0;
+      chunkBuffers.clear();
       rejectAll(new BridgeError(`cancelled: ${reason}`, "cancelled"));
     },
 
@@ -142,6 +192,7 @@ export function createBridge(options = {}) {
       emergencyReason = String(reason || "emergency stop");
       stopNoticePending = true;
       queue.length = 0;
+      chunkBuffers.clear();
       rejectAll(new BridgeError(`aborted by emergency stop: ${emergencyReason}`, "emergency_stopped"));
       // Hand the stop notice to a phone that is currently waiting.
       if (waiter) wake(takeNext());
@@ -171,6 +222,7 @@ export function createBridge(options = {}) {
 
     dispose() {
       queue.length = 0;
+      chunkBuffers.clear();
       wake(null);
       rejectAll(new BridgeError("bridge disposed", "disposed"));
     }
