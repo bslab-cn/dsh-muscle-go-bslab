@@ -1,11 +1,142 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::error::{DshError, Result};
+
+/// Parses JSON produced by a JavaScript/Node.js peer.
+///
+/// JavaScript's `JSON.stringify` emits unpaired UTF-16 surrogate escapes (such as
+/// `\ud83c` when a multi-byte emoji like `🎄` is sliced mid-pair by `.slice()`).
+/// Rust's `serde_json` strictly rejects lone surrogates; when the fast zero-copy
+/// parse fails, this helper repairs only truly unpaired `\uD800`–`\uDFFF` escapes
+/// inside JSON string literals into `\ufffd` and retries once.
+pub fn parse_js_json_slice<T: DeserializeOwned>(
+    bytes: &[u8],
+) -> std::result::Result<T, serde_json::Error> {
+    match serde_json::from_slice(bytes) {
+        Ok(value) => Ok(value),
+        Err(first_err) => match sanitize_lone_surrogates(bytes) {
+            Cow::Owned(sanitized) => serde_json::from_slice(&sanitized),
+            Cow::Borrowed(_) => Err(first_err),
+        },
+    }
+}
+
+pub fn parse_js_json_str<T: DeserializeOwned>(
+    text: &str,
+) -> std::result::Result<T, serde_json::Error> {
+    parse_js_json_slice(text.as_bytes())
+}
+
+fn parse_hex4(slice: &[u8]) -> Option<u16> {
+    if slice.len() != 4 {
+        return None;
+    }
+    let mut val: u16 = 0;
+    for &b in slice {
+        let digit = match b {
+            b'0'..=b'9' => (b - b'0') as u16,
+            b'a'..=b'f' => (b - b'a' + 10) as u16,
+            b'A'..=b'F' => (b - b'A' + 10) as u16,
+            _ => return None,
+        };
+        val = (val << 4) | digit;
+    }
+    Some(val)
+}
+
+/// Replaces unpaired UTF-16 surrogate escapes (`\uD800`..=`\uDFFF`) inside JSON
+/// string literals with `\ufffd`, leaving valid surrogate pairs and escaped
+/// backslashes (`\\ud83c`) untouched.
+pub fn sanitize_lone_surrogates(bytes: &[u8]) -> Cow<'_, [u8]> {
+    let mut out: Option<Vec<u8>> = None;
+    let mut in_string = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !in_string {
+            if b == b'"' {
+                in_string = true;
+            }
+            if let Some(buf) = out.as_mut() {
+                buf.push(b);
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_string = false;
+            if let Some(buf) = out.as_mut() {
+                buf.push(b);
+            }
+            i += 1;
+            continue;
+        }
+        if b != b'\\' {
+            if let Some(buf) = out.as_mut() {
+                buf.push(b);
+            }
+            i += 1;
+            continue;
+        }
+        // Inside a string literal starting at a backslash escape.
+        if i + 6 <= bytes.len() && bytes[i + 1] == b'u' {
+            if let Some(code_unit) = parse_hex4(&bytes[i + 2..i + 6]) {
+                if (0xD800..=0xDBFF).contains(&code_unit) {
+                    // High surrogate: check if immediately followed by a valid low surrogate.
+                    let paired = i + 12 <= bytes.len()
+                        && bytes[i + 6] == b'\\'
+                        && bytes[i + 7] == b'u'
+                        && parse_hex4(&bytes[i + 8..i + 12])
+                            .is_some_and(|low| (0xDC00..=0xDFFF).contains(&low));
+                    if paired {
+                        if let Some(buf) = out.as_mut() {
+                            buf.extend_from_slice(&bytes[i..i + 12]);
+                        }
+                        i += 12;
+                        continue;
+                    }
+                    let buf = out.get_or_insert_with(|| {
+                        let mut v = Vec::with_capacity(bytes.len());
+                        v.extend_from_slice(&bytes[..i]);
+                        v
+                    });
+                    buf.extend_from_slice(b"\\ufffd");
+                    i += 6;
+                    continue;
+                }
+                if (0xDC00..=0xDFFF).contains(&code_unit) {
+                    // Lone low surrogate without a preceding high surrogate.
+                    let buf = out.get_or_insert_with(|| {
+                        let mut v = Vec::with_capacity(bytes.len());
+                        v.extend_from_slice(&bytes[..i]);
+                        v
+                    });
+                    buf.extend_from_slice(b"\\ufffd");
+                    i += 6;
+                    continue;
+                }
+            }
+        }
+        // Non-surrogate escape (`\\`, `\"`, `\n`, `\u0041`, etc.): consume backslash + next byte
+        // so `\\ud83c` is recognized as an escaped backslash followed by literal `ud83c`.
+        let step = if i + 1 < bytes.len() { 2 } else { 1 };
+        if let Some(buf) = out.as_mut() {
+            buf.extend_from_slice(&bytes[i..i + step]);
+        }
+        i += step;
+    }
+    match out {
+        Some(buf) => Cow::Owned(buf),
+        None => Cow::Borrowed(bytes),
+    }
+}
 
 pub const PROTOCOL_VERSION: u8 = 1;
 pub const SECURE_FRAGMENT_CHUNK_BYTES: usize = 48 * 1024;
@@ -56,7 +187,7 @@ impl RemoteMessage {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let msg: Self = serde_json::from_slice(bytes).map_err(|e| DshError::Protocol {
+        let msg: Self = parse_js_json_slice(bytes).map_err(|e| DshError::Protocol {
             code: "INVALID_MESSAGE".into(),
             message: format!("invalid remote message JSON: {e}"),
         })?;
@@ -258,5 +389,37 @@ mod tests {
         assert!(dec.decode(&frames[1]).unwrap().is_none());
         let out = dec.decode(&frames[2]).unwrap().unwrap();
         assert_eq!(out, payload);
+    }
+
+    #[test]
+    fn decode_repairs_lone_utf16_surrogate_from_js_slice() {
+        // Exact reproduction of JS `.slice()` splitting 🎄 (\uD83C\uDF84) in turnOutline.
+        let raw = br#"{"v":1,"id":"m1","type":"event","timestamp":1,"payload":{"event":"harness.remote.frame","data":{"streamId":"s1","hasValue":true,"value":{"type":"snapshot","projections":{"values":{"turnOutline":{"turns":[{"turn":36,"response":"test - \ud83c\u2026"}]}}}}}}}"#;
+        let msg = RemoteMessage::decode(raw).expect("lone leading surrogate must be sanitized");
+        let resp = msg.payload["data"]["value"]["projections"]["values"]["turnOutline"]["turns"][0]
+            ["response"]
+            .as_str()
+            .unwrap();
+        assert_eq!(resp, "test - \u{FFFD}\u{2026}");
+    }
+
+    #[test]
+    fn sanitize_preserves_valid_pairs_and_escaped_backslashes() {
+        // Valid pair 🎄 + lone low surrogate + consecutive high before valid pair 😀 +
+        // escaped literal \\ud83c + escaped quote before literal \\ud83c + escaped backslash before real lone surrogate \\\ud83c
+        let raw = br#"{"ok":"\ud83c\udf84","low":"\udf84","hi_then_pair":"\ud83c\ud83d\ude00","lit":"\\ud83c","quoted":"\"\\ud83c","bs_then_lone":"\\\ud83c"}"#;
+        let parsed: Value = parse_js_json_slice(raw).expect("sanitized JSON should parse");
+        assert_eq!(parsed["ok"].as_str().unwrap(), "🎄");
+        assert_eq!(parsed["low"].as_str().unwrap(), "\u{FFFD}");
+        assert_eq!(parsed["hi_then_pair"].as_str().unwrap(), "\u{FFFD}😀");
+        assert_eq!(parsed["lit"].as_str().unwrap(), "\\ud83c");
+        assert_eq!(parsed["quoted"].as_str().unwrap(), "\"\\ud83c");
+        assert_eq!(parsed["bs_then_lone"].as_str().unwrap(), "\\\u{FFFD}");
+    }
+
+    #[test]
+    fn parse_js_json_still_rejects_broken_json() {
+        let broken = br#"{"v":1,"type":}"#;
+        assert!(RemoteMessage::decode(broken).is_err());
     }
 }

@@ -158,7 +158,7 @@ impl RemoteServerApi {
             .text()
             .await
             .map_err(|e| DshError::Network(format!("读取响应失败: {e}")))?;
-        let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let json: Value = crate::framing::parse_js_json_str(&text).unwrap_or(Value::Null);
         if !status.is_success() {
             let err_obj = json.get("error").and_then(Value::as_object);
             let code = err_obj

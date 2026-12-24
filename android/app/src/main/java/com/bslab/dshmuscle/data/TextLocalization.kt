@@ -44,6 +44,10 @@ object TextLocalization {
     fun localizeDisconnectReason(reason: String?): String {
         val cleaned = cleanWrapper(reason.orEmpty())
         if (cleaned.isBlank()) return "连接已断开"
+        val lower = cleaned.lowercase()
+        if ("surrogate" in lower || "invalid remote message json" in lower) {
+            return "消息数据包含异常字符，解析中断"
+        }
         return translateEnglishMessage(cleaned) ?: cleaned
     }
 

@@ -15,8 +15,18 @@ use uuid::Uuid;
 
 use crate::crypto::{IdentityKeyPair, NoiseIkClient, create_noise_prologue};
 use crate::error::{DshError, Result};
-use crate::framing::{PROTOCOL_VERSION, RemoteMessage, SecureMessageCodec, now_ms};
+use crate::framing::{
+    PROTOCOL_VERSION, RemoteMessage, SecureMessageCodec, now_ms, parse_js_json_slice,
+    parse_js_json_str,
+};
 use crate::rest::control_ws_url;
+
+const TRANSFER_CHUNK_BYTES: usize = 512 * 1024;
+const MAX_TRANSFER_BYTES: usize = 288 * 1024 * 1024;
+// Strict FIFO pipelining over the ordered Noise/WebSocket stream: keeps up to 4
+// 512 KB chunks in flight simultaneously to eliminate 5G RTT stop-and-wait stalls
+// while preserving exact 0..N-1 arrival order required by ds-harness-remote.
+const TRANSFER_PIPELINE_DEPTH: usize = 4;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type WsWrite = SplitSink<Ws, Message>;
@@ -65,6 +75,37 @@ pub struct HostEvent {
     pub data: Value,
 }
 
+struct ReaderGuard(Vec<tokio::task::JoinHandle<()>>);
+
+impl ReaderGuard {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn push(&mut self, handle: tokio::task::JoinHandle<()>) {
+        self.0.push(handle);
+    }
+
+    fn abort_all(&mut self) {
+        for handle in self.0.drain(..) {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for ReaderGuard {
+    fn drop(&mut self) {
+        self.abort_all();
+    }
+}
+
+struct StreamTransferTask {
+    stream_id: String,
+    transfer_id: String,
+    total_bytes: usize,
+    total_chunks: usize,
+}
+
 /// Active encrypted Noise IK session over a self-hosted `ds-harness-remote` Relay.
 pub struct EncryptedRelaySession {
     pub connection_id: String,
@@ -73,6 +114,12 @@ pub struct EncryptedRelaySession {
     pub harness_version: Option<String>,
     cmd_tx: mpsc::Sender<SessionCmd>,
     events_tx: broadcast::Sender<HostEvent>,
+}
+
+impl Drop for EncryptedRelaySession {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.try_send(SessionCmd::Close);
+    }
 }
 
 enum SessionCmd {
@@ -132,7 +179,8 @@ impl EncryptedRelaySession {
         let ws_url = control_ws_url(server_origin)?;
         let (control_write, control_read) = open_ws(&ws_url, "中转控制通道").await?;
         let (in_tx, mut inbound) = mpsc::channel::<Inbound>(256);
-        spawn_reader(Socket::Control, control_read, in_tx.clone());
+        let mut readers = ReaderGuard::new();
+        readers.push(spawn_reader(Socket::Control, control_read, in_tx.clone()));
         let mut writers = Writers {
             control: control_write,
             data: None,
@@ -167,7 +215,7 @@ impl EncryptedRelaySession {
             accepted.payload.get("relayTicket").and_then(Value::as_str),
         ) {
             let (data_write, data_read) = open_ws(endpoint, "独立数据中继").await?;
-            spawn_reader(Socket::Data, data_read, in_tx.clone());
+            readers.push(spawn_reader(Socket::Data, data_read, in_tx.clone()));
             writers.data = Some(data_write);
             let attach = ControlFrame::new(
                 "relay.attach",
@@ -220,21 +268,28 @@ impl EncryptedRelaySession {
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCmd>(64);
         let (events_tx, _) = broadcast::channel::<HostEvent>(512);
-        tokio::spawn(run_loop(
-            Mux {
-                noise,
-                writers,
-                inbound,
-                cmd_rx,
-                events: events_tx.clone(),
-                pending: HashMap::new(),
-                out_codec: SecureMessageCodec::default(),
-                in_codec: SecureMessageCodec::default(),
-                connection_id: connection_id.clone(),
-                host_id: host_device_id.to_string(),
-                client_id: client_device_id.to_string(),
-            },
+        let (transfer_tx, transfer_rx) = mpsc::channel::<StreamTransferTask>(16);
+        let worker_handle = tokio::spawn(run_stream_transfer_worker(
+            cmd_tx.downgrade(),
+            events_tx.clone(),
+            transfer_rx,
         ));
+        readers.push(worker_handle);
+        tokio::spawn(run_loop(Mux {
+            noise,
+            writers,
+            inbound,
+            cmd_rx,
+            events: events_tx.clone(),
+            transfer_tx,
+            readers,
+            pending: HashMap::new(),
+            out_codec: SecureMessageCodec::default(),
+            in_codec: SecureMessageCodec::default(),
+            connection_id: connection_id.clone(),
+            host_id: host_device_id.to_string(),
+            client_id: client_device_id.to_string(),
+        }));
 
         let mut session = Self {
             connection_id,
@@ -345,12 +400,6 @@ impl EncryptedRelaySession {
     }
 
     async fn harness_call_transferred(&self, endpoint: &str, encoded: &[u8]) -> Result<Value> {
-        const CHUNK_BYTES: usize = 512 * 1024;
-        const MAX_TRANSFER_BYTES: usize = 288 * 1024 * 1024;
-        // Strict FIFO pipelining over the ordered Noise/WebSocket stream: keeps up to 4
-        // 512 KB chunks in flight simultaneously to eliminate 5G RTT stop-and-wait stalls
-        // while preserving exact 0..N-1 arrival order required by ds-harness-remote.
-        const PIPELINE_DEPTH: usize = 4;
         if encoded.len() > MAX_TRANSFER_BYTES {
             return Err(DshError::Protocol {
                 code: "FRAME_TOO_LARGE".into(),
@@ -358,7 +407,7 @@ impl EncryptedRelaySession {
             });
         }
         let transfer_id = Uuid::now_v7().to_string();
-        let total_chunks = encoded.len().div_ceil(CHUNK_BYTES);
+        let total_chunks = encoded.len().div_ceil(TRANSFER_CHUNK_BYTES);
         let step_timeout = Duration::from_secs(65);
         let commit_timeout = if endpoint == "speech/transcribe" {
             Duration::from_secs(240)
@@ -380,8 +429,8 @@ impl EncryptedRelaySession {
 
             // Pipelined upload chunks (strictly enqueued in index order 0..total_chunks)
             let mut upload_inflight: VecDeque<(String, oneshot::Receiver<Result<Value>>)> =
-                VecDeque::with_capacity(PIPELINE_DEPTH);
-            for (index, slice) in encoded.chunks(CHUNK_BYTES).enumerate() {
+                VecDeque::with_capacity(TRANSFER_PIPELINE_DEPTH);
+            for (index, slice) in encoded.chunks(TRANSFER_CHUNK_BYTES).enumerate() {
                 let pending = self
                     .enqueue_rpc(
                         "harness.remote.transfer.chunk",
@@ -401,7 +450,7 @@ impl EncryptedRelaySession {
                         return Err(e);
                     }
                 }
-                if upload_inflight.len() >= PIPELINE_DEPTH {
+                if upload_inflight.len() >= TRANSFER_PIPELINE_DEPTH {
                     if let Some((id, rx)) = upload_inflight.pop_front() {
                         if let Err(e) = self
                             .await_rpc("harness.remote.transfer.chunk", id, rx, step_timeout)
@@ -450,7 +499,7 @@ impl EncryptedRelaySession {
             if committed.get("kind").and_then(Value::as_str) != Some("chunked")
                 || total_bytes == 0
                 || total_bytes > MAX_TRANSFER_BYTES
-                || resp_chunks != total_bytes.div_ceil(CHUNK_BYTES)
+                || resp_chunks != total_bytes.div_ceil(TRANSFER_CHUNK_BYTES)
             {
                 return Err(DshError::Protocol {
                     code: "TRANSFER_INVALID".into(),
@@ -458,78 +507,16 @@ impl EncryptedRelaySession {
                 });
             }
 
-            // Pipelined download chunks (strictly enqueued 0..resp_chunks, up to 4 in flight)
-            let mut out = Vec::with_capacity(total_bytes);
-            let mut read_inflight: VecDeque<(String, oneshot::Receiver<Result<Value>>)> =
-                VecDeque::with_capacity(PIPELINE_DEPTH);
-            let mut next_to_request = 0usize;
-            while next_to_request < resp_chunks && read_inflight.len() < PIPELINE_DEPTH {
-                match self
-                    .enqueue_rpc(
-                        "harness.remote.transfer.read",
-                        json!({ "transferId": transfer_id, "index": next_to_request }),
-                    )
-                    .await
-                {
-                    Ok(item) => {
-                        read_inflight.push_back(item);
-                        next_to_request += 1;
-                    }
-                    Err(e) => {
-                        for (rem_id, _) in read_inflight.drain(..) {
-                            let _ = self.cmd_tx.send(SessionCmd::Forget(rem_id)).await;
-                        }
-                        return Err(e);
-                    }
-                }
-            }
-            while let Some((id, rx)) = read_inflight.pop_front() {
-                let chunk = match self
-                    .await_rpc("harness.remote.transfer.read", id, rx, step_timeout)
-                    .await
-                {
-                    Ok(v) => v,
-                    Err(e) => {
-                        for (rem_id, _) in read_inflight.drain(..) {
-                            let _ = self.cmd_tx.send(SessionCmd::Forget(rem_id)).await;
-                        }
-                        return Err(e);
-                    }
-                };
-                if next_to_request < resp_chunks {
-                    match self
-                        .enqueue_rpc(
-                            "harness.remote.transfer.read",
-                            json!({ "transferId": transfer_id, "index": next_to_request }),
-                        )
-                        .await
-                    {
-                        Ok(item) => {
-                            read_inflight.push_back(item);
-                            next_to_request += 1;
-                        }
-                        Err(e) => {
-                            for (rem_id, _) in read_inflight.drain(..) {
-                                let _ = self.cmd_tx.send(SessionCmd::Forget(rem_id)).await;
-                            }
-                            return Err(e);
-                        }
-                    }
-                }
-                let data = chunk
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| DshError::Protocol {
-                        code: "TRANSFER_CHUNK_MISSING".into(),
-                        message: format!("{endpoint}: 分块响应缺少数据"),
-                    })?;
-                let bytes = STANDARD.decode(data).map_err(|e| DshError::Protocol {
-                    code: "TRANSFER_CHUNK_INVALID".into(),
-                    message: format!("{endpoint}: 分块响应解码失败: {e}"),
-                })?;
-                out.extend_from_slice(&bytes);
-            }
-            serde_json::from_slice(&out).map_err(|e| DshError::Protocol {
+            let out = download_transfer_chunks(
+                &self.cmd_tx,
+                &transfer_id,
+                total_bytes,
+                resp_chunks,
+                step_timeout,
+                endpoint,
+            )
+            .await?;
+            parse_js_json_slice(&out).map_err(|e| DshError::Protocol {
                 code: "TRANSFER_JSON_INVALID".into(),
                 message: format!("{endpoint}: 分块响应非合法 JSON: {e}"),
             })
@@ -551,13 +538,23 @@ impl EncryptedRelaySession {
     /// arrive as `harness.remote.frame` events carrying this `streamId`.
     pub async fn open_stream(&self, endpoint: &str, args: Value) -> Result<String> {
         let stream_id = Uuid::new_v4().to_string();
+        let supports_stream_transfer = self
+            .capabilities
+            .iter()
+            .any(|c| c == "harness.remote.stream.transfer.v1");
+        let mut params = json!({
+            "streamId": stream_id,
+            "endpoint": endpoint,
+            "payload": { "args": args },
+        });
+        if supports_stream_transfer {
+            if let Some(map) = params.as_object_mut() {
+                map.insert("transferFrames".into(), Value::Bool(true));
+            }
+        }
         self.rpc_call(
             "harness.remote.stream.open",
-            json!({
-                "streamId": stream_id,
-                "endpoint": endpoint,
-                "payload": { "args": args },
-            }),
+            params,
             Duration::from_secs(35),
         )
         .await?;
@@ -602,12 +599,201 @@ fn unwrap_gateway(endpoint: &str, envelope: Value) -> Result<Value> {
     }
 }
 
+async fn send_rpc_on_channel(
+    cmd_tx: &mpsc::Sender<SessionCmd>,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value> {
+    let msg = RemoteMessage::rpc_request(method, params);
+    let id = msg.id.clone();
+    let (tx, rx) = oneshot::channel();
+    cmd_tx
+        .send(SessionCmd::SendRpc { msg, reply: tx })
+        .await
+        .map_err(|_| DshError::Disconnected("会话后台已关闭".into()))?;
+    match tokio::time::timeout(timeout, rx).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(DshError::Disconnected("等待 RPC 响应时连接断开".into())),
+        Err(_) => {
+            let _ = cmd_tx.send(SessionCmd::Forget(id)).await;
+            Err(DshError::Timeout(format!("RPC {method} 超时")))
+        }
+    }
+}
+
+async fn download_transfer_chunks(
+    cmd_tx: &mpsc::Sender<SessionCmd>,
+    transfer_id: &str,
+    total_bytes: usize,
+    total_chunks: usize,
+    step_timeout: Duration,
+    label: &str,
+) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(total_bytes);
+    let mut read_inflight: VecDeque<(String, oneshot::Receiver<Result<Value>>)> =
+        VecDeque::with_capacity(TRANSFER_PIPELINE_DEPTH);
+    let mut next_to_request = 0usize;
+
+    let enqueue_chunk = |index: usize| {
+        let msg = RemoteMessage::rpc_request(
+            "harness.remote.transfer.read",
+            json!({ "transferId": transfer_id, "index": index }),
+        );
+        let id = msg.id.clone();
+        (id, msg)
+    };
+
+    while next_to_request < total_chunks && read_inflight.len() < TRANSFER_PIPELINE_DEPTH {
+        let (id, msg) = enqueue_chunk(next_to_request);
+        let (tx, rx) = oneshot::channel();
+        if cmd_tx
+            .send(SessionCmd::SendRpc { msg, reply: tx })
+            .await
+            .is_err()
+        {
+            for (rem_id, _) in read_inflight.drain(..) {
+                let _ = cmd_tx.send(SessionCmd::Forget(rem_id)).await;
+            }
+            return Err(DshError::Disconnected("会话后台已关闭".into()));
+        }
+        read_inflight.push_back((id, rx));
+        next_to_request += 1;
+    }
+
+    while let Some((id, rx)) = read_inflight.pop_front() {
+        let chunk = match tokio::time::timeout(step_timeout, rx).await {
+            Ok(Ok(Ok(v))) => v,
+            Ok(Ok(Err(e))) => {
+                for (rem_id, _) in read_inflight.drain(..) {
+                    let _ = cmd_tx.send(SessionCmd::Forget(rem_id)).await;
+                }
+                return Err(e);
+            }
+            Ok(Err(_)) => {
+                for (rem_id, _) in read_inflight.drain(..) {
+                    let _ = cmd_tx.send(SessionCmd::Forget(rem_id)).await;
+                }
+                return Err(DshError::Disconnected("等待分块响应时连接断开".into()));
+            }
+            Err(_) => {
+                let _ = cmd_tx.send(SessionCmd::Forget(id)).await;
+                for (rem_id, _) in read_inflight.drain(..) {
+                    let _ = cmd_tx.send(SessionCmd::Forget(rem_id)).await;
+                }
+                return Err(DshError::Timeout(format!(
+                    "RPC harness.remote.transfer.read 超时"
+                )));
+            }
+        };
+        if next_to_request < total_chunks {
+            let (next_id, msg) = enqueue_chunk(next_to_request);
+            let (tx, rx) = oneshot::channel();
+            if cmd_tx
+                .send(SessionCmd::SendRpc { msg, reply: tx })
+                .await
+                .is_err()
+            {
+                for (rem_id, _) in read_inflight.drain(..) {
+                    let _ = cmd_tx.send(SessionCmd::Forget(rem_id)).await;
+                }
+                return Err(DshError::Disconnected("会话后台已关闭".into()));
+            }
+            read_inflight.push_back((next_id, rx));
+            next_to_request += 1;
+        }
+        let data = chunk
+            .get("data")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DshError::Protocol {
+                code: "TRANSFER_CHUNK_MISSING".into(),
+                message: format!("{label}: 分块响应缺少数据"),
+            })?;
+        let bytes = STANDARD.decode(data).map_err(|e| DshError::Protocol {
+            code: "TRANSFER_CHUNK_INVALID".into(),
+            message: format!("{label}: 分块响应解码失败: {e}"),
+        })?;
+        out.extend_from_slice(&bytes);
+    }
+    Ok(out)
+}
+
+fn parse_stream_transfer_task(data: &Value) -> Option<StreamTransferTask> {
+    let transfer = data.get("transfer")?.as_object()?;
+    if transfer.get("kind").and_then(Value::as_str) != Some("chunked") {
+        return None;
+    }
+    let stream_id = data.get("streamId").and_then(Value::as_str)?.to_string();
+    let transfer_id = transfer.get("transferId").and_then(Value::as_str)?.to_string();
+    let total_bytes = transfer.get("totalBytes").and_then(Value::as_u64)? as usize;
+    let total_chunks = transfer.get("totalChunks").and_then(Value::as_u64)? as usize;
+    if stream_id.is_empty()
+        || transfer_id.is_empty()
+        || total_bytes == 0
+        || total_bytes > MAX_TRANSFER_BYTES
+        || total_chunks != total_bytes.div_ceil(TRANSFER_CHUNK_BYTES)
+    {
+        return None;
+    }
+    Some(StreamTransferTask {
+        stream_id,
+        transfer_id,
+        total_bytes,
+        total_chunks,
+    })
+}
+
+async fn run_stream_transfer_worker(
+    cmd_tx: mpsc::WeakSender<SessionCmd>,
+    events_tx: broadcast::Sender<HostEvent>,
+    mut rx: mpsc::Receiver<StreamTransferTask>,
+) {
+    let step_timeout = Duration::from_secs(65);
+    while let Some(task) = rx.recv().await {
+        let Some(tx) = cmd_tx.upgrade() else {
+            break;
+        };
+        let fetched = download_transfer_chunks(
+            &tx,
+            &task.transfer_id,
+            task.total_bytes,
+            task.total_chunks,
+            step_timeout,
+            "harness.remote.frame",
+        )
+        .await;
+        let _ = send_rpc_on_channel(
+            &tx,
+            "harness.remote.transfer.close",
+            json!({ "transferId": task.transfer_id }),
+            Duration::from_secs(5),
+        )
+        .await;
+        if let Ok(bytes) = fetched {
+            if let Ok(frame) = parse_js_json_slice::<Value>(&bytes) {
+                let valid = frame.get("streamId").and_then(Value::as_str)
+                    == Some(task.stream_id.as_str())
+                    && frame.get("hasValue").and_then(Value::as_bool) == Some(true)
+                    && frame.get("transfer").is_none();
+                if valid {
+                    let _ = events_tx.send(HostEvent {
+                        event: "harness.remote.frame".to_string(),
+                        data: frame,
+                    });
+                }
+            }
+        }
+    }
+}
+
 struct Mux {
     noise: NoiseIkClient,
     writers: Writers,
     inbound: mpsc::Receiver<Inbound>,
     cmd_rx: mpsc::Receiver<SessionCmd>,
     events: broadcast::Sender<HostEvent>,
+    transfer_tx: mpsc::Sender<StreamTransferTask>,
+    readers: ReaderGuard,
     pending: HashMap<String, oneshot::Sender<Result<Value>>>,
     out_codec: SecureMessageCodec,
     in_codec: SecureMessageCodec,
@@ -621,7 +807,6 @@ async fn run_loop(mut mux: Mux) {
         tokio::select! {
             cmd = mux.cmd_rx.recv() => match cmd {
                 None | Some(SessionCmd::Close) => {
-                    mux.writers.close().await;
                     break "客户端主动断开".to_string();
                 }
                 Some(SessionCmd::Forget(id)) => {
@@ -653,6 +838,8 @@ async fn run_loop(mut mux: Mux) {
             },
         }
     };
+    let _ = tokio::time::timeout(Duration::from_millis(500), mux.writers.close()).await;
+    mux.readers.abort_all();
     for (_, tx) in mux.pending.drain() {
         let _ = tx.send(Err(DshError::Disconnected(reason.clone())));
     }
@@ -727,9 +914,17 @@ impl Mux {
             }
             "event" => {
                 let event = payload.get("event").and_then(Value::as_str).unwrap_or("unknown");
+                let data = payload.get("data").cloned().unwrap_or(Value::Null);
+                if event == "harness.remote.frame" {
+                    if let Some(task) = parse_stream_transfer_task(&data) {
+                        if self.transfer_tx.try_send(task).is_ok() {
+                            return Ok(());
+                        }
+                    }
+                }
                 let _ = self.events.send(HostEvent {
                     event: event.to_string(),
-                    data: payload.get("data").cloned().unwrap_or(Value::Null),
+                    data,
                 });
             }
             _ => {}
@@ -746,11 +941,15 @@ async fn open_ws(url: &str, label: &str) -> Result<(WsWrite, WsRead)> {
     Ok(stream.split())
 }
 
-fn spawn_reader(socket: Socket, mut read: WsRead, tx: mpsc::Sender<Inbound>) {
+fn spawn_reader(
+    socket: Socket,
+    mut read: WsRead,
+    tx: mpsc::Sender<Inbound>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let why = loop {
             match read.next().await {
-                Some(Ok(Message::Text(text))) => match serde_json::from_str::<ControlFrame>(&text) {
+                Some(Ok(Message::Text(text))) => match parse_js_json_str::<ControlFrame>(&text) {
                     Ok(frame) => {
                         if tx.send(Inbound::Frame(socket, frame)).await.is_err() {
                             return;
@@ -769,7 +968,7 @@ fn spawn_reader(socket: Socket, mut read: WsRead, tx: mpsc::Sender<Inbound>) {
             }
         };
         let _ = tx.send(Inbound::Closed(why)).await;
-    });
+    })
 }
 
 async fn send_frame(sink: &mut WsWrite, frame: &ControlFrame) -> Result<()> {
@@ -851,5 +1050,36 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, DshError::Rpc { ref code, .. } if code == "gateway/bad-request"));
         assert!(unwrap_gateway("x", json!({"items": []})).is_err());
+    }
+
+    #[test]
+    fn parses_valid_chunked_stream_transfer_descriptor() {
+        let data = json!({
+            "streamId": "stream-1",
+            "hasValue": true,
+            "transfer": {
+                "kind": "chunked",
+                "transferId": "tr-1",
+                "totalBytes": 5 * 1024 * 1024,
+                "totalChunks": 10
+            }
+        });
+        let task = parse_stream_transfer_task(&data).expect("valid chunked descriptor");
+        assert_eq!(task.stream_id, "stream-1");
+        assert_eq!(task.transfer_id, "tr-1");
+        assert_eq!(task.total_chunks, 10);
+
+        // Mismatched chunk count must be rejected.
+        let invalid = json!({
+            "streamId": "stream-1",
+            "hasValue": true,
+            "transfer": {
+                "kind": "chunked",
+                "transferId": "tr-1",
+                "totalBytes": 5 * 1024 * 1024,
+                "totalChunks": 3
+            }
+        });
+        assert!(parse_stream_transfer_task(&invalid).is_none());
     }
 }

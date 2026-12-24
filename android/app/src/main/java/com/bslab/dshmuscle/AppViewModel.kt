@@ -71,6 +71,8 @@ import com.bslab.dshmuscle.data.LivenessProbeOutcome
 import com.bslab.dshmuscle.data.LivenessTicket
 import com.bslab.dshmuscle.data.LivenessTriggerDecision
 import com.bslab.dshmuscle.data.NetworkTransportKind
+import com.bslab.dshmuscle.data.ReconnectGuard
+import com.bslab.dshmuscle.data.ReconnectPlan
 import com.bslab.dshmuscle.data.evaluateAutoResumeResult
 import com.bslab.dshmuscle.data.evaluateReloadResult
 import com.bslab.dshmuscle.data.evaluateRestartObservation
@@ -537,6 +539,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var hostOpsStatusJob: Job? = null
     private var hostOpsActionJob: Job? = null
     private val linkLiveness = LinkLivenessCoordinator()
+    private val reconnectGuard = ReconnectGuard()
     private var livenessJob: Job? = null
     @Volatile private var activeSessionEpoch: Long = 0L
     private var activeUploadCount: Int = 0
@@ -3940,6 +3943,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         if (!approvals.markOnline(targetLinkEpoch, host.deviceId)) {
             return
         }
+        reconnectGuard.onOnline(System.currentTimeMillis())
         approvalStreamSyncing = true
         _state.update {
             it.copy(
@@ -3978,6 +3982,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private suspend fun tearDownLink(clearWidget: Boolean = false) {
         reconnectJob?.cancel()
+        reconnectGuard.reset()
         livenessJob?.cancel()
         livenessJob = null
         linkLiveness.reset()
@@ -5096,6 +5101,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             return
         }
         clearSessionTransientState()
+        reconnectGuard.reset()
         engine.reset()
         _state.value.host?.let { repo.rememberSession(it.deviceId, row.id) }
         _state.update {
@@ -6563,60 +6569,84 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         Notifier.cancelAllApprovals(app)
         followReopenAttempts = 0
         workspaceReopenAttempts = 0
-        _state.update {
-            it.copy(
-                link = Link.Reconnecting,
-                linkNote = localizedReason,
-                requests = emptyList(),
-                approvalTokens = emptyMap(),
-                autoApproveSessions = emptySet(),
-                inFlightApprovalIds = emptySet(),
-            )
-        }
-        publishQuickApprovalState()
-        syncWidget()
-        syncLiveProgressNotification(force = true)
-        reconnectJob?.cancel()
-        reconnectJob = viewModelScope.launch {
-            val delays = if (immediate) {
-                listOf(150L, 1_500L, 3_000L, 6_000L, 12_000L, 25_000L)
-            } else {
-                listOf(800L, 2_000L, 4_000L, 8_000L, 15_000L, 30_000L)
-            }
-            for (wait in delays) {
-                delay(wait)
-                if (approvals.currentLinkEpoch() != reconnectLinkEpoch || approvals.currentHostId() != host.deviceId) {
-                    return@launch
+        val plan = reconnectGuard.onDisconnected(System.currentTimeMillis(), immediate)
+        when (plan) {
+            is ReconnectPlan.Pause -> {
+                _state.update {
+                    it.copy(
+                        link = Link.Offline,
+                        linkNote = "连接连续中断（$localizedReason），已暂停自动重连，可点重连或切换其他会话",
+                        requests = emptyList(),
+                        approvalTokens = emptyMap(),
+                        autoApproveSessions = emptySet(),
+                        inFlightApprovalIds = emptySet(),
+                    )
                 }
-                val ok = runCatching { repo.connect(host.deviceId, host.fingerprint.orEmpty()) }.isSuccess
-                if (ok) {
-                    // Never call repo.disconnect() here: a newer connect() may already own the shared bridge.
-                    if (!approvals.markOnline(reconnectLinkEpoch, host.deviceId)) {
-                        return@launch
-                    }
-                    approvalStreamSyncing = true
-                    _state.update { it.copy(link = Link.Online, linkNote = null) }
-                    syncApprovalState()
-                    approvalStreamRecovery.start(reconnectLinkEpoch)
-                    openWorkspaces()
-                    openMcpWatch()
-                    openAutoResumeWatch()
-                    _state.value.chat?.let {
-                        startFollow(it.sessionId)
-                        openJobsWatch(it.sessionId)
-                    }
-                    loadSessions(silent = _state.value.chat != null, force = true)
-                    refreshQuotas(silent = true)
-                    syncLiveProgressNotification(force = true)
-                    return@launch
-                }
-            }
-            if (approvals.currentLinkEpoch() == reconnectLinkEpoch) {
-                approvalStreamRecovery.stop()
-                approvalStreamSyncing = false
-                backgroundNotifiedApprovalKeys.clear()
-                _state.update { it.copy(link = Link.Offline, linkNote = "多次重连失败：$localizedReason") }
+                publishQuickApprovalState()
                 syncApprovalState()
+                syncWidget()
+                syncLiveProgressNotification(force = true)
+                reconnectJob?.cancel()
+                return
+            }
+            is ReconnectPlan.Retry -> {
+                val retryNote = if (reconnectGuard.currentRapidStreak >= 2) {
+                    "$localizedReason（已放缓重试，可切换会话）"
+                } else {
+                    localizedReason
+                }
+                _state.update {
+                    it.copy(
+                        link = Link.Reconnecting,
+                        linkNote = retryNote,
+                        requests = emptyList(),
+                        approvalTokens = emptyMap(),
+                        autoApproveSessions = emptySet(),
+                        inFlightApprovalIds = emptySet(),
+                    )
+                }
+                publishQuickApprovalState()
+                syncWidget()
+                syncLiveProgressNotification(force = true)
+                reconnectJob?.cancel()
+                reconnectJob = viewModelScope.launch {
+                    for (wait in plan.delaysMs) {
+                        delay(wait)
+                        if (approvals.currentLinkEpoch() != reconnectLinkEpoch || approvals.currentHostId() != host.deviceId) {
+                            return@launch
+                        }
+                        val ok = runCatching { repo.connect(host.deviceId, host.fingerprint.orEmpty()) }.isSuccess
+                        if (ok) {
+                            // Never call repo.disconnect() here: a newer connect() may already own the shared bridge.
+                            if (!approvals.markOnline(reconnectLinkEpoch, host.deviceId)) {
+                                return@launch
+                            }
+                            reconnectGuard.onOnline(System.currentTimeMillis())
+                            approvalStreamSyncing = true
+                            _state.update { it.copy(link = Link.Online, linkNote = null) }
+                            syncApprovalState()
+                            approvalStreamRecovery.start(reconnectLinkEpoch)
+                            openWorkspaces()
+                            openMcpWatch()
+                            openAutoResumeWatch()
+                            _state.value.chat?.let {
+                                startFollow(it.sessionId)
+                                openJobsWatch(it.sessionId)
+                            }
+                            loadSessions(silent = _state.value.chat != null, force = true)
+                            refreshQuotas(silent = true)
+                            syncLiveProgressNotification(force = true)
+                            return@launch
+                        }
+                    }
+                    if (approvals.currentLinkEpoch() == reconnectLinkEpoch) {
+                        approvalStreamRecovery.stop()
+                        approvalStreamSyncing = false
+                        backgroundNotifiedApprovalKeys.clear()
+                        _state.update { it.copy(link = Link.Offline, linkNote = "多次重连失败：$localizedReason") }
+                        syncApprovalState()
+                    }
+                }
             }
         }
     }
