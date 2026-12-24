@@ -38,6 +38,7 @@ data class PhoneControlUi(
     val serviceConnected: Boolean = false,
     val status: PhoneControlStatus = PhoneControlStatus.OFF,
     val overlayEnabled: Boolean = false,
+    val overlaySuppressed: Boolean = false,
     val currentAction: String = "",
     val voiceOrbPhase: VoiceOrbPhase = VoiceOrbPhase.IDLE,
     val voiceStatusHint: String = "",
@@ -69,6 +70,8 @@ object PhoneControlBridge {
     private var loopJob: Job? = null
     @Volatile private var emergencyStopped = false
     @Volatile private var busy = false
+    @Volatile private var suppressedForInstaller = false
+    @Volatile private var suppressedBySystemPkg = false
     @Volatile private var pendingConfirm: CompletableDeferred<Boolean>? = null
     @Volatile var pendingConfirmReason: String = ""
         private set
@@ -127,6 +130,49 @@ object PhoneControlBridge {
         syncOverlayService()
         appContext?.let { PhoneVoiceOverlayTileService.requestRefresh(it) }
     }
+
+    /**
+     * 系统安装器/权限弹窗防 Tapjacking 避让：
+     * Android 12+ / OriginOS 在任意 TYPE_APPLICATION_OVERLAY 显示时会静默屏蔽安装/授权按钮点击。
+     * 唤起安装器或进入系统安装/权限界面时自动临时移除悬浮球视图（不关闭后台保活），离开后自动恢复。
+     */
+    fun setOverlaySuppressedForInstaller(suppressed: Boolean) {
+        suppressedForInstaller = suppressed
+        val next = suppressedForInstaller || suppressedBySystemPkg
+        if (next) PhoneVoiceOverlayService.removeOrbImmediately()
+        _ui.update { if (it.overlaySuppressed == next) it else it.copy(overlaySuppressed = next) }
+    }
+
+    fun onForegroundPackageChanged(pkg: String?) {
+        val sensitive = isSystemSensitiveOverlayBlockPackage(pkg)
+        if (sensitive == suppressedBySystemPkg) return
+        suppressedBySystemPkg = sensitive
+        val next = suppressedForInstaller || suppressedBySystemPkg
+        if (next) PhoneVoiceOverlayService.removeOrbImmediately()
+        _ui.update { if (it.overlaySuppressed == next) it else it.copy(overlaySuppressed = next) }
+    }
+
+    fun isSystemSensitiveOverlayBlockPackage(pkg: String?): Boolean {
+        val p = pkg?.trim()?.lowercase().orEmpty()
+        if (p.isEmpty()) return false
+        return p in SENSITIVE_OVERLAY_BLOCK_PACKAGES ||
+            p.contains("packageinstaller") ||
+            p.contains("appinstaller") ||
+            p.contains("permissioncontroller") ||
+            p.contains("permissionmanager")
+    }
+
+    private val SENSITIVE_OVERLAY_BLOCK_PACKAGES = setOf(
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.vivo.appinstaller",
+        "com.bbk.appinstaller",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
+        "com.vivo.permissionmanager",
+        "com.lbe.security.miui",
+        "com.oplus.appdetail",
+    )
 
     /** 通知栏按钮或系统下拉快捷磁贴一键显示/隐藏悬浮球；隐藏悬浮球不会停掉后台控机保活。 */
     fun toggleOverlayFromSystem(context: Context) {

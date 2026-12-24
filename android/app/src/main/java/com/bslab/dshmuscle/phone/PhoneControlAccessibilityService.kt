@@ -34,7 +34,12 @@ class PhoneControlAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString()
-        if (!pkg.isNullOrBlank() && pkg != packageName) lastPackage = pkg
+        if (!pkg.isNullOrBlank()) {
+            if (pkg != packageName) lastPackage = pkg
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                PhoneControlBridge.onForegroundPackageChanged(pkg)
+            }
+        }
     }
 
     override fun onInterrupt() = Unit

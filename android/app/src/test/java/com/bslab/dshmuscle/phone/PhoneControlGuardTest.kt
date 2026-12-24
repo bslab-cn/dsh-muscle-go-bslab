@@ -101,4 +101,21 @@ class PhoneControlGuardTest {
         assertTrue(click("com.tencent.mm", "删除聊天", mainTabScreen).needsConfirm)
         assertTrue(click("com.tencent.mm", "立即支付", listOf("微信支付收银台", "使用零钱支付")).needsConfirm)
     }
+
+    @Test fun sensitiveInstallerAndPermissionPackagesSuppressOverlay() {
+        for (pkg in listOf(
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.vivo.appinstaller",
+            "com.bbk.appinstaller",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.vivo.permissionmanager",
+        )) {
+            assertTrue("应避让 $pkg", PhoneControlBridge.isSystemSensitiveOverlayBlockPackage(pkg))
+        }
+        for (pkg in listOf("com.tencent.mm", "com.hexin.plat.android", "com.bslab.dshmuscle", "com.bbk.launcher2", "", null)) {
+            assertFalse("不应避让 $pkg", PhoneControlBridge.isSystemSensitiveOverlayBlockPackage(pkg))
+        }
+    }
 }

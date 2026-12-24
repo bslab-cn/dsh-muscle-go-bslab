@@ -72,6 +72,7 @@ class PhoneVoiceOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         enterForeground()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         scope.launch { PhoneControlBridge.ui.collect { render(it) } }
@@ -84,6 +85,7 @@ class PhoneVoiceOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         root?.removeCallbacks(holdRunnable)
         runCatching { recorder.cancel() }
         removeOrb()
@@ -155,13 +157,14 @@ class PhoneVoiceOverlayService : Service() {
     ).toInt()
 
     private fun render(ui: PhoneControlUi) {
-        val canShow = ui.overlayEnabled && Settings.canDrawOverlays(this)
-        if (lastNotificationOrbVisible != canShow) {
-            lastNotificationOrbVisible = canShow
+        val userWantsOrb = ui.overlayEnabled && Settings.canDrawOverlays(this)
+        if (lastNotificationOrbVisible != userWantsOrb) {
+            lastNotificationOrbVisible = userWantsOrb
             runCatching {
-                getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildKeepAliveNotification(canShow))
+                getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildKeepAliveNotification(userWantsOrb))
             }
         }
+        val canShow = userWantsOrb && !ui.overlaySuppressed
         if (!canShow) {
             removeOrb()
             return
@@ -261,7 +264,9 @@ class PhoneVoiceOverlayService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -417,6 +422,18 @@ class PhoneVoiceOverlayService : Service() {
     }
 
     companion object {
+        @Volatile private var instance: PhoneVoiceOverlayService? = null
+
+        /** 同步/立即在主线程撤下悬浮球视图，确保唤起系统 APK 安装器或权限页前表面已彻底移除，避免被 Tapjacking 屏蔽点击。 */
+        fun removeOrbImmediately() {
+            val svc = instance ?: return
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                svc.removeOrb()
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post { svc.removeOrb() }
+            }
+        }
+
         const val CHANNEL_ID = "phone_control_keepalive"
         const val NOTIF_ID = 7412
         private const val UI_PREFS = "phone_voice_overlay_ui"

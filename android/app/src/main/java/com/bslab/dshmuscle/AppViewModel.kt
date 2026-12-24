@@ -781,6 +781,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             ) {
                 pendingInstallApk = null
                 installApkFile(pendingApk)
+            } else {
+                com.bslab.dshmuscle.phone.PhoneControlBridge.setOverlaySuppressedForInstaller(false)
             }
         } else if (wasForeground) {
             repostPendingApprovalNotificationsIfNeeded()
@@ -5306,6 +5308,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun installApkFile(file: File) {
+        // Android 12+ / OriginOS 防劫持机制：悬浮语音球显示时会屏蔽系统安装器与「允许安装未知应用」开关点击，唤起前先瞬时撤下
+        com.bslab.dshmuscle.phone.PhoneControlBridge.setOverlaySuppressedForInstaller(true)
         if (Build.VERSION.SDK_INT >= 26 && !app.packageManager.canRequestPackageInstalls()) {
             pendingInstallApk = file
             toast("请开启「允许安装未知应用」，返回后将自动安装")
@@ -5315,7 +5319,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     Uri.parse("package:${app.packageName}"),
                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 app.startActivity(permIntent)
-            }.onFailure { fail(it) }
+            }.onFailure {
+                com.bslab.dshmuscle.phone.PhoneControlBridge.setOverlaySuppressedForInstaller(false)
+                fail(it)
+            }
             return
         }
         runCatching {
@@ -5325,7 +5332,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             app.startActivity(intent)
-        }.onFailure { fail(it) }
+        }.onFailure {
+            com.bslab.dshmuscle.phone.PhoneControlBridge.setOverlaySuppressedForInstaller(false)
+            fail(it)
+        }
     }
 
     /** Inline chat previews: decoded images cached per computer + session + path. */
