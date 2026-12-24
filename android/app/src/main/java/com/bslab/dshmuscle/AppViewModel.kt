@@ -1611,7 +1611,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             toast("当前还没有可朗读的助手回复")
             return
         }
-        speechAndSound.speakDirect("driving-full-${latest.key}", latest.text, sanitize = true) { err -> toast(err) }
+        val cleanFull = DrivingBriefEngine.stripVoiceBriefMarkup(latest.text)
+        speechAndSound.speakDirect("driving-full-${latest.key}", cleanFull, sanitize = true) { err -> toast(err) }
     }
 
     fun cancelDrivingApproveCountdown() {
@@ -1691,7 +1692,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 val chat = _state.value.chat
                 val latest = chat?.let(::latestAssistantRow)
                 val choiceDoc = if (pendingApp == null && chat != null && !chat.running && latest != null) {
-                    NumberedChoicesParser.parse(latest.text).takeIf { it.hasChoices }
+                    NumberedChoicesParser.parse(DrivingBriefEngine.stripVoiceBriefMarkup(latest.text)).takeIf { it.hasChoices }
                 } else null
 
                 when (val intent = DrivingBriefEngine.parseDrivingVoiceIntent(text, pendingApp != null, choiceDoc)) {
@@ -1791,40 +1792,13 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         if (!forceSpeak && messageKey == lastBriefedMessageKey) return
         lastBriefedMessageKey = messageKey
         drivingBriefJob?.cancel()
-        val localFallback = DrivingBriefEngine.buildLocalBrief(rawMarkdown)
-        if (localFallback.isBlank()) return
-        val shortEnoughDirect = rawMarkdown.length <= 95 && !rawMarkdown.contains("```") && !rawMarkdown.contains("http")
-        if (shortEnoughDirect) {
-            _state.update { it.copy(drivingBriefText = localFallback, drivingBriefLoading = false) }
-            speechAndSound.speakDirect("brief-$messageKey", localFallback, sanitize = false) {}
-            return
-        }
-        drivingBriefJob = viewModelScope.launch {
-            _state.update { it.copy(drivingBriefLoading = true, drivingBriefText = localFallback) }
-            val hostBrief = requestHostBriefSummary(sessionId, rawMarkdown, "reply")
-            val finalBrief = hostBrief?.takeIf { it.isNotBlank() } ?: localFallback
-            _state.update { it.copy(drivingBriefLoading = false, drivingBriefText = finalBrief) }
-            if (shouldAutoVoiceBrief() || forceSpeak) {
-                speechAndSound.speakDirect("brief-$messageKey", finalBrief, sanitize = false) {}
-            }
-        }
-    }
-
-    /** 复用电脑端 phone-bridge 的 deepseek-flash 生成 60–120 字口语简报（超长文走整包附件直传），超时自动降级本地结构化简报。 */
-    private suspend fun requestHostBriefSummary(sessionId: String, rawText: String, kind: String): String? {
-        if (_state.value.link != Link.Online) return null
-        return withTimeoutOrNull(7_000L) {
-            runCatching {
-                val rawResp = if (rawText.length <= DrivingBriefEngine.MAX_INLINE_BRIEF_TEXT_CHARS) {
-                    api.execute(sessionId, DrivingBriefEngine.buildBriefSummarizeCommand(rawText, kind))
-                } else {
-                    val payloadBytes = JSONObject().put("text", rawText.take(12_000)).toString().toByteArray(Charsets.UTF_8)
-                    val b64 = android.util.Base64.encodeToString(payloadBytes, android.util.Base64.NO_WRAP)
-                    val receipt = api.uploadPromptFile(sessionId, "driving-brief.json", b64, payloadBytes.size.toLong()).receiptId
-                    api.execute(sessionId, DrivingBriefEngine.buildBriefSummarizeCommand(null, kind), listOf(receipt))
-                }
-                DrivingBriefEngine.parseBriefSummarizeResponse(rawResp)
-            }.getOrNull()
+        // 优先取主模型同轮自带的隐藏口语简报（0 次额外 API 调用、0 分钱额外扣费），历史旧消息回退手机本地结构化提炼
+        val finalBrief = DrivingBriefEngine.extractEmbeddedVoiceBrief(rawMarkdown)
+            ?: DrivingBriefEngine.buildLocalBrief(rawMarkdown)
+        if (finalBrief.isBlank()) return
+        _state.update { it.copy(drivingBriefLoading = false, drivingBriefText = finalBrief) }
+        if (shouldAutoVoiceBrief() || forceSpeak) {
+            speechAndSound.speakDirect("brief-$messageKey", finalBrief, sanitize = false) {}
         }
     }
 
@@ -6085,13 +6059,18 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val targetHostId = _state.value.host?.deviceId.orEmpty()
         val localKey = "p${System.nanoTime()}"
         val requestId = java.util.UUID.randomUUID().toString()
+        val outboundBody = if (shouldAutoVoiceBrief() && body.isNotEmpty()) {
+            DrivingBriefEngine.decoratePromptForDrivingMode(body)
+        } else {
+            body
+        }
         val isQueued = chat.running && !steer
         engine.addPending(localKey, body, images.size, files = files.map { it.name })
         engine.bindPending(requestId, localKey)
         _state.update { it.copy(stagedFiles = emptyList()) }
         publish()
         viewModelScope.launch {
-            runCatching { api.prompt(targetSid, body, images, files.map { it.receiptId }, steer = chat.running && steer, requestId = requestId) }
+            runCatching { api.prompt(targetSid, outboundBody, images, files.map { it.receiptId }, steer = chat.running && steer, requestId = requestId) }
                 .onSuccess {
                     if (!isActiveSession(targetEpoch, targetSid)) return@onSuccess
                     engine.confirmSent(requestId, localKey, queued = isQueued)

@@ -404,13 +404,14 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
         } else {
             val lastRow = settledRows.lastOrNull() as? ChatItem.Assistant
             lastRow?.let { row ->
-                val doc = NumberedChoicesParser.parse(row.text)
+                val visibleText = com.bslab.dshmuscle.data.DrivingBriefEngine.stripVoiceBriefMarkup(row.text)
+                val doc = NumberedChoicesParser.parse(visibleText)
                 if (doc.hasChoices) {
                     val key = ChoiceCardKey(
                         hostId = currentHostId,
                         sessionId = chat.sessionId,
                         messageKey = row.key,
-                        contentHash = row.text.hashCode(),
+                        contentHash = visibleText.hashCode(),
                     )
                     key to doc
                 } else {

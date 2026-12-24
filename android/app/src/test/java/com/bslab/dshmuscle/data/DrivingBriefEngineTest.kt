@@ -92,4 +92,37 @@ class DrivingBriefEngineTest {
         )
         assertEquals(null, DrivingBriefEngine.parseBriefSummarizeResponse("""{"ok":false,"error":"timeout"}"""))
     }
+
+    @Test
+    fun embeddedVoiceBriefRoundtripAndPromptDecorationStayInvisibleInChat() {
+        // 1. Decorate normal prompt, skip slash commands, and strip cleanly for user bubble
+        val decorated = DrivingBriefEngine.decoratePromptForDrivingMode("帮我把第二点改一下")
+        assertTrue(decorated.contains("<!--DSH_VOICE_BRIEF_REQ-->"))
+        assertTrue(decorated.contains(DrivingBriefEngine.VOICE_BRIEF_OPEN_TAG))
+        assertEquals("帮我把第二点改一下", DrivingBriefEngine.stripDrivingPromptHint(decorated))
+        assertEquals("/compact", DrivingBriefEngine.decoratePromptForDrivingMode("/compact"))
+
+        // 2. Extract embedded spoken brief and strip markup cleanly from assistant bubble
+        val reply = """
+            ### 改动完成
+
+            已经把第二点改好了，测试全绿。
+
+            - [1] (推荐) 立即发布
+            - [2] 暂缓
+
+            <!--VOICE_BRIEF-->
+            第二点已经改完且测试全部通过。现在有两个选项，选一是立即发布推荐，选二是暂缓，直接说选几就行。
+            <!--/VOICE_BRIEF-->
+        """.trimIndent()
+        val brief = DrivingBriefEngine.extractEmbeddedVoiceBrief(reply)
+        assertTrue(brief != null && brief.contains("第二点已经改完") && brief.contains("立即发布"))
+        val cleanDisplay = DrivingBriefEngine.stripVoiceBriefMarkup(reply)
+        assertFalse(cleanDisplay.contains("VOICE_BRIEF"))
+        assertTrue(NumberedChoicesParser.parse(cleanDisplay).hasChoices)
+
+        // 3. Streaming partial unclosed tag must also stay hidden
+        val streaming = "正文内容在这里。\n\n<!--VOICE_BRIEF-->正在生成口播稿还没闭合"
+        assertEquals("正文内容在这里。", DrivingBriefEngine.stripVoiceBriefMarkup(streaming))
+    }
 }

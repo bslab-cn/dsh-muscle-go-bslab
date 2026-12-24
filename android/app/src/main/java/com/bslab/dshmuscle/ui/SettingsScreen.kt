@@ -331,7 +331,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text("简洁版与控机自动语音简报", style = MaterialTheme.typography.bodyMedium, color = p.text)
                                 Text(
-                                    "开启后在简洁版收到长回复、待审批或悬浮球控机完成时，自动提炼几句口语简报并走蓝牙/车机压音播报（零第三方 API）",
+                                    "开启后由当前会话主模型同轮顺带生成口语简报（历史消息本地秒抽），走系统原生 TTS 压音播报，零额外 API 扣费",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = p.muted,
                                 )

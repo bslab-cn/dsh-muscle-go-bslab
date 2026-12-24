@@ -24,7 +24,13 @@ sealed interface DrivingVoiceIntent {
 object DrivingBriefEngine {
     const val COMMAND_PREFIX = "/phone-bridge "
     const val MAX_INLINE_BRIEF_TEXT_CHARS = 1_300
+    const val VOICE_BRIEF_OPEN_TAG = "<!--VOICE_BRIEF-->"
+    const val VOICE_BRIEF_CLOSE_TAG = "<!--/VOICE_BRIEF-->"
+    private const val DRIVING_PROMPT_MARKER = "\n\n<!--DSH_VOICE_BRIEF_REQ-->"
 
+    private val EMBEDDED_BRIEF_RE = Regex("""<!--\s*VOICE_BRIEF\s*-->([\s\S]*?)<!--\s*/VOICE_BRIEF\s*-->""")
+    private val UNCLOSED_BRIEF_TAIL_RE = Regex("""<!--\s*VOICE_BRIEF\s*-->[\s\S]*$""")
+    private val DRIVING_PROMPT_TAIL_RE = Regex("""\s*<!--DSH_VOICE_BRIEF_REQ-->[\s\S]*$""")
     private val CODE_BLOCK_RE = Regex("```[\\s\\S]*?```")
     private val INLINE_CODE_RE = Regex("`([^`]{1,40})`")
     private val LINK_RE = Regex("""!?\[([^\]]+)]\([^)]+\)""")
@@ -66,6 +72,40 @@ object DrivingBriefEngine {
     private val RECOMMEND_CHOICE_RE = Regex("""^(?:选|就选|按|就按|用)?(?:推荐|推荐项|推荐的|推荐方案|默认推荐)(?:的|的做|的来|吧|就行|即可)?$""")
     private val SINGLE_CHOICE_RE = Regex("""^(?:帮我|我|就|请)?(?:选|选择|点|要|按|用|走)?(?:第)?([1-9一二三四五六七八九])(?:号|项|个|方案)?(?:吧|就行|即可|好了)?$""")
 
+    /**
+     * 在开车模式或简洁版自动语音简报开启时，为发往当前会话主模型的消息追加极短隐藏指令：
+     * 让主模型在同一轮回复末尾附带一段 50–120 字纯口语中文车内简报（复用已有包月主模型，0 次额外 API 调用、0 分钱额外扣费）。
+     */
+    fun decoratePromptForDrivingMode(userText: String): String {
+        val clean = userText.trim()
+        if (clean.isEmpty() || clean.startsWith("/") || clean.contains("<!--DSH_VOICE_BRIEF_REQ-->")) return userText
+        return clean + DRIVING_PROMPT_MARKER +
+            "\n（附：我正处于语音简报模式，请你正常完整回复，并在正文最末尾额外附一段 " +
+            "$VOICE_BRIEF_OPEN_TAG" +
+            "50到120字纯口语中文播报稿：第一句说核心结论，有异常或风险口语点明，若有编号选项简要说明区别并点出推荐项；禁出现文件路径、代码、哈希或Markdown符号" +
+            "$VOICE_BRIEF_CLOSE_TAG）"
+    }
+
+    /** 清理用户气泡中隐藏的车载简报附加尾注，保持聊天记录清爽。 */
+    fun stripDrivingPromptHint(raw: String): String =
+        raw.replace(DRIVING_PROMPT_TAIL_RE, "").trimEnd()
+
+    /** 提取主模型同轮回复中附带的隐藏口语简报；不存在或为空时返回 null。 */
+    fun extractEmbeddedVoiceBrief(rawMarkdown: String): String? {
+        val m = EMBEDDED_BRIEF_RE.find(rawMarkdown) ?: return null
+        val inner = sanitizeSpokenLine(m.groupValues[1].replace("\n", " "))
+        return inner.takeIf { it.length >= 4 }?.take(220)
+    }
+
+    /** 从助手展示正文与流式草稿中剔除隐藏语音简报标记（含流式输出中未闭合的尾巴），绝不污染屏幕显示。 */
+    fun stripVoiceBriefMarkup(rawMarkdown: String): String {
+        if (!rawMarkdown.contains("VOICE_BRIEF")) return rawMarkdown
+        return rawMarkdown
+            .replace(EMBEDDED_BRIEF_RE, "")
+            .replace(UNCLOSED_BRIEF_TAIL_RE, "")
+            .trimEnd()
+    }
+
     /** 构造短文本直传或附件引用的 brief_summarize 指令。 */
     fun buildBriefSummarizeCommand(inlineText: String?, kind: String = "reply"): String {
         val obj = JSONObject()
@@ -92,7 +132,7 @@ object DrivingBriefEngine {
      * 抽取「核心结论 + 关键风险/提醒 + 末尾编号选项」，而非机械截断前 100 字。
      */
     fun buildLocalBrief(rawMarkdown: String, maxChars: Int = 150): String {
-        val trimmed = rawMarkdown.trim()
+        val trimmed = stripVoiceBriefMarkup(rawMarkdown).trim()
         if (trimmed.isEmpty()) return ""
         val choiceDoc = NumberedChoicesParser.parse(trimmed)
         val bodySource = if (choiceDoc.hasChoices) choiceDoc.bodyMarkdown else trimmed

@@ -93,25 +93,31 @@ fun ChatRow(
     onTranslateReasoning: (suspend (String) -> String?)? = null,
 ) {
     when (item) {
-        is ChatItem.User -> UserBubble(item, onCopied, onQuote)
-        is ChatItem.Assistant -> AssistantBubble(
-            text = item.text,
-            reasoning = if (conciseMode) "" else item.reasoning,
-            streaming = false,
-            interrupted = item.interrupted,
-            speaking = speakingKey == item.key,
-            telemetry = if (conciseMode) null else item.telemetry,
-            onCopied = onCopied,
-            onQuote = onQuote,
-            onQuoteSelection = onQuoteSelection,
-            onSelectionHold = onSelectionHold,
-            onOpenFile = onOpenFile,
-            onToggleSpeak = { onToggleSpeak(item.key, item.text) },
-            onExportCard = { onExportCard(item.text) },
-            onTranslateReasoning = onTranslateReasoning,
-        )
+        is ChatItem.User -> {
+            val cleanUser = item.copy(text = com.bslab.dshmuscle.data.DrivingBriefEngine.stripDrivingPromptHint(item.text))
+            UserBubble(cleanUser, onCopied, onQuote)
+        }
+        is ChatItem.Assistant -> {
+            val visibleText = com.bslab.dshmuscle.data.DrivingBriefEngine.stripVoiceBriefMarkup(item.text)
+            AssistantBubble(
+                text = visibleText,
+                reasoning = if (conciseMode) "" else item.reasoning,
+                streaming = false,
+                interrupted = item.interrupted,
+                speaking = speakingKey == item.key,
+                telemetry = if (conciseMode) null else item.telemetry,
+                onCopied = onCopied,
+                onQuote = onQuote,
+                onQuoteSelection = onQuoteSelection,
+                onSelectionHold = onSelectionHold,
+                onOpenFile = onOpenFile,
+                onToggleSpeak = { onToggleSpeak(item.key, visibleText) },
+                onExportCard = { onExportCard(visibleText) },
+                onTranslateReasoning = onTranslateReasoning,
+            )
+        }
         is ChatItem.Draft -> AssistantBubble(
-            text = item.text,
+            text = com.bslab.dshmuscle.data.DrivingBriefEngine.stripVoiceBriefMarkup(item.text),
             reasoning = if (conciseMode) "" else item.reasoning,
             streaming = true,
             tool = if (conciseMode) null else item.tool,

@@ -152,7 +152,8 @@ class MainActivity : ComponentActivity() {
                         } as? com.bslab.dshmuscle.data.ChatItem.Assistant
                         val choiceDoc = remember(latestRow?.key, latestRow?.text, chat?.running, pendingApp?.eventId) {
                             if (pendingApp == null && chat != null && !chat.running && latestRow != null) {
-                                com.bslab.dshmuscle.data.NumberedChoicesParser.parse(latestRow.text).takeIf { it.hasChoices }
+                                val cleanText = com.bslab.dshmuscle.data.DrivingBriefEngine.stripVoiceBriefMarkup(latestRow.text)
+                                com.bslab.dshmuscle.data.NumberedChoicesParser.parse(cleanText).takeIf { it.hasChoices }
                             } else {
                                 null
                             }
