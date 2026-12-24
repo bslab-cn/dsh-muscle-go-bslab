@@ -49,8 +49,58 @@ function errorBody(err) {
   return { ok: false, error: String(err?.message || err), code: err?.code || "error" };
 }
 
+function readOptionalService(ctx, serviceName) {
+  try {
+    if (typeof ctx?.get === "function") {
+      const svc = ctx.get(serviceName);
+      if (svc) return svc;
+    }
+  } catch {}
+  try {
+    return ctx?.[serviceName] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function readStreamToBuffer(stream) {
+  const chunks = [];
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+/** 从 /phone-bridge 附带的 file attachment 中读取完整 UTF-8 载荷（绕过 commands/execute 2048 字符上限）。 */
+export async function readFirstFileAttachmentText(attachments, attachmentsStore = null) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return null;
+  const block = attachments.find((b) => b && b.type === "file" && b.attachment) || attachments[0];
+  const att = block?.attachment ?? block;
+  if (!att) return null;
+  if (typeof att.text === "string") return att.text;
+  if (Buffer.isBuffer(att.data)) return att.data.toString("utf8");
+  if (typeof att.data === "string") return att.data;
+  if (Buffer.isBuffer(att.buffer)) return att.buffer.toString("utf8");
+  if (attachmentsStore && typeof attachmentsStore.fileHostPath === "function") {
+    try {
+      const hostPath = attachmentsStore.fileHostPath(att);
+      if (hostPath && fs.existsSync(hostPath)) {
+        return await fs.promises.readFile(hostPath, "utf8");
+      }
+    } catch {}
+  }
+  if (attachmentsStore && typeof attachmentsStore.readFileStream === "function") {
+    try {
+      const stream = attachmentsStore.readFileStream(att);
+      const buf = await readStreamToBuffer(stream);
+      return buf.toString("utf8");
+    } catch {}
+  }
+  return null;
+}
+
 /** Handles one /phone-bridge JSON payload from the phone. Returns a plain object. */
-export async function handlePhoneAction(bridge, payload, voiceAgent = null) {
+export async function handlePhoneAction(bridge, payload, voiceAgent = null, extras = {}) {
   const action = payload?.action;
   switch (action) {
     case "poll": {
@@ -62,6 +112,22 @@ export async function handlePhoneAction(bridge, payload, voiceAgent = null) {
     case "result": {
       const matched = bridge.handleResult(payload.id, payload.ok === true, payload.data, payload.error);
       return matched ? { ok: true } : { ok: true, ignored: true };
+    }
+    case "result_attachment": {
+      const rawText = await readFirstFileAttachmentText(extras.attachments, extras.attachmentsStore);
+      if (!rawText) {
+        return { ok: false, error: "missing or unreadable result attachment" };
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        bridge.handleResult(payload.id, false, undefined, "attached result json invalid");
+        return { ok: false, error: "attached result json invalid" };
+      }
+      const cmdId = payload.id || parsed.id;
+      const matched = bridge.handleResult(cmdId, parsed.ok === true, parsed.data, parsed.error);
+      return matched ? { ok: true, attached: true } : { ok: true, attached: true, ignored: true };
     }
     case "result_chunk": {
       return bridge.handleResultChunk(payload.id, payload.seq, payload.total, payload.part);
@@ -87,6 +153,24 @@ export async function handlePhoneAction(bridge, payload, voiceAgent = null) {
     }
     case "voice_status":
       return { ok: true, ...(voiceAgent ? voiceAgent.getStatus() : { running: false, lastTask: null }) };
+    case "brief_summarize": {
+      if (!voiceAgent || typeof voiceAgent.summarizeBrief !== "function") {
+        return { ok: false, error: "voice agent unavailable", code: "voice_agent_unavailable" };
+      }
+      let sourceText = typeof payload.text === "string" ? payload.text : "";
+      if (!sourceText && Array.isArray(extras.attachments) && extras.attachments.length > 0) {
+        const rawAtt = await readFirstFileAttachmentText(extras.attachments, extras.attachmentsStore);
+        if (rawAtt) {
+          try {
+            const parsed = JSON.parse(rawAtt);
+            sourceText = typeof parsed?.text === "string" ? parsed.text : rawAtt;
+          } catch {
+            sourceText = rawAtt;
+          }
+        }
+      }
+      return voiceAgent.summarizeBrief({ text: sourceText, kind: payload.kind || "reply" });
+    }
     case "status":
       return {
         ok: true,
@@ -95,20 +179,6 @@ export async function handlePhoneAction(bridge, payload, voiceAgent = null) {
       };
     default:
       return { ok: false, error: `unknown action: ${String(action)}` };
-  }
-}
-
-function readOptionalService(ctx, serviceName) {
-  try {
-    if (typeof ctx?.get === "function") {
-      const svc = ctx.get(serviceName);
-      if (svc) return svc;
-    }
-  } catch {}
-  try {
-    return ctx?.[serviceName] ?? null;
-  } catch {
-    return null;
   }
 }
 
@@ -137,6 +207,14 @@ export async function startBridgeServer(bridge, socketPath = defaultSocketPath()
       }
       if (req.method === "GET" && url.pathname === "/voice-status") {
         return send(res, 200, { ok: true, ...(voiceAgent ? voiceAgent.getStatus() : { running: false, lastTask: null }) });
+      }
+      if (req.method === "POST" && url.pathname === "/brief-summarize") {
+        if (!voiceAgent || typeof voiceAgent.summarizeBrief !== "function") {
+          return send(res, 503, { ok: false, error: "voice agent unavailable" });
+        }
+        const body = await readJson(req);
+        const out = await voiceAgent.summarizeBrief({ text: body.text, kind: body.kind || "reply" });
+        return send(res, 200, out);
       }
       if (req.method === "POST" && url.pathname === "/command") {
         const body = await readJson(req);
@@ -224,7 +302,7 @@ export function apply(ctx, _entryConfig = {}) {
     const d = commandsSvc.register({
       name: "phone-bridge",
       description: "DSH Go 手机远程操作桥接通道（内部调用）",
-      input: { hint: "<json>" },
+      input: { hint: "<json>", attachments: true },
       recordInput: false,
       handler: async (invocation) => {
         const raw = String(invocation?.rawInput ?? invocation?.input ?? "").trim();
@@ -237,7 +315,10 @@ export function apply(ctx, _entryConfig = {}) {
           }
         }
         try {
-          const out = await handlePhoneAction(bridge, payload, voiceAgent);
+          const out = await handlePhoneAction(bridge, payload, voiceAgent, {
+            attachments: invocation?.attachments ?? [],
+            attachmentsStore: getAttachments()
+          });
           return { kind: out.ok ? "success" : "error", text: JSON.stringify(out) };
         } catch (err) {
           return { kind: "error", text: JSON.stringify({ ok: false, error: String(err?.message || err) }) };

@@ -8,7 +8,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
+import android.util.Base64
 import androidx.core.app.NotificationCompat
 import com.bslab.dshmuscle.R
 import com.bslab.dshmuscle.data.TextLocalization
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 
 enum class PhoneControlStatus { OFF, STANDBY, RUNNING, STOPPED }
@@ -64,10 +67,14 @@ object PhoneControlBridge {
     private var appContext: Context? = null
     private var sessionProvider: () -> String? = { null }
     private var executor: suspend (String, String) -> String? = { _, _ -> null }
+    private var execWithAttachments: (suspend (String, String, List<String>) -> String?)? = null
+    private var bulkUploader: (suspend (String, String, String, Long) -> String?)? = null
     private var transcribeAudio: suspend (ByteArray) -> String = { "" }
     private var dispatchVoicePrompt: suspend (String) -> Result<Unit> =
         { Result.failure(IllegalStateException("未连接到电脑端会话")) }
+    private var onResultSummarySpoken: ((String) -> Unit)? = null
     private var voiceJob: Job? = null
+    @Volatile private var hostSupportsAttachmentResult = true
 
     private var loopJob: Job? = null
     @Volatile private var emergencyStopped = false
@@ -93,12 +100,19 @@ object PhoneControlBridge {
         exec: suspend (String, String) -> String?,
         transcribeAudio: suspend (ByteArray) -> String = { "" },
         dispatchVoicePrompt: suspend (String) -> Result<Unit> = { Result.failure(IllegalStateException("未连接到电脑端会话")) },
+        bulkUpload: (suspend (String, String, String, Long) -> String?)? = null,
+        execAttachments: (suspend (String, String, List<String>) -> String?)? = null,
+        onResultSummary: ((String) -> Unit)? = null,
     ) {
         appContext = context.applicationContext
         sessionProvider = session
         executor = exec
+        this.bulkUploader = bulkUpload
+        this.execWithAttachments = execAttachments
         this.transcribeAudio = transcribeAudio
         this.dispatchVoicePrompt = dispatchVoicePrompt
+        this.onResultSummarySpoken = onResultSummary
+        hostSupportsAttachmentResult = true
         val enabled = prefs()?.getBoolean(KEY_ENABLED, false) == true
         val overlay = prefs()?.getBoolean(KEY_OVERLAY_ENABLED, false) == true
         _ui.update {
@@ -339,8 +353,7 @@ object PhoneControlBridge {
         if (emergencyStopped) return
         refreshStatus()
         try {
-            val lines = PhoneControlProtocol.buildChunkedSafeResults(cmd.id, ok, data, error)
-            sendResultChunks(sid, lines)
+            sendResultSmart(sid, cmd.id, ok, data, error)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -356,6 +369,54 @@ object PhoneControlBridge {
                 executor(sid, PhoneControlProtocol.buildSafeResult(cmd.id, ok, minimal, error, maxBytes = 1_600))
             }
         }
+    }
+
+    /**
+     * 智能高速回传结果：
+     * - 短回执（<= 1850 字符）单条命令直发；
+     * - 大回执（如截屏或超大控件树）优先通过 DSH 原生 fileUploads/upload 单次整包上传 + result_attachment 引用
+     *   （在阿里云公网中转与局域网直连上彻底告别 30–50 片分片往返！）；
+     * - 若旧版电脑端尚未支持附件回执或上传异常，自动无感降级到 8 路并发分片发送。
+     */
+    private suspend fun sendResultSmart(
+        sid: String,
+        cmdId: String,
+        ok: Boolean,
+        data: JSONObject?,
+        error: String?,
+    ) {
+        val fullCmd = PhoneControlProtocol.buildSafeResult(cmdId, ok, data, error)
+        if (fullCmd.length <= PhoneControlProtocol.MAX_SINGLE_COMMAND_CHARS) {
+            if (!emergencyStopped) executor(sid, fullCmd)
+            return
+        }
+        val uploader = bulkUploader
+        val execAtt = execWithAttachments
+        if (hostSupportsAttachmentResult && uploader != null && execAtt != null && !emergencyStopped) {
+            val rawJson = fullCmd.removePrefix(PhoneControlProtocol.COMMAND_PREFIX)
+            val bytes = rawJson.toByteArray(Charsets.UTF_8)
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val uploaded = runCatching {
+                val receiptId = uploader(sid, "pb-result-$cmdId.json", b64, bytes.size.toLong())
+                if (receiptId.isNullOrBlank()) error("empty receiptId")
+                val resp = execAtt(sid, PhoneControlProtocol.buildResultAttachment(cmdId), listOf(receiptId))
+                if (resp != null && (resp.contains("does not accept attachments", ignoreCase = true) || resp.contains("unknown action", ignoreCase = true))) {
+                    hostSupportsAttachmentResult = false
+                    error("host does not support result_attachment")
+                }
+                true
+            }
+            if (uploaded.isSuccess) return
+            val errMsg = uploaded.exceptionOrNull()?.message.orEmpty()
+            if (errMsg.contains("does not accept attachments", ignoreCase = true) ||
+                errMsg.contains("unknown action", ignoreCase = true) ||
+                errMsg.contains("METHOD_NOT_ALLOWED", ignoreCase = true)
+            ) {
+                hostSupportsAttachmentResult = false
+            }
+        }
+        val lines = PhoneControlProtocol.buildChunkedSafeResults(cmdId, ok, data, error)
+        sendResultChunks(sid, lines)
     }
 
     /**
@@ -399,6 +460,7 @@ object PhoneControlBridge {
 
     private fun actionLabel(cmd: PhoneCommand): String = when (cmd.type) {
         "observe", "status" -> "看屏中…"
+        "act_batch" -> "连招执行中…"
         "act" -> when (cmd.payload.optString("action").ifBlank { cmd.payload.optString("type") }) {
             "tap", "click", "long_press", "long_click" -> "点击中…"
             "swipe", "scroll", "drag" -> "滑动中…"
@@ -432,10 +494,11 @@ object PhoneControlBridge {
         }
     }
 
-    fun showVoiceResult(summary: String, durationMs: Long = 6_500L) {
+    fun showVoiceResult(summary: String, durationMs: Long = 6_500L, speak: Boolean = true) {
         val clean = PhoneControlProtocol.sanitizeUtf16(summary).trim().take(72)
         if (clean.isEmpty()) return
         setVoice(VoiceOrbPhase.RESULT, clean)
+        if (speak) runCatching { onResultSummarySpoken?.invoke(clean) }
         voiceJob?.cancel()
         voiceJob = scope.launch {
             delay(durationMs.coerceIn(2_000L, 12_000L))
@@ -564,16 +627,25 @@ object PhoneControlBridge {
         )
     }
 
+    private fun optFiniteDouble(obj: JSONObject, key: String): Double? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val v = obj.optDouble(key, Double.NaN)
+        return if (v.isFinite()) v else null
+    }
+
     private suspend fun handle(svc: PhoneControlAccessibilityService, cmd: PhoneCommand): JSONObject = when (cmd.type) {
         "status" -> JSONObject().put("device", JSONObject().apply {
             val d = deviceInfo(svc)
             put("model", d.model).put("sdk", d.sdk).put("currentPackage", d.currentPackage ?: JSONObject.NULL)
         })
         "observe" -> svc.observe(
-            cmd.payload.optBoolean("includeScreenshot", false),
-            cmd.payload.optInt("maxNodes", PhoneControlProtocol.DEFAULT_MAX_NODES),
+            includeScreenshot = cmd.payload.optBoolean("includeScreenshot", false),
+            maxNodes = cmd.payload.optInt("maxNodes", PhoneControlProtocol.DEFAULT_MAX_NODES),
+            lastTapRx = optFiniteDouble(cmd.payload, "lastTapRx"),
+            lastTapRy = optFiniteDouble(cmd.payload, "lastTapRy"),
         )
         "list_apps" -> svc.listAppsJson(cmd.payload.optInt("limit", 100))
+        "act_batch" -> handleActBatch(svc, cmd.payload)
         "act" -> {
             val action = cmd.payload.optString("action").ifBlank { cmd.payload.optString("type") }
             val params = cmd.payload.optJSONObject("params") ?: cmd.payload
@@ -592,14 +664,29 @@ object PhoneControlBridge {
                     }
                     outcome = PhoneControlAuditOutcome.CONFIRMED
                 }
+                val actionStartMs = SystemClock.elapsedRealtime()
                 val actResult = svc.act(action, params)
                 val observeAfter = cmd.payload.optBoolean("observeAfter", false)
                 if (observeAfter && !emergencyStopped) {
-                    val delayMs = cmd.payload.optInt("observeDelayMs", 220).coerceIn(0, 1500).toLong()
-                    if (delayMs > 0) delay(delayMs)
+                    val settleUi = cmd.payload.optBoolean("settleUi", true)
+                    if (settleUi) {
+                        when (action) {
+                            "launch_app" -> svc.waitForUiSettle(actionStartMs, minWaitMs = 280L, maxWaitMs = 1_250L, quietMs = 160L, noEventCapMs = 950L)
+                            "swipe" -> svc.waitForUiSettle(actionStartMs, minWaitMs = 120L, maxWaitMs = 500L, quietMs = 110L, noEventCapMs = 200L)
+                            else -> svc.waitForUiSettle(actionStartMs, minWaitMs = 90L, maxWaitMs = 650L, quietMs = 110L, noEventCapMs = 220L)
+                        }
+                    } else {
+                        val delayMs = cmd.payload.optInt("observeDelayMs", 220).coerceIn(0, 1500).toLong()
+                        if (delayMs > 0) delay(delayMs)
+                    }
                     val maxNodes = cmd.payload.optInt("maxNodes", 120).coerceIn(1, PhoneControlProtocol.HARD_MAX_NODES)
                     val observeShot = cmd.payload.optBoolean("observeScreenshot", false)
-                    runCatching { svc.observe(observeShot, maxNodes) }.getOrNull()?.let { actResult.put("observation", it) }
+                    val tapArr = actResult.optJSONArray("resolvedTap")
+                    val lastTapRx = optFiniteDouble(cmd.payload, "lastTapRx")
+                        ?: if (observeShot && tapArr != null && tapArr.length() == 2) tapArr.optDouble(0, Double.NaN).takeIf { it.isFinite() } else null
+                    val lastTapRy = optFiniteDouble(cmd.payload, "lastTapRy")
+                        ?: if (observeShot && tapArr != null && tapArr.length() == 2) tapArr.optDouble(1, Double.NaN).takeIf { it.isFinite() } else null
+                    runCatching { svc.observe(observeShot, maxNodes, lastTapRx, lastTapRy) }.getOrNull()?.let { actResult.put("observation", it) }
                 }
                 actResult
             } catch (e: CancellationException) {
@@ -617,7 +704,7 @@ object PhoneControlBridge {
         "notify" -> {
             val text = cmd.payload.optString("text").trim()
             val durationMs = cmd.payload.optLong("durationMs", 6_500L)
-            if (text.isNotEmpty()) showVoiceResult(text, durationMs)
+            if (text.isNotEmpty()) showVoiceResult(text, durationMs, speak = true)
             JSONObject().put("shown", text.isNotEmpty())
         }
         "emergency_stop" -> {
@@ -627,6 +714,91 @@ object PhoneControlBridge {
             JSONObject().put("stopped", true)
         }
         else -> throw IllegalArgumentException("不支持的指令类型：${cmd.type}")
+    }
+
+    /** 端侧确定性批量连招执行器：每步逐一过安全护栏，遇报错或意外切应用立刻熔断并返回最新屏幕。 */
+    private suspend fun handleActBatch(svc: PhoneControlAccessibilityService, payload: JSONObject): JSONObject {
+        val steps = payload.optJSONArray("steps") ?: JSONArray()
+        val total = minOf(steps.length(), 5)
+        if (total <= 0) throw IllegalArgumentException("批量步骤不能为空")
+        val stopOnPkgChange = payload.optBoolean("stopOnPkgChange", true)
+        val initialPkg = svc.currentPackage()
+        val stepResults = JSONArray()
+        var completed = 0
+        var stoppedReason: String? = null
+        var lastResolvedTap: JSONArray? = null
+
+        for (i in 0 until total) {
+            if (emergencyStopped) {
+                stoppedReason = "emergency_stop"
+                break
+            }
+            val step = steps.optJSONObject(i) ?: continue
+            val action = step.optString("action").ifBlank { step.optString("type") }
+            if (action.isBlank()) continue
+            val input = svc.guardInput(action, step)
+            val summary = input.targetText.orEmpty().ifBlank { input.inputText.orEmpty() }.take(40)
+            var outcome = PhoneControlAuditOutcome.ALLOWED
+            var detail = ""
+            try {
+                val decision = PhoneControlGuard.evaluate(input)
+                if (decision.needsConfirm) {
+                    detail = decision.reason
+                    if (!requestConfirmation(action, decision.reason)) {
+                        outcome = PhoneControlAuditOutcome.DENIED
+                        stoppedReason = "guard_denied:$action"
+                        break
+                    }
+                    outcome = PhoneControlAuditOutcome.CONFIRMED
+                }
+                val t0 = SystemClock.elapsedRealtime()
+                val res = svc.act(action, step)
+                res.optJSONArray("resolvedTap")?.let { lastResolvedTap = it }
+                stepResults.put(JSONObject().put("index", i).put("action", action).put("done", true))
+                completed++
+                val stepDelay = step.optInt("delayMs", -1)
+                if (stepDelay > 0) {
+                    delay(stepDelay.coerceAtMost(1_200).toLong())
+                } else {
+                    svc.waitForUiSettle(t0, minWaitMs = 80L, maxWaitMs = 420L, quietMs = 95L, noEventCapMs = 170L)
+                }
+                if (stopOnPkgChange && i < total - 1) {
+                    val curPkg = svc.currentPackage()
+                    if (!initialPkg.isNullOrBlank() && !curPkg.isNullOrBlank() && curPkg != initialPkg) {
+                        stoppedReason = "package_changed:$curPkg"
+                        break
+                    }
+                }
+            } catch (e: CancellationException) {
+                outcome = PhoneControlAuditOutcome.FAILED
+                detail = e.message.orEmpty()
+                throw e
+            } catch (e: Exception) {
+                outcome = PhoneControlAuditOutcome.FAILED
+                detail = e.message ?: e.javaClass.simpleName
+                stoppedReason = "step_${i}_failed:$detail"
+                stepResults.put(JSONObject().put("index", i).put("action", action).put("done", false).put("error", detail))
+                break
+            } finally {
+                auditLog.record("batch:$action", input.packageName.orEmpty(), summary, outcome, detail)
+            }
+        }
+
+        val out = JSONObject()
+            .put("action", "act_batch")
+            .put("done", completed > 0)
+            .put("completedSteps", completed)
+            .put("totalSteps", total)
+            .put("steps", stepResults)
+        if (stoppedReason != null) out.put("stoppedEarlyReason", stoppedReason)
+        if (lastResolvedTap != null) out.put("resolvedTap", lastResolvedTap)
+
+        if (payload.optBoolean("observeAfter", true) && !emergencyStopped) {
+            val maxNodes = payload.optInt("maxNodes", 120).coerceIn(1, PhoneControlProtocol.HARD_MAX_NODES)
+            val observeShot = payload.optBoolean("observeScreenshot", false)
+            runCatching { svc.observe(observeShot, maxNodes) }.getOrNull()?.let { out.put("observation", it) }
+        }
+        return out
     }
 
     // ---- 高危确认 ----
@@ -688,7 +860,7 @@ object PhoneControlBridge {
         pendingConfirm?.complete(false)
         _ui.update { it.copy(currentAction = "") }
         refreshStatus()
-        showVoiceResult("已停止当前任务", durationMs = 2_200L)
+        showVoiceResult("已停止当前任务", durationMs = 2_200L, speak = false)
         val sid = sessionProvider()
         if (sid != null) {
             scope.launch {

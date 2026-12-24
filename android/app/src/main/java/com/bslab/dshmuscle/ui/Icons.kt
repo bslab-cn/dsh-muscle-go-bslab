@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DesktopMac
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -67,6 +69,8 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Timelapse
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.Icons as M
 
@@ -139,4 +143,8 @@ object Icons {
     val screenOff = M.Rounded.DarkMode
     val screenOn = M.Rounded.LightMode
     val power = M.Rounded.PowerSettingsNew
+    val driving = M.Rounded.DirectionsCar
+    val volumeUp = M.Rounded.VolumeUp
+    val volumeOff = M.Rounded.VolumeOff
+    val replay = M.Rounded.Replay
 }

@@ -144,6 +144,44 @@ class MainActivity : ComponentActivity() {
                     if (s.showDiagnostics) {
                         DiagnosticsSheet(s, vm, onDismiss = vm::closeDiagnostics)
                     }
+                    if (s.drivingMode) {
+                        val chat = s.chat
+                        val pendingApp = vm.currentDrivingPendingApproval()
+                        val latestRow = chat?.rows?.lastOrNull {
+                            it is com.bslab.dshmuscle.data.ChatItem.Assistant && it.text.isNotBlank()
+                        } as? com.bslab.dshmuscle.data.ChatItem.Assistant
+                        val choiceDoc = remember(latestRow?.key, latestRow?.text, chat?.running, pendingApp?.eventId) {
+                            if (pendingApp == null && chat != null && !chat.running && latestRow != null) {
+                                com.bslab.dshmuscle.data.NumberedChoicesParser.parse(latestRow.text).takeIf { it.hasChoices }
+                            } else {
+                                null
+                            }
+                        }
+                        com.bslab.dshmuscle.ui.DrivingModeOverlay(
+                            sessionTitle = chat?.title.orEmpty(),
+                            running = chat?.running == true,
+                            speaking = s.speakingKey != null,
+                            briefLoading = s.drivingBriefLoading,
+                            transcribing = s.transcribingVoice,
+                            briefText = s.drivingBriefText,
+                            lastHeard = s.drivingLastHeard,
+                            speechRate = s.ttsSpeechRate,
+                            pendingApproval = pendingApp,
+                            choiceDoc = choiceDoc,
+                            approveCountdownSec = s.drivingApproveCountdownSec,
+                            onExit = vm::exitDrivingMode,
+                            onCycleRate = vm::cycleTtsSpeechRate,
+                            onReplay = vm::replayDrivingBrief,
+                            onReadFull = vm::readDrivingFullReply,
+                            onStopSpeak = vm::stopSpeaking,
+                            onCancelApproveCountdown = vm::cancelDrivingApproveCountdown,
+                            onApproveNow = vm::approveDrivingApprovalNow,
+                            onDenyNow = vm::denyDrivingApprovalNow,
+                            onPickChoice = vm::submitDrivingChoice,
+                            onVoiceRecorded = vm::submitDrivingVoice,
+                            onError = { vm.showError(it) },
+                        )
+                    }
                     if (s.showRemoteScreen) {
                         val sid = vm.remoteScreenSessionId()
                         if (sid != null) {

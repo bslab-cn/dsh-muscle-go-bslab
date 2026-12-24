@@ -180,5 +180,16 @@ class PhoneControlProtocolTest {
         }
         val reassembled = JSONObject(joined.toString())
         assertEquals(fakeB64, reassembled.getJSONObject("data").getString("screenshotBase64"))
+
+        val attCmd = PhoneControlProtocol.buildResultAttachment("cmd_shot")
+        assertTrue(attCmd.length < 120)
+        val attObj = JSONObject(attCmd.removePrefix("/phone-bridge "))
+        assertEquals("result_attachment", attObj.getString("action"))
+        assertEquals("cmd_shot", attObj.getString("id"))
+
+        val rawPayload = PhoneControlProtocol.buildRawResultPayload("cmd_shot", true, payload)
+        assertFalse(rawPayload.startsWith("/phone-bridge"))
+        val rawObj = JSONObject(rawPayload)
+        assertEquals(fakeB64, rawObj.getJSONObject("data").getString("screenshotBase64"))
     }
 }

@@ -477,6 +477,14 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
                 )
             }
             CommandCenterButton(commandCenterCount) { vm.openCommandCenter() }
+            IconButton(onClick = { haptics?.tick(); vm.enterDrivingMode() }, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    Icons.driving,
+                    "开车语音简报模式",
+                    tint = if (state.drivingMode || (state.conciseMode && state.autoVoiceBriefEnabled)) p.mint else p.text,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
             if (state.hostCapabilities.hasFreefallScreen) {
                 IconButton(onClick = { vm.openRemoteScreen() }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.screen, "电脑副屏", tint = p.accent, modifier = Modifier.size(19.dp))
@@ -491,6 +499,7 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
                 }
                 val menuAgentCount = proj.subagents.size + (proj.agentTeam?.teammates?.size ?: 0)
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = p.cardHigh) {
+                    MenuRow(Icons.driving, "开车语音简报模式") { menu = false; vm.enterDrivingMode() }
                     MenuRow(Icons.copy, "复制 Session ID") { menu = false; copyCurrentSessionId() }
                     MenuRow(Icons.file, "本会话产出物（${sessionArtifacts.size}）") { menu = false; sheet = ChatSheet.Artifacts }
                     MenuRow(Icons.edit, "本会话改动总览（${changesSummary.totalCount}）") { menu = false; sheet = ChatSheet.Changes }

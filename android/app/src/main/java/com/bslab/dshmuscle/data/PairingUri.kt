@@ -50,14 +50,14 @@ fun parsePairingInput(raw: String): PairingPayload? {
 }
 
 /**
- * 判断给定地址是否属于局域网或 Tailscale 私网地址，
- * 用于在登录界面高亮「局域网 / Tailscale 零中转直连」。
+ * 判断给定地址是否属于局域网私网地址，
+ * 用于在登录界面高亮「局域网零中转直连」。
  */
-fun isLanOrTailscaleUrl(url: String): Boolean {
+fun isLocalDirectUrl(url: String): Boolean {
     val host = extractHost(url) ?: return false
     val lower = host.lowercase()
 
-    if (lower.endsWith(".local") || lower.endsWith(".ts.net")) return true
+    if (lower.endsWith(".local")) return true
     if (lower.startsWith("192.168.") || lower.startsWith("10.")) return true
 
     val parts = lower.split('.')
@@ -71,13 +71,14 @@ fun isLanOrTailscaleUrl(url: String): Boolean {
         ) {
             // 172.16.0.0/12
             if (a == 172 && b in 16..31) return true
-            // Tailscale / CGNAT 100.64.0.0/10
-            if (a == 100 && b in 64..127) return true
         }
     }
 
     return false
 }
+
+@Deprecated("Use isLocalDirectUrl instead", ReplaceWith("isLocalDirectUrl(url)"))
+fun isLanOrTailscaleUrl(url: String): Boolean = isLocalDirectUrl(url)
 
 private fun parsePairingUri(raw: String): PairingPayload? {
     val uri = runCatching { URI(raw) }.getOrNull() ?: return null

@@ -76,7 +76,7 @@ import com.bslab.dshmuscle.data.PairingFingerprint
 import com.bslab.dshmuscle.data.PairingImportResult
 import com.bslab.dshmuscle.data.PairingPayload
 import com.bslab.dshmuscle.data.PairingTrustPolicy
-import com.bslab.dshmuscle.data.isLanOrTailscaleUrl
+import com.bslab.dshmuscle.data.isLocalDirectUrl
 import com.bslab.dshmuscle.data.parsePairingInput
 
 @Composable
@@ -97,7 +97,7 @@ fun LoginScreen(
     var pairingError by remember { mutableStateOf<String?>(null) }
     var showPairingDialog by remember { mutableStateOf(false) }
     var pairingDraft by remember { mutableStateOf("") }
-    val isDirectConnection = remember(serverUrl) { isLanOrTailscaleUrl(serverUrl) }
+    val isDirectConnection = remember(serverUrl) { isLocalDirectUrl(serverUrl) }
     val canLogin = serverUrl.isNotBlank() && email.isNotBlank() && password.isNotEmpty() && !state.busy
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -348,7 +348,7 @@ fun LoginScreen(
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             ) {
                 Text(
-                    "局域网 / Tailscale 零中转直连",
+                    "局域网零中转直连",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFF2E7D32),
                     fontWeight = FontWeight.SemiBold,

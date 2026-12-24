@@ -143,6 +143,9 @@ import com.bslab.dshmuscle.data.SessionRow
 import com.bslab.dshmuscle.data.Sessions
 import com.bslab.dshmuscle.data.ShareCardExporter
 import com.bslab.dshmuscle.data.SlashCommand
+import com.bslab.dshmuscle.data.DrivingBriefEngine
+import com.bslab.dshmuscle.data.DrivingVoiceIntent
+import com.bslab.dshmuscle.data.NumberedChoicesParser
 import com.bslab.dshmuscle.data.SoundCue
 import com.bslab.dshmuscle.data.SpeechAndSound
 import com.bslab.dshmuscle.data.StagedFile
@@ -280,6 +283,13 @@ data class UiState(
     val backdropVividness: Float = 0.90f,
     val touchRippleEnabled: Boolean = true,
     val conciseMode: Boolean = false,
+    val drivingMode: Boolean = false,
+    val autoVoiceBriefEnabled: Boolean = false,
+    val ttsSpeechRate: Float = SpeechAndSound.DEFAULT_SPEECH_RATE,
+    val drivingBriefText: String = "",
+    val drivingBriefLoading: Boolean = false,
+    val drivingLastHeard: String = "",
+    val drivingApproveCountdownSec: Int = 0,
     val sessionViewMode: String = "all",
     val autoArchiveDays: Int = 0,
     val hapticsEnabled: Boolean = true,
@@ -535,6 +545,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     // relay both need a copy; opening several large clips at once exhausts the heap.
     private val uploadSlot = Semaphore(1)
     private var voiceTranscribeJob: Job? = null
+    private var drivingBriefJob: Job? = null
+    private var drivingApproveJob: Job? = null
+    private var lastBriefedMessageKey: String? = null
     private var followReopenAttempts = 0
     private var workspaceReopenAttempts = 0
     private var foreground = true
@@ -612,6 +625,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             session = { remoteScreenSessionId() },
             exec = { sid, line -> api.execute(sid, line) },
             transcribeAudio = { wav -> transcribeAudioBytes(wav) },
+            bulkUpload = { sid, fileName, b64, bytes -> api.uploadPromptFile(sid, fileName, b64, bytes).receiptId },
+            execAttachments = { sid, line, receipts -> api.execute(sid, line, receipts) },
+            onResultSummary = { summary -> speakPhoneControlSummaryIfEnabled(summary) },
         )
         UpdateScheduler.sync(app)
         registerNetworkMonitor()
@@ -645,6 +661,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             val savedVividness = repo.backdropVividness()
             val savedRipple = repo.touchRippleEnabled()
             val savedConcise = repo.conciseMode()
+            val savedAutoVoiceBrief = repo.autoVoiceBriefEnabled()
+            val savedTtsRate = repo.ttsSpeechRate()
+            speechAndSound.speechRate = savedTtsRate
             val savedDefaultFullAccess = repo.defaultFullAccess()
             val savedSeen = repo.loadSeenSessions()
             val savedAutoUpdate = updatePrefs.autoCheckEnabled
@@ -669,6 +688,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     backdropVividness = savedVividness,
                     touchRippleEnabled = savedRipple,
                     conciseMode = savedConcise,
+                    autoVoiceBriefEnabled = savedAutoVoiceBrief,
+                    ttsSpeechRate = savedTtsRate,
                     defaultFullAccess = savedDefaultFullAccess,
                     sessionViewMode = savedViewMode,
                     autoArchiveDays = savedArchiveDays,
@@ -1514,6 +1535,297 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     fun setConciseMode(enabled: Boolean) {
         repo.setConciseMode(enabled)
         _state.update { it.copy(conciseMode = enabled) }
+    }
+
+    fun setAutoVoiceBriefEnabled(enabled: Boolean) {
+        repo.setAutoVoiceBriefEnabled(enabled)
+        _state.update { it.copy(autoVoiceBriefEnabled = enabled) }
+    }
+
+    fun setTtsSpeechRate(rate: Float) {
+        val clamped = rate.coerceIn(0.8f, 1.6f)
+        repo.setTtsSpeechRate(clamped)
+        speechAndSound.speechRate = clamped
+        _state.update { it.copy(ttsSpeechRate = clamped) }
+    }
+
+    fun cycleTtsSpeechRate() {
+        val rates = SpeechAndSound.SPEECH_RATE_OPTIONS
+        val cur = _state.value.ttsSpeechRate
+        val idx = rates.indexOfFirst { kotlin.math.abs(it - cur) < 0.08f }.let { if (it < 0) 0 else it }
+        val next = rates[(idx + 1) % rates.size]
+        setTtsSpeechRate(next)
+        toast("播报语速已切至 ${next}x")
+    }
+
+    fun enterDrivingMode() {
+        cancelDrivingApproveCountdown()
+        _state.update { it.copy(drivingMode = true) }
+        val s = _state.value
+        val chat = s.chat ?: return
+        val pendingApp = s.requests.firstOrNull { it is HostRequest.Approval && it.sessionId == chat.sessionId } as? HostRequest.Approval
+            ?: s.requests.firstOrNull { it is HostRequest.Approval } as? HostRequest.Approval
+        if (pendingApp != null) {
+            val brief = DrivingBriefEngine.buildApprovalBrief(pendingApp.tool, pendingApp.reason)
+            _state.update { it.copy(drivingBriefText = brief, drivingBriefLoading = false) }
+            speechAndSound.speakDirect("driving-approval-${pendingApp.eventId}", brief, sanitize = false) { err -> toast(err) }
+            return
+        }
+        val latest = latestAssistantRow(chat)
+        if (latest != null) {
+            summarizeAndSpeakReply(chat.sessionId, latest.key, latest.text, forceSpeak = true)
+        } else {
+            val welcome = if (chat.running) "电脑正在处理中，完成后会自动把简报念给你听。" else "已进入开车模式，按住下半屏直接说话。"
+            _state.update { it.copy(drivingBriefText = welcome, drivingBriefLoading = false) }
+            speechAndSound.speakDirect("driving-enter", welcome, sanitize = false) {}
+        }
+    }
+
+    fun exitDrivingMode() {
+        cancelDrivingApproveCountdown()
+        drivingBriefJob?.cancel()
+        drivingBriefJob = null
+        speechAndSound.stopSpeaking()
+        _state.update { it.copy(drivingMode = false, drivingBriefLoading = false) }
+    }
+
+    fun replayDrivingBrief() {
+        val brief = _state.value.drivingBriefText.trim()
+        if (brief.isNotBlank()) {
+            speechAndSound.speakDirect("driving-replay-${System.currentTimeMillis()}", brief, sanitize = false) { err -> toast(err) }
+            return
+        }
+        val chat = _state.value.chat ?: return
+        val latest = latestAssistantRow(chat)
+        if (latest != null) {
+            summarizeAndSpeakReply(chat.sessionId, latest.key, latest.text, forceSpeak = true)
+        } else {
+            toast("当前还没有可播报的简报")
+        }
+    }
+
+    fun readDrivingFullReply() {
+        val chat = _state.value.chat ?: return
+        val latest = latestAssistantRow(chat)
+        if (latest == null) {
+            toast("当前还没有可朗读的助手回复")
+            return
+        }
+        speechAndSound.speakDirect("driving-full-${latest.key}", latest.text, sanitize = true) { err -> toast(err) }
+    }
+
+    fun cancelDrivingApproveCountdown() {
+        drivingApproveJob?.cancel()
+        drivingApproveJob = null
+        if (_state.value.drivingApproveCountdownSec > 0) {
+            _state.update { it.copy(drivingApproveCountdownSec = 0) }
+        }
+    }
+
+    fun currentDrivingPendingApproval(): HostRequest.Approval? {
+        val s = _state.value
+        val sid = s.chat?.sessionId
+        return s.requests.firstOrNull { it is HostRequest.Approval && it.sessionId == sid } as? HostRequest.Approval
+            ?: s.requests.firstOrNull { it is HostRequest.Approval } as? HostRequest.Approval
+    }
+
+    fun approveDrivingApprovalNow() {
+        cancelDrivingApproveCountdown()
+        val req = currentDrivingPendingApproval() ?: return
+        answerApproval(req, allow = true)
+        speechAndSound.speakDirect("driving-approved", "已批准执行", sanitize = false) {}
+    }
+
+    fun denyDrivingApprovalNow() {
+        cancelDrivingApproveCountdown()
+        val req = currentDrivingPendingApproval() ?: return
+        answerApproval(req, allow = false)
+        speechAndSound.speakDirect("driving-denied", "已拒绝本次操作", sanitize = false) {}
+    }
+
+    fun submitDrivingChoice(payloadText: String, echo: String) {
+        cancelDrivingApproveCountdown()
+        val sent = send(payloadText, emptyList())
+        if (sent) {
+            _state.update { it.copy(drivingLastHeard = echo) }
+            speechAndSound.speakDirect("driving-choice-${System.currentTimeMillis()}", echo, sanitize = false) {}
+        }
+    }
+
+    private fun startDrivingApproveCountdown(req: HostRequest.Approval) {
+        cancelDrivingApproveCountdown()
+        speechAndSound.playCue(SoundCue.Approval)
+        speechAndSound.speakDirect("driving-approve-cd", "收到同意，两秒后批准", sanitize = false) {}
+        drivingApproveJob = viewModelScope.launch {
+            for (sec in 2 downTo 1) {
+                _state.update { it.copy(drivingApproveCountdownSec = sec) }
+                delay(1_000L)
+            }
+            _state.update { it.copy(drivingApproveCountdownSec = 0) }
+            drivingApproveJob = null
+            if (_state.value.requests.any { it.eventId == req.eventId }) {
+                answerApproval(req, allow = true)
+                speechAndSound.speakDirect("driving-approved-auto", "已批准执行", sanitize = false) {}
+            }
+        }
+    }
+
+    fun submitDrivingVoice(wavBytes: ByteArray) {
+        val targetSid = _state.value.chat?.sessionId ?: return
+        val targetEpoch = activeSessionEpoch
+        cancelDrivingApproveCountdown()
+        speechAndSound.stopSpeaking()
+        voiceTranscribeJob?.cancel()
+        val job = viewModelScope.launch {
+            _state.update { it.copy(transcribingVoice = true) }
+            try {
+                val text = transcribeAudioBytes(wavBytes)
+                if (!isActiveSession(targetEpoch, targetSid)) return@launch
+                if (text.isBlank()) {
+                    toast("未识别到清晰语音，请重试")
+                    speechAndSound.speakDirect("driving-empty", "没听清，请再说一遍", sanitize = false) {}
+                    return@launch
+                }
+                _state.update { it.copy(drivingLastHeard = text) }
+                val pendingApp = currentDrivingPendingApproval()
+                val chat = _state.value.chat
+                val latest = chat?.let(::latestAssistantRow)
+                val choiceDoc = if (pendingApp == null && chat != null && !chat.running && latest != null) {
+                    NumberedChoicesParser.parse(latest.text).takeIf { it.hasChoices }
+                } else null
+
+                when (val intent = DrivingBriefEngine.parseDrivingVoiceIntent(text, pendingApp != null, choiceDoc)) {
+                    DrivingVoiceIntent.ReplayBrief -> replayDrivingBrief()
+                    DrivingVoiceIntent.ReadFullText -> readDrivingFullReply()
+                    DrivingVoiceIntent.StopSpeaking -> stopSpeaking()
+                    DrivingVoiceIntent.ExitDrivingMode -> exitDrivingMode()
+                    DrivingVoiceIntent.ApprovePending -> {
+                        if (pendingApp != null) startDrivingApproveCountdown(pendingApp)
+                    }
+                    DrivingVoiceIntent.DenyPending -> {
+                        if (pendingApp != null) {
+                            answerApproval(pendingApp, allow = false)
+                            speechAndSound.speakDirect("driving-denied", "已拒绝本次操作", sanitize = false) {}
+                        }
+                    }
+                    is DrivingVoiceIntent.RejectAndModify -> {
+                        if (pendingApp != null) {
+                            answerApproval(pendingApp, allow = false)
+                        }
+                        val sent = send(intent.instruction, emptyList())
+                        if (sent) {
+                            speechAndSound.speakDirect("driving-modify", "已拒绝原操作，按你的新要求继续处理", sanitize = false) {}
+                        }
+                    }
+                    is DrivingVoiceIntent.PickChoice -> {
+                        submitDrivingChoice(intent.payloadText, intent.spokenFeedback)
+                    }
+                    is DrivingVoiceIntent.SendFollowUp -> {
+                        val quickDisplay = if (_state.value.hostCapabilities.hasHostOps) matchVoiceDisplayCommand(intent.text) else null
+                        if (quickDisplay != null) {
+                            triggerHostDisplay(quickDisplay)
+                            speechAndSound.speakDirect("driving-host", "已执行${quickDisplay.label}", sanitize = false) {}
+                        } else {
+                            val sent = send(intent.text, emptyList())
+                            if (sent) {
+                                speechAndSound.speakDirect("driving-sent", "收到，正在处理", sanitize = false) {}
+                            }
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                return@launch
+            } catch (e: Throwable) {
+                if (isActiveSession(targetEpoch, targetSid)) fail(e)
+            } finally {
+                if (targetEpoch == activeSessionEpoch && voiceTranscribeJob == coroutineContext[Job]) {
+                    voiceTranscribeJob = null
+                    _state.update { it.copy(transcribingVoice = false) }
+                }
+            }
+        }
+        voiceTranscribeJob = job
+    }
+
+    private fun latestAssistantRow(chat: ChatState): ChatItem.Assistant? =
+        chat.rows.lastOrNull { it is ChatItem.Assistant && it.text.isNotBlank() } as? ChatItem.Assistant
+
+    private fun shouldAutoVoiceBrief(): Boolean {
+        val s = _state.value
+        return s.drivingMode || (s.conciseMode && s.autoVoiceBriefEnabled)
+    }
+
+    private fun speakPhoneControlSummaryIfEnabled(summary: String) {
+        val s = _state.value
+        if (!s.drivingMode && !s.autoVoiceBriefEnabled) return
+        val clean = summary.trim()
+        if (clean.isEmpty()) return
+        speechAndSound.speakDirect("phone-ctl-${System.currentTimeMillis()}", clean, sanitize = false) {}
+    }
+
+    private fun maybeAutoSpeakLatestTurn(sessionId: String) {
+        if (!shouldAutoVoiceBrief()) return
+        val chat = _state.value.chat ?: return
+        if (chat.sessionId != sessionId) return
+        val latest = latestAssistantRow(chat) ?: return
+        if (latest.key == lastBriefedMessageKey) return
+        summarizeAndSpeakReply(sessionId, latest.key, latest.text, forceSpeak = false)
+    }
+
+    private fun maybeAutoSpeakIncomingRequest(req: HostRequest) {
+        if (!shouldAutoVoiceBrief()) return
+        val brief = when (req) {
+            is HostRequest.Approval -> DrivingBriefEngine.buildApprovalBrief(req.tool, req.reason)
+            is HostRequest.Ask -> DrivingBriefEngine.buildQuestionBrief(req)
+        }
+        _state.update { it.copy(drivingBriefText = brief, drivingBriefLoading = false) }
+        speechAndSound.speakDirect("driving-req-${req.eventId}", brief, sanitize = false) {}
+    }
+
+    private fun summarizeAndSpeakReply(
+        sessionId: String,
+        messageKey: String,
+        rawMarkdown: String,
+        forceSpeak: Boolean,
+    ) {
+        if (!forceSpeak && messageKey == lastBriefedMessageKey) return
+        lastBriefedMessageKey = messageKey
+        drivingBriefJob?.cancel()
+        val localFallback = DrivingBriefEngine.buildLocalBrief(rawMarkdown)
+        if (localFallback.isBlank()) return
+        val shortEnoughDirect = rawMarkdown.length <= 95 && !rawMarkdown.contains("```") && !rawMarkdown.contains("http")
+        if (shortEnoughDirect) {
+            _state.update { it.copy(drivingBriefText = localFallback, drivingBriefLoading = false) }
+            speechAndSound.speakDirect("brief-$messageKey", localFallback, sanitize = false) {}
+            return
+        }
+        drivingBriefJob = viewModelScope.launch {
+            _state.update { it.copy(drivingBriefLoading = true, drivingBriefText = localFallback) }
+            val hostBrief = requestHostBriefSummary(sessionId, rawMarkdown, "reply")
+            val finalBrief = hostBrief?.takeIf { it.isNotBlank() } ?: localFallback
+            _state.update { it.copy(drivingBriefLoading = false, drivingBriefText = finalBrief) }
+            if (shouldAutoVoiceBrief() || forceSpeak) {
+                speechAndSound.speakDirect("brief-$messageKey", finalBrief, sanitize = false) {}
+            }
+        }
+    }
+
+    /** 复用电脑端 phone-bridge 的 deepseek-flash 生成 60–120 字口语简报（超长文走整包附件直传），超时自动降级本地结构化简报。 */
+    private suspend fun requestHostBriefSummary(sessionId: String, rawText: String, kind: String): String? {
+        if (_state.value.link != Link.Online) return null
+        return withTimeoutOrNull(7_000L) {
+            runCatching {
+                val rawResp = if (rawText.length <= DrivingBriefEngine.MAX_INLINE_BRIEF_TEXT_CHARS) {
+                    api.execute(sessionId, DrivingBriefEngine.buildBriefSummarizeCommand(rawText, kind))
+                } else {
+                    val payloadBytes = JSONObject().put("text", rawText.take(12_000)).toString().toByteArray(Charsets.UTF_8)
+                    val b64 = android.util.Base64.encodeToString(payloadBytes, android.util.Base64.NO_WRAP)
+                    val receipt = api.uploadPromptFile(sessionId, "driving-brief.json", b64, payloadBytes.size.toLong()).receiptId
+                    api.execute(sessionId, DrivingBriefEngine.buildBriefSummarizeCommand(null, kind), listOf(receipt))
+                }
+                DrivingBriefEngine.parseBriefSummarizeResponse(rawResp)
+            }.getOrNull()
+        }
     }
 
     fun setDefaultFullAccess(enabled: Boolean) {
@@ -3866,6 +4178,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     is RegisterRequestResult.Show -> {
                         syncApprovalState()
                         speechAndSound.playCue(SoundCue.Approval)
+                        maybeAutoSpeakIncomingRequest(req)
                         if (!foreground) {
                             val title = sessionTitle(req.sessionId)
                             when (req) {
@@ -6208,6 +6521,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             _state.value.chat?.let {
                 viewModelScope.launch { refreshProjections(it.sessionId) }
                 if (turnEnded) {
+                    maybeAutoSpeakLatestTurn(it.sessionId)
                     scheduleGhostPostTurnRefresh(it.sessionId)
                     notifyTurnFinishedIfBackground(it.sessionId)
                 }

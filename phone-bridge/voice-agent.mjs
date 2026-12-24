@@ -2,21 +2,72 @@
 // Runs phone voice tasks in the background without creating any workspace session.
 import { randomUUID } from "node:crypto";
 
+export const BRIEF_SUMMARY_SYSTEM_PROMPT = [
+  "你是车载语音简报播报员，专门把 AI 助手发来的长回复浓缩成适合开车听的极简口语中文播报稿。",
+  "严格遵守以下规则：",
+  "1. 长度控制在 50 到 120 个汉字以内，纯口语自然流畅，绝不啰嗦。",
+  "2. 第一句直接说核心结论或刚刚完成了什么；如果有报错、风险或关键数字，用一句口语说清。",
+  "3. 如果原文末尾有编号选项（如 [1][2][3] 或两组选择），用极简口语报出核心区别并点出推荐项，方便用户直接开口说「选 1」或「按推荐的做」。",
+  "4. 彻底删掉所有文件路径、代码块、命令行、SHA 哈希、URL、Markdown 符号与生涩英文术语，绝不照念文件名。",
+  "5. 只输出可以直接朗读的中文正文，不要加任何标题、引号或前缀说明。"
+].join("\n");
+
+export async function summarizeForSpeech({ llm, route, text, kind = "reply", timeoutMs = 8000 }) {
+  const clean = String(text || "").trim();
+  if (!clean) return "";
+  if (!llm || typeof llm.stream !== "function" || !route?.provider || !route?.model) {
+    throw new Error("llm unavailable for brief summary");
+  }
+  const clipped = clean.length > 10000 ? `${clean.slice(0, 6500)}\n...\n${clean.slice(-3000)}` : clean;
+  const prompt = kind === "approval"
+    ? `请把下面这条待用户审批的电脑操作请求，提炼成一句 40 字以内的车内口语询问，说明要做什么以及关键风险：\n\n${clipped}`
+    : `请把下面这条 AI 助手回复提炼成 50–120 字的车内语音简报：\n\n${clipped}`;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(new Error("brief summarize timeout")), timeoutMs);
+  try {
+    const stream = llm.stream({
+      provider: route.provider,
+      model: route.model,
+      purpose: "phone-brief-summary",
+      system: BRIEF_SUMMARY_SYSTEM_PROMPT,
+      messages: [
+        {
+          id: randomUUID(),
+          role: "user",
+          content: [{ type: "text", text: prompt }],
+          source: { kind: "user" }
+        }
+      ],
+      maxTokens: 280,
+      ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
+      signal: ac.signal
+    });
+    const assembled = await assembleLlmStream(stream, ac.signal);
+    if (assembled.finish?.kind === "error") {
+      throw new Error(formatFinishError(assembled.finish));
+    }
+    return String(assembled.text || "").replace(/\s+/g, " ").trim().slice(0, 220);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export const VOICE_AGENT_SYSTEM_PROMPT = [
-  "你是安卓手机极速控机助手（具备带刻度标尺的视觉看屏能力）。收到用户语音指令后，直接调用工具高效完成多步操作，不要输出多余解释。",
+  "你是安卓手机极速控机助手（具备 SoM 标号 + 刻度标尺 + 红点纠偏的视觉看屏能力）。收到用户语音指令后，直接调用工具高效完成多步操作，不要输出多余解释。",
   "核心规则：",
   "1. 打开应用调 phone_act(action='launch_app', appName='应用名')；用户口述可能是简称、外号、泛称（如「炒股软件」「看视频的」）或错别字：不确定或返回未找到时调 phone_list_apps 或从错误清单选精确 packageName 打开；若已在目标应用内切勿重复 launch_app。关闭当前应用调 close_app。",
-  "2. 读懂控件树与带标尺截图：nodes 已按真实全屏「从上到下、从左到右」排好并剔除离屏元素，每个节点带全屏千分比中心坐标 p:[rx,ry] 与范围 b:[rx1,ry1,rx2,ry2]（0=最左/最顶，1000=最右/最底）。附带截图的顶部与左侧印有 1–9 淡色参考标尺与细虚线（1=100、5=500、9=900），可直接按标尺精读按钮中心的 (rx, ry)！",
-  "3. 极速精准点击与防点偏：",
-  "   - 标准原生按钮优先 click(nodeId) 或直接 click(rx, ry)；微信小程序、企微/钉钉打卡页、WebView H5 或图形按钮常静默忽略 nodeId 无障碍点击——一旦收到 stuckHint（页面未变化），**立刻改用真实手指触摸坐标 click(rx, ry)** 对照标尺点按钮正中心，绝不反复点同一个无效位置！",
+  "2. 读懂控件树与带标号截图：nodes 已按真实全屏「从上到下、从左到右」排好并剔除离屏元素，每个节点带全屏千分比中心坐标 p:[rx,ry] 与范围 b:[rx1,ry1,rx2,ry2]（0=最左/最顶，1000=最右/最底）。截图上已叠加三层视觉辅助：① 顶部/左侧 1–9 淡色参考标尺（1=100、5=500、9=900）；② 可交互控件角标 [1][2]... 与控件树 n1/n2... 一一对应，看图直接报号；③ 若上一步点击无变化，图上会用醒目红十字 ⊕(上次) 标出刚才实际落指位置，直接对照 ⊕ 偏移量秒级纠偏！",
+  "3. 极速精准点击、批量连点与防点偏：",
+  "   - 标准原生按钮优先 click(nodeId) 或直接 click(rx, ry)；微信小程序、企微/钉钉打卡页、WebView H5 或图形按钮常静默忽略 nodeId 无障碍点击——一旦收到 stuckHint（页面与画面均未变化），**立刻改用真实手指触摸坐标 click(rx, ry)** 对照标尺与 ⊕(上次) 红十字点目标按钮正中心，绝不反复点同一个无效位置！",
+  "   - 确定性连招（如「点搜索框 → 输文字 → 点搜索」或「填表 → 点提交」）优先调 phone_act_batch(steps=[...]) 一轮连跑 2–4 步，省掉多轮思考往返（遇弹窗或跳转会自动熔断回屏）。",
   "   - 双开选择弹窗（com.vivo.doubleinstance）：只点标记为「主应用(左)」（vid 含 main，默认首选）或「分身(右)」（vid 含 clone，仅用户明确要求分身/右边/第二个时）的下方图标（ry 通常 750–900），绝不要点顶部标题！",
   "   - 微信（com.tencent.mm）聊天列表：顶部标题栏和「Windows/Mac 微信已登录」横幅不是聊天；第一个聊天在其正下方（ry 通常 130–260）。",
   "   - 同花顺（com.hexin.plat.android）自选股/行情：上方大盘指数、分类 Tab、列标题（名称/最新/涨幅）都不是股票；股票在列标题行正下方，对照截图点目标股票名称区域（rx 约 100–350）。",
-  "4. 善用按需视觉看屏：页面控件树清晰时无需额外截图（单步仅 ~1 秒）；若遇到小程序/打卡页/自绘行情/封面卡片/图形叉号，或控件树看不清，立刻调 phone_observe(includeScreenshot=true) 看带标尺截图再精准点。",
+  "4. 善用按需视觉看屏：页面控件树清晰时无需额外截图（事件防抖极速步）；若遇到小程序/打卡页/自绘行情/封面卡片/图形叉号，或控件树看不清，立刻调 phone_observe(includeScreenshot=true) 看带标号标尺截图再精准点。",
   "5. 开屏广告/系统弹窗：先点「跳过/关闭/我知道了」（找不到文字看截图点叉号）；系统跳转确认弹窗（com.vivo.appfilter 等）直接点「允许/打开/始终允许」；页面加载中或列表为空调 phone_wait(ms=1000, observeAfter=true)。",
   "6. 目标不在当前页时主动切底部 Tab 或用 swipe(rx1=500, ry1=760, rx2=500, ry2=260) 滚动查找；非必要不要把 observeDelayMs 设超过 1000。",
   "7. 严禁替用户确认支付、转账、下单、删除、卸载等高危操作（普通考勤打卡、查看消息、打开页面均属常规操作可正常执行）。",
-  "8. 全部完成后立刻调 phone_done(summary='结果')；若用户要求「看看是什么/总结内容」，summary 写出关键结论（不超过 64 字），会自动展示在手机悬浮球上。"
+  "8. 全部完成后立刻调 phone_done(summary='结果')；若用户要求「看看是什么/总结内容」，summary 写出关键结论（不超过 64 字），会自动展示在手机悬浮球上并可语音播报。"
 ].join("\n");
 
 /** 列表结构复杂或强依赖视觉排版的常见应用：首次进入、节点稀疏或卡住时自动附带带标尺截图。 */
@@ -99,6 +150,42 @@ export const FAST_PHONE_TOOLS = [
         observeDelayMs: { type: "integer", minimum: 0, maximum: 1500, description: "操作后等待回屏毫秒数，默认 launch_app 950，其余 220（极速）。" }
       },
       required: ["action"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "phone_act_batch",
+    description: "在一轮内连续执行 2–5 个确定性子动作（例如点搜索框 → 输入文字 → 点搜索），大幅减少往返延迟；若中途遇到意外弹窗、跨应用切换或高危拦截会自动熔断并返回当前屏幕。",
+    parameters: {
+      type: "object",
+      properties: {
+        steps: {
+          type: "array",
+          minItems: 1,
+          maxItems: 5,
+          items: {
+            type: "object",
+            properties: {
+              action: { type: "string", enum: ["click", "long_click", "swipe", "input_text", "back"] },
+              nodeId: { type: "string" },
+              rx: { type: "number", minimum: 0, maximum: 1000 },
+              ry: { type: "number", minimum: 0, maximum: 1000 },
+              rx1: { type: "number", minimum: 0, maximum: 1000 },
+              ry1: { type: "number", minimum: 0, maximum: 1000 },
+              rx2: { type: "number", minimum: 0, maximum: 1000 },
+              ry2: { type: "number", minimum: 0, maximum: 1000 },
+              text: { type: "string" },
+              durationMs: { type: "integer", minimum: 50, maximum: 3000 },
+              delayMs: { type: "integer", minimum: 0, maximum: 1200, description: "本子步后等待界面响应毫秒数，默认由事件防抖自动判定。" }
+            },
+            required: ["action"],
+            additionalProperties: false
+          }
+        },
+        stopOnPkgChange: { type: "boolean", description: "子步导致前台应用切换时是否立即熔断停止后续步骤，默认 true。" },
+        includeScreenshot: { type: "boolean", description: "全部子步结束后是否附带带标号标尺截图，默认按需自动触发。" }
+      },
+      required: ["steps"],
       additionalProperties: false
     }
   },
@@ -362,6 +449,7 @@ export function compactObservation(obs, maxNodes = 100) {
   if (obs.package !== undefined) out.package = obs.package;
   const screen = Array.isArray(obs.screen) && obs.screen.length === 2 ? obs.screen : null;
   if (screen) out.screen = screen;
+  if (typeof obs.pixelSig === "string" && obs.pixelSig) out.pixelSig = obs.pixelSig;
   if (obs.error) out.error = obs.error;
   if (Array.isArray(obs.nodes)) {
     const mapped = [];
@@ -588,6 +676,37 @@ export function createVoiceAgent({
     return null;
   }
 
+  function rememberObservation(visionState, obs) {
+    if (!obs || typeof obs !== "object") return;
+    const sig = screenSignature(obs);
+    if (sig) visionState.lastSig = sig;
+    if (obs.package) visionState.lastPkg = obs.package;
+    if (typeof obs.pixelSig === "string" && obs.pixelSig) visionState.lastPixelSig = obs.pixelSig;
+    if (Array.isArray(obs.nodes)) {
+      const map = new Map();
+      for (const n of obs.nodes) {
+        if (n?.id && Array.isArray(n.p) && n.p.length === 2) {
+          map.set(n.id, [n.p[0], n.p[1]]);
+        }
+      }
+      visionState.lastNodesById = map;
+    }
+  }
+
+  function resolveTapCoords(args, data, visionState) {
+    if (Array.isArray(data?.resolvedTap) && data.resolvedTap.length === 2) {
+      const [rx, ry] = data.resolvedTap.map(Number);
+      if (Number.isFinite(rx) && Number.isFinite(ry)) return [Math.round(rx), Math.round(ry)];
+    }
+    if (Number.isFinite(Number(args?.rx)) && Number.isFinite(Number(args?.ry))) {
+      return [Math.round(Number(args.rx)), Math.round(Number(args.ry))];
+    }
+    if (args?.nodeId && visionState.lastNodesById?.has(args.nodeId)) {
+      return visionState.lastNodesById.get(args.nodeId);
+    }
+    return null;
+  }
+
   async function executeTool(call, signal, visionState) {
     const name = call.name;
     const args = call.arguments || {};
@@ -602,10 +721,14 @@ export function createVoiceAgent({
       case "phone_observe": {
         const maxNodes = Number.isFinite(args.maxNodes) ? Math.min(160, Math.max(1, args.maxNodes)) : 100;
         const wantShot = args.includeScreenshot === true && visionState.enabled;
-        const data = await bridge.enqueueCommand("observe", { includeScreenshot: wantShot, maxNodes }, wantShot ? 25000 : 18000);
+        const obsPayload = { includeScreenshot: wantShot, maxNodes };
+        if (wantShot && visionState.consecutiveStuck > 0 && Array.isArray(visionState.lastTap)) {
+          obsPayload.lastTapRx = visionState.lastTap[0];
+          obsPayload.lastTapRy = visionState.lastTap[1];
+        }
+        const data = await bridge.enqueueCommand("observe", obsPayload, wantShot ? 25000 : 18000);
         const result = compactObservation(data, maxNodes);
-        visionState.lastSig = screenSignature(result);
-        if (result?.package) visionState.lastPkg = result.package;
+        rememberObservation(visionState, result);
         let imageRef = null;
         if (wantShot) {
           imageRef = await attachScreenshotFromPayload(data, result, visionState);
@@ -613,6 +736,75 @@ export function createVoiceAgent({
           result.screenshotNote = "当前模型或桌面附件服务不支持图像输入，请依据控件树操作";
         }
         return { done: false, result, imageRef };
+      }
+      case "phone_act_batch": {
+        const rawSteps = Array.isArray(args.steps) ? args.steps.slice(0, 5) : [];
+        if (rawSteps.length === 0) {
+          return { done: false, isError: true, result: { error: "steps must be a non-empty array" } };
+        }
+        const ALLOWED_BATCH = new Set(["click", "long_click", "swipe", "input_text", "back"]);
+        const cleanSteps = [];
+        for (const s of rawSteps) {
+          const act = String(s?.action || "");
+          if (!ALLOWED_BATCH.has(act)) {
+            return { done: false, isError: true, result: { error: `unsupported batch action: ${act}` } };
+          }
+          cleanSteps.push({ ...s, action: act });
+        }
+        const prevSig = visionState.lastSig || "";
+        const prevPkg = visionState.lastPkg || "";
+        const prevPixelSig = visionState.lastPixelSig || "";
+        const explicitShot = args.includeScreenshot === true && visionState.enabled;
+        const payload = {
+          steps: cleanSteps,
+          stopOnPkgChange: args.stopOnPkgChange !== false,
+          observeAfter: true,
+          observeScreenshot: explicitShot,
+          settleUi: true,
+          maxNodes: 100
+        };
+        const data = await bridge.enqueueCommand("act_batch", payload, 50000);
+        const rawObs = data?.observation ?? null;
+        const compacted = compactActResult(data);
+        const curSig = compacted.observation ? screenSignature(compacted.observation) : "";
+        const curPkg = compacted.observation?.package || "";
+        const curPixelSig = compacted.observation?.pixelSig || "";
+        const pixelChanged = Boolean(prevPixelSig && curPixelSig && prevPixelSig !== curPixelSig);
+        const pkgChanged = Boolean(curPkg && curPkg !== prevPkg);
+        const lastStep = cleanSteps[cleanSteps.length - 1];
+        const tapCoords = resolveTapCoords(lastStep, data, visionState);
+        if (tapCoords) visionState.lastTap = tapCoords;
+        const stuck = Boolean(!pixelChanged && prevSig && curSig && prevSig === curSig);
+        rememberObservation(visionState, compacted.observation);
+        visionState.consecutiveStuck = stuck ? (visionState.consecutiveStuck || 0) + 1 : 0;
+        if (stuck) {
+          compacted.stuckHint = "批量动作执行后页面与画面均无变化，请对照带标号与 ⊕(上次) 红十字的截图核对位置后再单步精点！";
+        }
+        let imageRef = null;
+        if (visionState.enabled) {
+          if (rawObs?.screenshotBase64 || rawObs?.screenshotError) {
+            imageRef = await attachScreenshotFromPayload(rawObs, compacted, visionState);
+          } else if (
+            !signal.aborted &&
+            args.includeScreenshot !== false &&
+            shouldAutoAttachScreenshot(compacted.observation, lastStep.action, stuck, pkgChanged)
+          ) {
+            try {
+              const shotReq = { includeScreenshot: true, maxNodes: 100 };
+              if (stuck && Array.isArray(visionState.lastTap)) {
+                shotReq.lastTapRx = visionState.lastTap[0];
+                shotReq.lastTapRy = visionState.lastTap[1];
+              }
+              const shotObs = await bridge.enqueueCommand("observe", shotReq, 25000);
+              if (shotObs) {
+                compacted.observation = compactObservation(shotObs, 100);
+                rememberObservation(visionState, compacted.observation);
+                imageRef = await attachScreenshotFromPayload(shotObs, compacted, visionState);
+              }
+            } catch {}
+          }
+        }
+        return { done: false, result: compacted, imageRef };
       }
       case "phone_act": {
         const action = String(args.action || "");
@@ -624,7 +816,9 @@ export function createVoiceAgent({
         const explicitShot = includeScreenshot === true && visionState.enabled;
         const prevSig = visionState.lastSig || "";
         const prevPkg = visionState.lastPkg || "";
-        // 仅在模型显式要图，或上一步刚刚卡住且当前在视觉复杂应用时，随本次点击内联截屏省掉一轮往返
+        const prevPixelSig = visionState.lastPixelSig || "";
+        const tapGuess = action === "click" || action === "long_click" ? resolveTapCoords(args, null, visionState) : null;
+        // 仅在模型显式要图，或上一步刚刚卡住时，随本次点击内联截屏省掉一轮往返，并传入本次落点以便卡住时直观回显
         const inlineAutoShot = Boolean(
           visionState.enabled &&
           shouldObserve &&
@@ -640,7 +834,9 @@ export function createVoiceAgent({
           observeAfter: shouldObserve,
           observeScreenshot: explicitShot || inlineAutoShot,
           observeDelayMs: clampedDelay,
-          maxNodes: 100
+          settleUi: !Number.isFinite(observeDelayMs),
+          maxNodes: 100,
+          ...(inlineAutoShot && Array.isArray(tapGuess) ? { lastTapRx: tapGuess[0], lastTapRy: tapGuess[1] } : {})
         };
         let data = await bridge.enqueueCommand("act", payload, 45000);
         // 慢启动 App（如同花顺/微信冷启，或刚在双开弹窗点击后处于系统过渡空屏）：自动补等一次再抓屏，省掉无效 LLM 轮次
@@ -668,24 +864,32 @@ export function createVoiceAgent({
         const compacted = compactActResult(data);
         const curSig = compacted.observation ? screenSignature(compacted.observation) : "";
         const curPkg = compacted.observation?.package || "";
+        const curPixelSig = compacted.observation?.pixelSig || "";
+        const pixelChanged = Boolean(prevPixelSig && curPixelSig && prevPixelSig !== curPixelSig);
         const pkgChanged = Boolean(curPkg && curPkg !== prevPkg);
-        const stuck = Boolean(
+        const resolvedTap = action === "click" || action === "long_click" ? resolveTapCoords(args, data, visionState) : null;
+        if (resolvedTap) visionState.lastTap = resolvedTap;
+        const treeUnchanged = Boolean(
           shouldObserve &&
           (action === "click" || action === "long_click") &&
           prevSig &&
           curSig &&
           prevSig === curSig
         );
-        if (curSig) visionState.lastSig = curSig;
-        if (curPkg) visionState.lastPkg = curPkg;
+        const stuck = Boolean(treeUnchanged && !pixelChanged);
+        if (pixelChanged && treeUnchanged) {
+          compacted.pixelChanged = true;
+        }
+        rememberObservation(visionState, compacted.observation);
         visionState.consecutiveStuck = stuck ? (visionState.consecutiveStuck || 0) + 1 : 0;
         if (curPkg === "com.vivo.doubleinstance") {
           compacted.hint = "当前是 vivo 双开选择弹窗，请点击标记为「主应用(左)」（vid 含 main，默认首选）或「分身(右)」（vid 含 clone）的图标，切勿点顶部标题";
         } else if (stuck) {
           const usedNodeId = Boolean(args.nodeId);
+          const tapNote = Array.isArray(visionState.lastTap) ? `（图中红十字 ⊕ 标记了上次落点 [${visionState.lastTap[0]}, ${visionState.lastTap[1]}]）` : "";
           compacted.stuckHint = usedNodeId
-            ? "上次 click(nodeId) 后屏幕无变化（小程序/H5/打卡按钮常忽略无障碍点击），请立即改用真实手指触摸坐标 click(rx, ry) 对照截图顶部/左侧 1–9 标尺点目标中心！"
-            : "上次坐标点击后屏幕无变化，请对照最新带标尺截图重新核对目标按钮中心坐标 (rx, ry)，或尝试先滚动页面，切勿重复点同一位置！";
+            ? `上次 click(nodeId) 后屏幕无变化${tapNote}（小程序/H5/打卡按钮常忽略无障碍点击），请立即改用真实手指触摸坐标 click(rx, ry) 对照 1–9 标尺与 ⊕ 偏移量点目标中心！`
+            : `上次坐标点击后屏幕无变化${tapNote}，请对照最新带 1–9 标尺和 ⊕ 红十字的截图重新核对目标按钮中心坐标 (rx, ry)，或尝试先滚动页面，切勿重复点同一位置！`;
         }
         let imageRef = null;
         if (visionState.enabled && shouldObserve) {
@@ -697,11 +901,21 @@ export function createVoiceAgent({
             shouldAutoAttachScreenshot(compacted.observation, action, stuck, pkgChanged)
           ) {
             try {
-              const shotObs = await bridge.enqueueCommand("observe", { includeScreenshot: true, maxNodes: 100 }, 25000);
+              const shotReq = { includeScreenshot: true, maxNodes: 100 };
+              if (stuck && Array.isArray(visionState.lastTap)) {
+                shotReq.lastTapRx = visionState.lastTap[0];
+                shotReq.lastTapRy = visionState.lastTap[1];
+              }
+              const shotObs = await bridge.enqueueCommand("observe", shotReq, 25000);
               if (shotObs) {
+                const shotPixelSig = typeof shotObs.pixelSig === "string" ? shotObs.pixelSig : "";
+                if (stuck && prevPixelSig && shotPixelSig && prevPixelSig !== shotPixelSig) {
+                  delete compacted.stuckHint;
+                  compacted.pixelChanged = true;
+                  visionState.consecutiveStuck = 0;
+                }
                 compacted.observation = compactObservation(shotObs, 100);
-                visionState.lastSig = screenSignature(compacted.observation);
-                if (compacted.observation?.package) visionState.lastPkg = compacted.observation.package;
+                rememberObservation(visionState, compacted.observation);
                 imageRef = await attachScreenshotFromPayload(shotObs, compacted, visionState);
               }
             } catch {}
@@ -744,6 +958,9 @@ export function createVoiceAgent({
       enabled: Boolean(route.supportsImage && typeof getAttachments === "function" && getAttachments()),
       lastSig: "",
       lastPkg: task.currentPackage || "",
+      lastPixelSig: "",
+      lastTap: null,
+      lastNodesById: new Map(),
       consecutiveStuck: 0
     };
     task.visionEnabled = visionState.enabled;
@@ -990,9 +1207,30 @@ export function createVoiceAgent({
     return active.promise;
   }
 
+  async function summarizeBrief({ text, kind = "reply" }) {
+    const cleanText = String(text || "").trim();
+    if (!cleanText) return { ok: false, error: "text is required", code: "bad_request" };
+    const llm = typeof getLlm === "function" ? getLlm() : null;
+    if (!llm || typeof llm.stream !== "function") {
+      return { ok: false, error: "llm service unavailable in phone-bridge", code: "llm_unavailable" };
+    }
+    const route = await pickRoute(llm);
+    if (!route) {
+      return { ok: false, error: "no available fast model route", code: "no_model" };
+    }
+    try {
+      const brief = await summarizeForSpeech({ llm, route, text: cleanText, kind });
+      if (!brief) return { ok: false, error: "empty brief summary", code: "empty_summary" };
+      return { ok: true, brief, model: route.model };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err), code: "summarize_error" };
+    }
+  }
+
   return {
     startTask,
     cancelActive,
+    summarizeBrief,
     getStatus,
     waitActive
   };

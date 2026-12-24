@@ -883,3 +883,240 @@ test("v1.3.0: doubleinstance role tags, fast default delays, 24-step budget and 
     bridge.dispose();
   }
 });
+
+test("v1.4.0: result_attachment single-shot bulk upload, phone_act_batch, pixelSig and lastTap crosshair", async () => {
+  // 1. result_attachment reads full JSON payload from file attachment (single-shot over cloud relay)
+  const bridge = createBridge();
+  const pending = bridge.enqueueCommand("observe", { includeScreenshot: true }, 5000);
+  const polled = await handlePhoneAction(bridge, { action: "poll", device: dev, timeoutMs: 100 });
+  const bigShot = "A".repeat(45_000);
+  const tmpFile = path.join(os.tmpdir(), `pb-att-${Date.now()}.json`);
+  fs.writeFileSync(
+    tmpFile,
+    JSON.stringify({
+      ok: true,
+      data: {
+        package: "com.tencent.wework",
+        screen: [1260, 2800],
+        pixelSig: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        nodes: [{ id: "n1", text: "打卡", clickable: true, bounds: [400, 1800, 860, 2000] }],
+        screenshotBase64: bigShot,
+        screenshotMime: "image/jpeg"
+      }
+    }),
+    "utf8"
+  );
+  try {
+    const res = await handlePhoneAction(
+      bridge,
+      { action: "result_attachment", id: polled.command.id },
+      null,
+      {
+        attachments: [{ type: "file", attachment: { id: "att-file-1", path: tmpFile } }],
+        attachmentsStore: { fileHostPath: (ref) => ref.path }
+      }
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.attached, true);
+    const data = await pending;
+    assert.equal(data.screenshotBase64, bigShot);
+    assert.equal(data.pixelSig.length, 64);
+  } finally {
+    try { fs.unlinkSync(tmpFile); } catch {}
+    bridge.dispose();
+  }
+
+  // 2. phone_act_batch + pixelSig prevents false stuckHint + genuine stuck forwards lastTapRx/lastTapRy
+  const b2 = createBridge();
+  const savedImages = [];
+  const fakeAttachments = {
+    async saveImage(input) {
+      savedImages.push(input);
+      return { id: `img-${savedImages.length}`, mediaType: input.mediaType };
+    }
+  };
+  let llmStep = 0;
+  let sawBatchResult = false;
+  let sawPixelChangedNoStuck = false;
+  let observedLastTap = null;
+  const fakeLlm = {
+    async listProviders() { return [{ id: "deepseek" }]; },
+    async listModels() { return [{ id: "deepseek-flash", inputModalities: ["text", "image"] }]; },
+    async *stream(opts) {
+      llmStep++;
+      if (llmStep === 1) {
+        yield {
+          type: "block-end",
+          index: 0,
+          block: {
+            type: "tool-call",
+            id: "b1",
+            name: "phone_act_batch",
+            arguments: JSON.stringify({
+              steps: [
+                { action: "click", nodeId: "n1" },
+                { action: "input_text", text: "打卡" },
+                { action: "click", rx: 880, ry: 120 }
+              ]
+            })
+          }
+        };
+      } else if (llmStep === 2) {
+        const prev = JSON.parse(opts.messages[opts.messages.length - 1].content[0].text);
+        if (prev.completedSteps === 3) sawBatchResult = true;
+        yield {
+          type: "block-end",
+          index: 0,
+          block: { type: "tool-call", id: "b2", name: "phone_act", arguments: JSON.stringify({ action: "click", rx: 520, ry: 740, includeScreenshot: true }) }
+        };
+      } else if (llmStep === 3) {
+        const prev = JSON.parse(opts.messages[opts.messages.length - 1].content[0].text);
+        if (prev.pixelChanged === true && !prev.stuckHint) sawPixelChangedNoStuck = true;
+        yield {
+          type: "block-end",
+          index: 0,
+          block: { type: "tool-call", id: "b3", name: "phone_act", arguments: JSON.stringify({ action: "click", rx: 333, ry: 777 }) }
+        };
+      } else {
+        yield {
+          type: "block-end",
+          index: 0,
+          block: { type: "tool-call", id: "b4", name: "phone_done", arguments: JSON.stringify({ summary: "极速连招与红点纠偏验证通过" }) }
+        };
+      }
+      yield { type: "finish", reason: { kind: "tool-calls" } };
+    }
+  };
+  const agent = createVoiceAgent({ bridge: b2, getLlm: () => fakeLlm, getAttachments: () => fakeAttachments, launchRetryWaitMs: 0 });
+  let running = true;
+  const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64");
+  const sameNode = [{ id: "n1", text: "小程序画布", clickable: true, bounds: [0, 0, 1080, 2400] }];
+  let actCount = 0;
+  const phone = (async () => {
+    while (running) {
+      const polledCmd = await handlePhoneAction(b2, { action: "poll", device: dev, timeoutMs: 100 }, agent);
+      const c = polledCmd.command;
+      if (!c) continue;
+      if (c.type === "notify") {
+        await handlePhoneAction(b2, { action: "result", id: c.id, ok: true, data: { shown: true } }, agent);
+      } else if (c.type === "act_batch") {
+        await handlePhoneAction(b2, {
+          action: "result",
+          id: c.id,
+          ok: true,
+          data: {
+            action: "act_batch",
+            done: true,
+            completedSteps: c.payload.steps.length,
+            totalSteps: c.payload.steps.length,
+            observation: {
+              package: "com.tencent.mm",
+              screen: [1080, 2400],
+              pixelSig: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              nodes: sameNode,
+              screenshotBase64: fakeJpeg,
+              screenshotMime: "image/jpeg"
+            }
+          }
+        }, agent);
+      } else if (c.type === "act") {
+        actCount++;
+        const nextSig = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        await handlePhoneAction(b2, {
+          action: "result",
+          id: c.id,
+          ok: true,
+          data: {
+            action: "click",
+            done: true,
+            resolvedTap: [c.payload.rx, c.payload.ry],
+            observation: {
+              package: "com.tencent.mm",
+              screen: [1080, 2400],
+              pixelSig: nextSig,
+              nodes: sameNode,
+              ...(c.payload.observeScreenshot ? { screenshotBase64: fakeJpeg, screenshotMime: "image/jpeg" } : {})
+            }
+          }
+        }, agent);
+      } else if (c.type === "observe") {
+        if (Number.isFinite(c.payload.lastTapRx) && Number.isFinite(c.payload.lastTapRy)) {
+          observedLastTap = [c.payload.lastTapRx, c.payload.lastTapRy];
+        }
+        await handlePhoneAction(b2, {
+          action: "result",
+          id: c.id,
+          ok: true,
+          data: {
+            package: "com.tencent.mm",
+            screen: [1080, 2400],
+            pixelSig: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            nodes: sameNode,
+            screenshotBase64: fakeJpeg,
+            screenshotMime: "image/jpeg"
+          }
+        }, agent);
+      }
+    }
+  })();
+  try {
+    const start = await handlePhoneAction(b2, { action: "voice_task", text: "搜索并打卡" }, agent);
+    assert.equal(start.ok, true);
+    const fin = await agent.waitActive();
+    assert.equal(fin.status, "done");
+    assert.equal(sawBatchResult, true);
+    assert.equal(sawPixelChangedNoStuck, true);
+    assert.deepEqual(observedLastTap, [333, 777]);
+  } finally {
+    running = false;
+    await phone;
+    b2.dispose();
+  }
+});
+
+test("v1.4.0: brief_summarize distills long replies via inline text or file attachment", async () => {
+  const bridge = createBridge();
+  let capturedPrompt = "";
+  const fakeLlm = {
+    async listProviders() { return [{ id: "deepseek" }]; },
+    async listModels() { return [{ id: "deepseek-flash", reasoning: { efforts: ["off", "low"] } }]; },
+    async *stream(opts) {
+      capturedPrompt = opts.messages[0].content[0].text;
+      yield {
+        type: "block-end",
+        index: 0,
+        block: { type: "text", text: "已经打包验证通过，没有报错。有两个方案：选一是直接发布推荐，选二是本地再测，直接说选几就行。" }
+      };
+      yield { type: "finish", reason: { kind: "stop" } };
+    }
+  };
+  const agent = createVoiceAgent({ bridge, getLlm: () => fakeLlm });
+
+  // 1. Inline short text
+  const r1 = await handlePhoneAction(bridge, { action: "brief_summarize", text: "已完成测试，选1发布，选2不发", kind: "reply" }, agent);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.model, "deepseek-flash");
+  assert.ok(r1.brief.includes("已经打包验证通过"));
+
+  // 2. Large reply carried via file attachment (bypasses 2048-char commands/execute line cap)
+  const longText = "这是一份超长工程总结。".repeat(300) + "\n- [1] (推荐) 立即发布\n- [2] 暂缓";
+  const tmpFile = path.join(os.tmpdir(), `pb-brief-${Date.now()}.json`);
+  fs.writeFileSync(tmpFile, JSON.stringify({ text: longText }), "utf8");
+  try {
+    const r2 = await handlePhoneAction(
+      bridge,
+      { action: "brief_summarize", kind: "reply" },
+      agent,
+      {
+        attachments: [{ type: "file", attachment: { id: "brief-att", path: tmpFile } }],
+        attachmentsStore: { fileHostPath: (ref) => ref.path }
+      }
+    );
+    assert.equal(r2.ok, true);
+    assert.ok(capturedPrompt.includes("这是一份超长工程总结"));
+    assert.ok(capturedPrompt.includes("立即发布"));
+  } finally {
+    try { fs.unlinkSync(tmpFile); } catch {}
+    bridge.dispose();
+  }
+});

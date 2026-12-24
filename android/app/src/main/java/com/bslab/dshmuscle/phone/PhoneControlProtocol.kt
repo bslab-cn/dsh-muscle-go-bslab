@@ -60,6 +60,21 @@ object PhoneControlProtocol {
             .put("error", error ?: JSONObject.NULL)
             .toString()
 
+    fun buildResultAttachment(id: String): String =
+        COMMAND_PREFIX + JSONObject()
+            .put("action", "result_attachment")
+            .put("id", id)
+            .toString()
+
+    /** 返回去前缀的纯安全结果 JSON，供 fileUploads/upload 单次整包直传（绕过 2048 字符分片）。 */
+    fun buildRawResultPayload(
+        id: String,
+        ok: Boolean,
+        data: JSONObject? = null,
+        error: String? = null,
+        maxBytes: Int = MAX_RESULT_BYTES,
+    ): String = buildSafeResult(id, ok, data, error, maxBytes).removePrefix(COMMAND_PREFIX)
+
     /** 清洗孤立 UTF-16 代理对与控制字符，避免第三方 App 文本触发远程 RPC INVALID_MESSAGE。 */
     fun sanitizeUtf16(input: String): String {
         if (input.isEmpty()) return input

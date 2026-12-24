@@ -49,7 +49,7 @@ docker compose logs -f caddy
 1. 在电脑端 DSH 中安装开源插件 `ds-harness-remote`（MIT）。
 2. 将 插件配置中的中转地址设为 `https://relay.example.com`。
 3. 使用在该中转服务注册的账号登录并启用远程连接。
-4. 若手机与电脑处于同一局域网或 Tailscale 网络，也可直接使用局域网地址（`http://192.168.x.x:端口`）或 Tailscale 地址（`http://100.x.y.z:端口` / `https://your-host.ts.net`）实现零中转直连。
+4. 若手机与电脑处于同一局域网 Wi-Fi，也可直接使用局域网地址（`http://192.168.x.x:端口`）或配套 `lan-direct` 插件实现零中转满速直连；外网与移动网络下直接走本自建公网中转服务器低延迟直连。
 
 ## 生成手机端配对链接与二维码
 
@@ -81,7 +81,7 @@ PAIR_URI="dshmuscle://pair?server=https%3A%2F%2Frelay.example.com&email=you%40ex
 qrencode -t ansiutf8 "$PAIR_URI"
 ```
 
-在手机端登录页点击 **「粘贴配对链接 / 二维码内容」**，粘贴上述内容后会自动填入服务器地址与邮箱；当识别到局域网或 Tailscale 地址时，界面会显示 **「局域网 / Tailscale 零中转直连」** 提示。
+在手机端登录页点击 **「粘贴配对链接 / 二维码内容」**，粘贴上述内容后会自动填入服务器地址与邮箱；当识别到局域网地址时，界面会显示 **「局域网零中转直连」** 提示。
 
 ## 常用维护命令
 

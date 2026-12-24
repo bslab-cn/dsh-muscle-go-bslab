@@ -321,6 +321,57 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     HorizontalDivider(color = p.stroke)
 
+                    // Concise & Phone-Control Auto Voice Brief (TTS)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("简洁版与控机自动语音简报", style = MaterialTheme.typography.bodyMedium, color = p.text)
+                                Text(
+                                    "开启后在简洁版收到长回复、待审批或悬浮球控机完成时，自动提炼几句口语简报并走蓝牙/车机压音播报（零第三方 API）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = p.muted,
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Switch(
+                                checked = state.autoVoiceBriefEnabled,
+                                onCheckedChange = { enabled ->
+                                    vm.setAutoVoiceBriefEnabled(enabled)
+                                    haptics?.tick()
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = p.ink,
+                                    checkedTrackColor = p.accent,
+                                    uncheckedThumbColor = p.muted,
+                                    uncheckedTrackColor = p.cardHigh,
+                                    uncheckedBorderColor = p.stroke,
+                                ),
+                            )
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text("播报语速", style = MaterialTheme.typography.bodyMedium, color = p.text)
+                            val rateItems = listOf(1.0f to "1.0x 舒缓", 1.15f to "1.15x 适中", 1.3f to "1.3x 干脆")
+                            val selectedRate = rateItems.minByOrNull { kotlin.math.abs(it.first - state.ttsSpeechRate) } ?: rateItems[1]
+                            SegmentedBar(
+                                items = rateItems,
+                                selected = selectedRate,
+                                label = { it.second },
+                                onSelect = { (rate, _) -> vm.setTtsSpeechRate(rate) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = p.stroke)
+
                     // Default sidebar grouping preference
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("侧栏默认排布", style = MaterialTheme.typography.bodyMedium, color = p.text)

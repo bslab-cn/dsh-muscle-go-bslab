@@ -52,6 +52,6 @@ Install this directory as a DSH plugin and merge `cordis.patch.yml` into the bun
 
 ## Phone protocol
 
-`/phone-bridge <json>` actions: `poll` (`device`, `timeoutMs`; returns `{ok, command}` with `command = {id,type,payload}` or `null`), `result` (`id`, `ok`, `data`, `error`), `emergency_stop` (`reason`), `status`.
-Command types sent to the phone: `observe`, `act`, `emergency_stop`.
-For `observe`, the result `data` may carry a base64 JPEG in `screenshotBase64`.
+`/phone-bridge <json>` actions: `poll` (`device`, `timeoutMs`; returns `{ok, command}` with `command = {id,type,payload}` or `null`), `result` (`id`, `ok`, `data`, `error`), `result_attachment` (full result JSON delivered via a single `submittedAttachments` file receipt, bypassing the 2048-char command line cap), `result_chunk` (fallback chunked reassembly), `brief_summarize` (distills long assistant replies into 50–120 char spoken Chinese driving briefs via `deepseek-flash`), `voice_task`, `cancel_task`, `emergency_stop`, `status`.
+Command types sent to the phone: `observe`, `act`, `act_batch`, `list_apps`, `notify`, `emergency_stop`.
+For `observe`, the result `data` may carry a base64 JPEG in `screenshotBase64` (with `1–9` ruler, SoM badges, optional red crosshair for last failed tap) and a `16×16` perceptual `pixelSig`.

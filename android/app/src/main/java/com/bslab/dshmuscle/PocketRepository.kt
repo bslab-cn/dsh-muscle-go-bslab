@@ -207,6 +207,18 @@ class PocketRepository(context: Context) {
         plain.edit().putBoolean(KEY_CONCISE_MODE, enabled).apply()
     }
 
+    fun autoVoiceBriefEnabled(): Boolean = plain.getBoolean(KEY_AUTO_VOICE_BRIEF, false)
+
+    fun setAutoVoiceBriefEnabled(enabled: Boolean) {
+        plain.edit().putBoolean(KEY_AUTO_VOICE_BRIEF, enabled).apply()
+    }
+
+    fun ttsSpeechRate(): Float = plain.getFloat(KEY_TTS_SPEECH_RATE, com.bslab.dshmuscle.data.SpeechAndSound.DEFAULT_SPEECH_RATE).coerceIn(0.8f, 1.6f)
+
+    fun setTtsSpeechRate(rate: Float) {
+        plain.edit().putFloat(KEY_TTS_SPEECH_RATE, rate.coerceIn(0.8f, 1.6f)).apply()
+    }
+
     fun loadSeenSessions(): Map<String, Long> =
         seenPrefs.all.mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }.toMap()
 
@@ -334,6 +346,8 @@ class PocketRepository(context: Context) {
         const val KEY_BACKDROP_VIVIDNESS = "backdrop_vividness"
         const val KEY_TOUCH_RIPPLE_ENABLED = "touch_ripple_enabled"
         const val KEY_CONCISE_MODE = "concise_mode"
+        const val KEY_AUTO_VOICE_BRIEF = "auto_voice_brief"
+        const val KEY_TTS_SPEECH_RATE = "tts_speech_rate"
         const val KEY_DEFAULT_FULL_ACCESS = "default_full_access"
 
         fun openSecurePrefs(context: Context): android.content.SharedPreferences {

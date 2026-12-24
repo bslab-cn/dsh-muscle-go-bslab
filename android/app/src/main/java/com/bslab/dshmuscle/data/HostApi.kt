@@ -86,8 +86,18 @@ class HostApi(private val repo: PocketRepository) {
         }
 
     /** Returns the command's text output, or null on a silent success. */
-    suspend fun execute(id: String, line: String): String? {
-        val value = repo.call("commands/execute", obj("agentId" to id, "line" to line, "submittedAttachments" to JSONArray())) as? JSONObject
+    suspend fun execute(
+        id: String,
+        line: String,
+        fileReceiptIds: List<String> = emptyList(),
+    ): String? {
+        val attachments = JSONArray().apply {
+            fileReceiptIds.forEach { put(obj("type" to "file", "receiptId" to it)) }
+        }
+        val value = repo.call(
+            "commands/execute",
+            obj("agentId" to id, "line" to line, "submittedAttachments" to attachments),
+        ) as? JSONObject
         val result = value?.optJSONObject("result")
         val text = result.str("text") ?: result.str("message") ?: value.str("text")
         if (result?.optString("kind") == "error") throw IllegalStateException(text ?: "命令执行失败")

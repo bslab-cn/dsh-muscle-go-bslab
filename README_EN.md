@@ -71,12 +71,16 @@ Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. 
 
 ---
 
-## What's New in v1.3.0: Vision-Guided Voice Phone Control
+## What's New in v1.4.0: High-Speed Vision Control &amp; Driving Voice Briefing Mode
 
-- **🎙️ Global Floating Voice Orb &amp; Instant Hide/Show**: Press and hold on any screen to issue multi-step voice commands across apps; toggle visibility in one tap from the Quick Settings tile or persistent notification (keeping background control alive), with automatic overlay suppression on Android 12+ PackageInstaller / permission screens and Android 14+ foreground microphone support.
-- **👁️ Ruler-Guided DeepSeek Flash Vision &amp; Full Physical Coordinates**: Fast ~1s accessibility-tree steps by default, automatically escalating to `1–9` coordinate-ruler screenshots (8-way concurrent chunk upload) on complex lists, mini-programs, check-in pages, or stuck clicks. Unified full physical screen metrics eliminate status/nav bar vertical offset, with up to 24 steps per task and automatic touch-coordinate fallback.
-- **⚡ 0.3s On-Device Fast Intents, Fuzzy App Matching &amp; Safety Guard**: Common commands execute locally in 300ms; fuzzy alias/typo matching and live installed-app lookup open apps even from casual descriptions; strict confirmation guard blocks payments, transfers, orders, deletions, and uninstalls, with non-locking one-tap task stop.
-- **🚀 LAN Direct Bypass (`dsh-lan-direct`) &amp; Major UX Upgrades**: Automatic same-Wi-Fi LAN acceleration with seamless encrypted relay fallback, QR/gallery pairing with host public-key pinning, built-in Markdown/PDF/Office/image/AV viewers, grouped interactive choice cards, and remote desktop refresh/restart.
+- **⚡ High-Speed Vision Phone Control Foundation**:
+  - **Single-Shot Bulk Screenshot Upload**: Large screenshots and accessibility trees upload in one request via DSH native file-attachment receipts (eliminating 30–50 chunk roundtrips over both self-hosted cloud relays and LAN direct, with automatic chunked fallback for older hosts).
+  - **Event-Driven UI Settle**: Listens to accessibility window/content change quiescence instead of blind sleeps — advancing in ~90ms on snappy screens while waiting cleanly for slow mini-programs.
+  - **Set-of-Mark Badges, Red Crosshair Self-Correction, Pixel Diff &amp; Batch Actions**: Screenshots combine `1–9` rulers with non-overlapping `[1][2]...` interactive node badges; stuck taps draw a red `⊕` crosshair at the previous landing point for instant visual correction; `16×16` perceptual pixel signatures eliminate false stuck alerts in WebViews/mini-programs; `phone_act_batch` runs multi-step chains in one roundtrip with per-step safety guard checks.
+- **🚗 Driving Mode &amp; Concise TTS Voice Briefing Loop (Zero External APIs)**:
+  - **True Spoken Summaries**: One-tap full-screen high-contrast Driving Mode from the chat top bar (keeps screen awake; preserves full Markdown in chat) plus an auto-voice-brief toggle for Concise Mode. Reuses desktop `deepseek-flash` to distill long reports into 50–120-character natural spoken Chinese briefings (key outcome, alerts, and numbered choice highlights, with structured on-device fallback).
+  - **Car-Friendly Ducking TTS &amp; Blind Voice Actions**: Native Android `TextToSpeech` requests transient ducking audio focus (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`) with `1.0x / 1.15x / 1.3x` rate presets. Tap the lower half-screen to interrupt speech; hold to speak and execute approvals (2-second cancelable safety countdown), choice picks, or direct follow-ups via existing `speech/transcribe`, plus optional voice readout of floating-orb phone-control results.
+- **🎙️ Floating Voice Orb &amp; Self-Hosted Relay + LAN Direct**: Edge hold-to-talk orb with quick-tile hide/show, automatic Android 12+ PackageInstaller anti-tapjacking avoidance, Android 14+ foreground microphone support, 24-step budget, and seamless switching between same-Wi-Fi `dsh-lan-direct` and your own low-latency cloud relay.
 
 ---
 
@@ -85,7 +89,7 @@ Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. 
 | Everyday Scenario | Typical Cross-Platform Shell | With DSH Muscle Go · BSLab |
 | :--- | :--- | :--- |
 | **1. Footprint & Launch** | 200–300 MB heavy shell, slow boot, high RAM | **6.5 MB APK** — tens of times smaller, instant startup, minimal memory footprint |
-| **2. Connection Stability** | Endless spinners on reconnect or thread switch | **Connects fast and stays alive** — switch sessions or return from background and keep working; swap freely between LAN, Tailscale, and self-hosted relays |
+| **2. Connection Stability** | Endless spinners on reconnect or thread switch | **Connects fast and stays alive** — switch sessions or return from background and keep working; swap seamlessly between self-hosted cloud relays and same-Wi-Fi LAN direct |
 | **3. Long Sessions** | Multi-turn threads lag or time out on open | **Long sessions open instantly** — read the latest output and send prompts right away, load older history on demand |
 | **4. Remote File Pulls** | Stalls on cellular / WAN networks | **Saturates your relay's real bandwidth over WAN** (as fast as your relay can push), and automatically shifts to full-speed LAN on the same Wi-Fi; supports 50 MB transfers with resume &amp; instant cancel |
 | **5. Opening Deliverables** | File paths only; giant images, videos & APKs fail | **Inspect large images &amp; SVGs, play generated videos, read Markdown/PDF/Office docs &amp; mobile-friendly tables, and install freshly built APKs directly inside the app** |
@@ -100,7 +104,7 @@ Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. 
 - **⚡ Per-Turn Speed & Cache Telemetry**: Compact monospace summary under each completed reply showing true `tok/s` (excluding tool execution and approval pauses), color-coded cache hit %, and duration — tap to inspect the full token & latency receipt. Live stream rate ticks while generating, and cumulative session cache hit % appears in the quota sheet.
 - **🐇 vs 🐢 Quota Pace & Endurance**: Real-time 5-hour / weekly quota pools with a live time baseline and burn-rate endurance forecast.
 - **🎯 Remote Desktop & Lock-Screen Approvals**: Multi-monitor switching, direct touch / trackpad modes, circle-to-ask screen annotation, voice desktop commands, remote sleep/wake/lock, and one-tap lock-screen tool approvals.
-- **🔒 End-to-End Encrypted & Relay-Independent**: Full end-to-end encryption with host public-key pinning; works over LAN, Tailscale, or a 5-minute self-hosted Docker relay that never sees plaintext.
+- **🔒 End-to-End Encrypted & Relay-Independent**: Full end-to-end encryption with host public-key pinning; works over same-Wi-Fi LAN direct or a 5-minute self-hosted Docker relay that never sees plaintext.
 - **📱 Native & Private**: Native 4×1 / 4×2 home widgets for live status & pending approvals; built-in zero-dependency auto-update checks, background notifications, and SHA-256 verified one-tap in-app upgrades; zero telemetry, zero analytics SDKs, zero ads.
 
 ---
@@ -108,7 +112,7 @@ Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. 
 ## Quick Start (3 Steps)
 
 1. **Install the APK**: Download the signed `dsh-muscle-go-bslab.apk` (with `dsh-muscle-go-bslab.apk.sha256`) from [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) and verify via `shasum -a 256 -c dsh-muscle-go-bslab.apk.sha256`.
-2. **Set Up Your Host**: Install the open-source `ds-harness-remote` plugin on your DeepSeek Harness desktop host, then connect via **LAN / Tailscale** (optional [`lan-direct/`](lan-direct/) full-speed bypass) or deploy your own relay in 5 minutes with [`deploy/README.md`](deploy/README.md). To enable floating voice-orb AI phone control, also enable [`phone-bridge/`](phone-bridge/README.md).
+2. **Set Up Your Host**: Install the open-source `ds-harness-remote` plugin on your DeepSeek Harness desktop host, then connect via **LAN direct** (optional [`lan-direct/`](lan-direct/) full-speed bypass) or deploy your own low-latency relay in 5 minutes with [`deploy/README.md`](deploy/README.md). To enable floating voice-orb AI phone control and driving voice summaries, also enable [`phone-bridge/`](phone-bridge/README.md).
 3. **Pair & Go**: Scan a QR code, paste a `dshmuscle://pair?...` URI, or enter your relay URL and verify the host public-key fingerprint on first connect.
 
 ---

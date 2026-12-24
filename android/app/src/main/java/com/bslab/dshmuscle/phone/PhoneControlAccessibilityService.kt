@@ -31,6 +31,7 @@ import kotlin.coroutines.resume
 /** AI 控机无障碍服务：observe 读取控件树，act 执行点击/滑动/输入/全局动作/拉起应用。 */
 class PhoneControlAccessibilityService : AccessibilityService() {
     @Volatile private var lastPackage: String? = null
+    @Volatile private var lastUiMutationMs: Long = 0L
     private val nodeCache = HashMap<String, AccessibilityNodeInfo>()
 
     override fun onServiceConnected() {
@@ -42,10 +43,46 @@ class PhoneControlAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString()
         if (!pkg.isNullOrBlank()) {
-            if (pkg != packageName) lastPackage = pkg
+            if (pkg != packageName) {
+                lastPackage = pkg
+                val et = event.eventType
+                if (et == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || et == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+                    lastUiMutationMs = SystemClock.elapsedRealtime()
+                }
+            }
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 PhoneControlBridge.onForegroundPackageChanged(pkg)
             }
+        }
+    }
+
+    /**
+     * 事件驱动界面防抖等待：
+     * - 监听无障碍 WINDOW_STATE / WINDOW_CONTENT 变更时间戳，界面停止变动 quietMs 即立刻放行；
+     * - 快页面 ~90–150ms 即可推进，慢页面/小程序自动等到渲染收敛（不超过 maxWaitMs），告别固定盲等。
+     */
+    suspend fun waitForUiSettle(
+        sinceMs: Long,
+        minWaitMs: Long = 90L,
+        maxWaitMs: Long = 650L,
+        quietMs: Long = 110L,
+        noEventCapMs: Long = 240L,
+    ) {
+        val safeMin = minWaitMs.coerceAtLeast(30L)
+        val safeMax = maxWaitMs.coerceAtLeast(safeMin)
+        val start = SystemClock.elapsedRealtime()
+        val deadline = start + safeMax
+        val noEventDeadline = start + noEventCapMs.coerceIn(safeMin, safeMax)
+        while (true) {
+            val now = SystemClock.elapsedRealtime()
+            val elapsed = now - start
+            val mutated = lastUiMutationMs > sinceMs
+            if (now >= deadline) break
+            if (elapsed >= safeMin) {
+                if (mutated && (now - lastUiMutationMs) >= quietMs) break
+                if (!mutated && now >= noEventDeadline) break
+            }
+            delay(30L)
         }
     }
 
@@ -196,8 +233,52 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         return dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
     }
 
-    /** 在发给视觉模型的截屏副本上绘制极淡千分比参考标尺（1..9 对应 100..900），零遮挡辅助精准读数。 */
-    private fun drawCoordinateRuler(bmp: Bitmap): Bitmap {
+    /**
+     * 计算 16x16 亮度均值感知指纹（64 位十六进制字符串，耗时 <2ms）：
+     * 供电脑端在微信小程序 / WebView / 自绘页面精准判别画面是否真的发生变化，彻底避免树不变就误报卡死。
+     */
+    private fun computePixelSig(bmp: Bitmap): String {
+        val tiny = Bitmap.createScaledBitmap(bmp, 16, 16, true)
+        val pixels = IntArray(256)
+        tiny.getPixels(pixels, 0, 16, 0, 0, 16, 16)
+        if (tiny !== bmp) tiny.recycle()
+        val luma = IntArray(256)
+        var sum = 0L
+        for (i in 0 until 256) {
+            val c = pixels[i]
+            val y = (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+            luma[i] = y
+            sum += y
+        }
+        val avg = (sum / 256L).toInt()
+        val hex = CharArray(64)
+        val digits = "0123456789abcdef"
+        for (n in 0 until 64) {
+            var nibble = 0
+            val base = n * 4
+            if (luma[base] >= avg) nibble = nibble or 8
+            if (luma[base + 1] >= avg) nibble = nibble or 4
+            if (luma[base + 2] >= avg) nibble = nibble or 2
+            if (luma[base + 3] >= avg) nibble = nibble or 1
+            hex[n] = digits[nibble]
+        }
+        return String(hex)
+    }
+
+    /**
+     * 在发给视觉模型的截屏副本上绘制三层零干扰精准辅助：
+     * 1. 顶部/左侧 1–9 千分比参考标尺与淡虚线网格（1=100..9=900）；
+     * 2. SoM（Set-of-Mark）可交互控件角标 [1][2]... 与控件树 n1/n2 一一对应（自动防重叠避让）；
+     * 3. 若提供了上一次失误落点 (lastTapRx, lastTapRy)，绘制醒目红十字 ⊕(上次) 供模型秒级纠偏。
+     */
+    private fun drawCoordinateRuler(
+        bmp: Bitmap,
+        nodes: JSONArray?,
+        screenW: Int,
+        screenH: Int,
+        lastTapRx: Double? = null,
+        lastTapRy: Double? = null,
+    ): Bitmap {
         val mutable = if (bmp.isMutable) bmp else bmp.copy(Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(mutable)
         val w = mutable.width.toFloat()
@@ -227,17 +308,114 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             canvas.drawLine(0f, y, w, y, gridPaint)
             val label = i.toString()
             val tw = textPaint.measureText(label)
-            // 顶部横向刻度（rx = i*100）
             canvas.drawRect(x - tw / 2f - 2f, 1f, x + tw / 2f + 2f, textH + 2f, bgPaint)
             canvas.drawText(label, x - tw / 2f, 1f - fm.ascent, textPaint)
-            // 左侧纵向刻度（ry = i*100）
             canvas.drawRect(1f, y - textH / 2f, tw + 5f, y + textH / 2f, bgPaint)
             canvas.drawText(label, 3f, y - textH / 2f - fm.ascent, textPaint)
+        }
+
+        // SoM 控件角标（仅标可点击/可编辑节点，最多 36 个，严格碰撞避让防遮字）
+        if (nodes != null && nodes.length() > 0 && screenW > 0 && screenH > 0) {
+            val sx = w / screenW.toFloat()
+            val sy = h / screenH.toFloat()
+            val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(115, 0, 176, 255)
+                strokeWidth = 1.2f
+                style = Paint.Style.STROKE
+            }
+            val tagBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(190, 12, 32, 68)
+                style = Paint.Style.FILL
+            }
+            val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = (minOf(w, h) * 0.025f).coerceIn(9f, 12.5f)
+                isFakeBoldText = true
+            }
+            val tfm = tagTextPaint.fontMetrics
+            val tagH = (tfm.descent - tfm.ascent) + 3f
+            val placed = ArrayList<android.graphics.RectF>(36)
+            var drawn = 0
+            for (i in 0 until nodes.length()) {
+                if (drawn >= 36) break
+                val n = nodes.optJSONObject(i) ?: continue
+                if (!n.optBoolean("clickable", false) && !n.optBoolean("editable", false)) continue
+                val id = n.optString("id")
+                val num = id.removePrefix("n")
+                if (num.isEmpty()) continue
+                val b = n.optJSONArray("bounds") ?: continue
+                if (b.length() != 4) continue
+                val l = (b.optDouble(0) * sx).toFloat().coerceIn(0f, w)
+                val t = (b.optDouble(1) * sy).toFloat().coerceIn(0f, h)
+                val r = (b.optDouble(2) * sx).toFloat().coerceIn(0f, w)
+                val bt = (b.optDouble(3) * sy).toFloat().coerceIn(0f, h)
+                val bw = r - l
+                val bh = bt - t
+                if (bw < 10f || bh < 10f || (bw > w * 0.92f && bh > h * 0.45f)) continue
+                val tw = tagTextPaint.measureText(num) + 6f
+                val tagLeft = l.coerceIn(14f, (w - tw - 2f).coerceAtLeast(14f))
+                val tagTop = t.coerceIn(14f, (h - tagH - 2f).coerceAtLeast(14f))
+                val rect = android.graphics.RectF(tagLeft, tagTop, tagLeft + tw, tagTop + tagH)
+                if (placed.any { android.graphics.RectF.intersects(it, rect) }) continue
+                placed.add(rect)
+                canvas.drawRect(l, t, r, bt, boxPaint)
+                canvas.drawRoundRect(rect, 3f, 3f, tagBgPaint)
+                canvas.drawText(num, tagLeft + 3f, tagTop + 1.5f - tfm.ascent, tagTextPaint)
+                drawn++
+            }
+        }
+
+        // 上一次失误落点红十字 ⊕ 回显
+        if (lastTapRx != null && lastTapRy != null && lastTapRx.isFinite() && lastTapRy.isFinite()) {
+            val cx = (lastTapRx.coerceIn(0.0, 1000.0) / 1000.0 * w).toFloat()
+            val cy = (lastTapRy.coerceIn(0.0, 1000.0) / 1000.0 * h).toFloat()
+            val ringR = (minOf(w, h) * 0.036f).coerceIn(11f, 18f)
+            val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(245, 255, 36, 36)
+                strokeWidth = 2.6f
+                style = Paint.Style.STROKE
+            }
+            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(245, 255, 36, 36)
+                style = Paint.Style.FILL
+            }
+            val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(220, 255, 255, 255)
+                strokeWidth = 4.6f
+                style = Paint.Style.STROKE
+            }
+            canvas.drawCircle(cx, cy, ringR, haloPaint)
+            canvas.drawCircle(cx, cy, ringR, crossPaint)
+            canvas.drawLine(cx - ringR * 1.45f, cy, cx + ringR * 1.45f, cy, crossPaint)
+            canvas.drawLine(cx, cy - ringR * 1.45f, cx, cy + ringR * 1.45f, crossPaint)
+            canvas.drawCircle(cx, cy, 3f, dotPaint)
+            val lbl = "上次"
+            val lblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = (minOf(w, h) * 0.028f).coerceIn(10f, 13f)
+                isFakeBoldText = true
+            }
+            val lfm = lblPaint.fontMetrics
+            val lw = lblPaint.measureText(lbl) + 8f
+            val lh = (lfm.descent - lfm.ascent) + 4f
+            val lx = (cx + ringR + 4f).let { if (it + lw > w - 4f) (cx - ringR - lw - 4f).coerceAtLeast(4f) else it }
+            val ly = (cy - lh / 2f).coerceIn(16f, (h - lh - 4f).coerceAtLeast(16f))
+            val lblBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(225, 210, 24, 24)
+                style = Paint.Style.FILL
+            }
+            canvas.drawRoundRect(android.graphics.RectF(lx, ly, lx + lw, ly + lh), 4f, 4f, lblBg)
+            canvas.drawText(lbl, lx + 4f, ly + 2f - lfm.ascent, lblPaint)
         }
         return mutable
     }
 
-    suspend fun observe(includeScreenshot: Boolean, maxNodes: Int): JSONObject {
+    suspend fun observe(
+        includeScreenshot: Boolean,
+        maxNodes: Int,
+        lastTapRx: Double? = null,
+        lastTapRy: Double? = null,
+    ): JSONObject {
         val limit = PhoneControlProtocol.clampMaxNodes(maxNodes)
         val (screenW, screenH) = realScreenSize()
         var root = activeRoot()
@@ -340,21 +518,30 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             out.put("nodes", nodes).put("count", counter).put("truncated", truncated)
         }
         if (includeScreenshot) {
-            val shot = captureScreenshot()
-            if (shot.first != null) {
-                out.put("screenshotBase64", shot.first).put("screenshotMime", "image/jpeg")
+            val shot = captureScreenshot(nodes, screenW, screenH, lastTapRx, lastTapRy)
+            if (shot.base64 != null) {
+                out.put("screenshotBase64", shot.base64).put("screenshotMime", "image/jpeg")
+                shot.pixelSig?.let { out.put("pixelSig", it) }
             } else {
-                out.put("screenshotError", shot.second ?: "截图失败")
+                out.put("screenshotError", shot.error ?: "截图失败")
             }
         }
         return out
     }
 
-    private suspend fun captureScreenshot(): Pair<String?, String?> {
-        if (Build.VERSION.SDK_INT < 30) return null to "系统版本低于 Android 11，不支持无障碍截图"
+    private data class ScreenshotCapture(val base64: String?, val pixelSig: String?, val error: String?)
+
+    private suspend fun captureScreenshot(
+        nodes: JSONArray?,
+        screenW: Int,
+        screenH: Int,
+        lastTapRx: Double?,
+        lastTapRy: Double?,
+    ): ScreenshotCapture {
+        if (Build.VERSION.SDK_INT < 30) return ScreenshotCapture(null, null, "系统版本低于 Android 11，不支持无障碍截图")
         return try {
             withTimeoutOrNull(4_500L) {
-                suspendCancellableCoroutine<Pair<String?, String?>> { cont ->
+                suspendCancellableCoroutine<ScreenshotCapture> { cont ->
                     takeScreenshot(
                         Display.DEFAULT_DISPLAY,
                         mainExecutor,
@@ -366,6 +553,7 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                                     val soft = hw.copy(Bitmap.Config.ARGB_8888, false)
                                     hw.recycle()
                                     result.hardwareBuffer.close()
+                                    val pixelSig = runCatching { computePixelSig(soft) }.getOrNull()
                                     val longSide = maxOf(soft.width, soft.height)
                                     fun encode(maxSide: Int, quality: Int): String {
                                         val scaled = if (longSide > maxSide) {
@@ -377,7 +565,7 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                                                 true,
                                             )
                                         } else soft
-                                        val annotated = drawCoordinateRuler(scaled)
+                                        val annotated = drawCoordinateRuler(scaled, nodes, screenW, screenH, lastTapRx, lastTapRy)
                                         val bos = ByteArrayOutputStream()
                                         annotated.compress(Bitmap.CompressFormat.JPEG, quality, bos)
                                         if (annotated !== scaled && annotated !== soft) annotated.recycle()
@@ -392,10 +580,10 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                                         b64 = encode(600, 38)
                                     }
                                     soft.recycle()
-                                    b64
+                                    ScreenshotCapture(b64, pixelSig, null)
                                 }
                                 if (cont.isActive) {
-                                    cont.resume(encoded.getOrNull() to encoded.exceptionOrNull()?.let { "截图编码失败" })
+                                    cont.resume(encoded.getOrElse { ScreenshotCapture(null, null, "截图编码失败") })
                                 }
                             }
 
@@ -405,14 +593,14 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                                     ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "截图过于频繁"
                                     else -> "截图失败（$errorCode）"
                                 }
-                                if (cont.isActive) cont.resume(null to msg)
+                                if (cont.isActive) cont.resume(ScreenshotCapture(null, null, msg))
                             }
                         },
                     )
                 }
-            } ?: (null to "截屏超时，已改用控件树")
+            } ?: ScreenshotCapture(null, null, "截屏超时，已改用控件树")
         } catch (e: Exception) {
-            null to "截图不可用：${e.javaClass.simpleName}"
+            ScreenshotCapture(null, null, "截图不可用：${e.javaClass.simpleName}")
         }
     }
 
@@ -484,9 +672,16 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             "click", "long_click" -> {
                 val long = action == "long_click"
                 val nodeId = params.optString("nodeId")
+                val (screenW, screenH) = realScreenSize()
                 if (nodeId.isNotBlank()) {
                     val node = synchronized(nodeCache) { nodeCache[nodeId] } ?: error("找不到节点 $nodeId，请先重新 observe")
                     runCatching { node.refresh() }
+                    val r = Rect().also { node.getBoundsInScreen(it) }
+                    if (r.width() > 0 && r.height() > 0 && screenW > 0 && screenH > 0) {
+                        val rx = ((r.exactCenterX() / screenW.toFloat()) * 1000f).toInt().coerceIn(0, 1000)
+                        val ry = ((r.exactCenterY() / screenH.toFloat()) * 1000f).toInt().coerceIn(0, 1000)
+                        data.put("resolvedTap", JSONArray().put(rx).put(ry))
+                    }
                     val label = node.text?.toString() ?: node.contentDescription?.toString() ?: nodeId
                     PhoneControlBridge.postStatus(if (long) "AI 正在长按 $label" else "AI 正在点击 $label")
                     val acted = if (!long) {
@@ -496,9 +691,11 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                     }
                     if (!acted) error("点击未生效")
                 } else {
-                    val (screenW, screenH) = realScreenSize()
                     val (x, y) = resolvePoint(params, screenW, screenH)
                         ?: error("缺少 nodeId、rx/ry 或 x/y")
+                    val rx = ((x / screenW.coerceAtLeast(1).toFloat()) * 1000f).toInt().coerceIn(0, 1000)
+                    val ry = ((y / screenH.coerceAtLeast(1).toFloat()) * 1000f).toInt().coerceIn(0, 1000)
+                    data.put("resolvedTap", JSONArray().put(rx).put(ry))
                     PhoneControlBridge.postStatus(if (long) "AI 正在长按 (${x.toInt()},${y.toInt()})" else "AI 正在点击 (${x.toInt()},${y.toInt()})")
                     if (!gesture(x, y, x, y, if (long) 600 else 50)) error("手势未生效")
                 }
