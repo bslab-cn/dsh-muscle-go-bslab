@@ -469,9 +469,11 @@ object AppUpdater {
             "User-Agent" to "DSH-Muscle-Go-bslab/${normalizeVersion(currentVersion)}",
             "X-GitHub-Api-Version" to "2022-11-28",
         )
-        val etag = if (sameRepo && cachedJson != null) prefs.etag else null
+        val etag = if (!force && sameRepo && cachedJson != null) prefs.etag else null
         if (!etag.isNullOrBlank()) {
             headers["If-None-Match"] = etag
+        } else if (force) {
+            headers["Cache-Control"] = "no-cache"
         }
 
         var conn: HttpURLConnection? = null
