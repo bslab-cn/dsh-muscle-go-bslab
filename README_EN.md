@@ -11,8 +11,8 @@
 
 <sub><em>Formerly <code>dsh-muscle-go</code>, renamed to <code>dsh-muscle-go-bslab</code> to align with the BSLab <code>-bslab</code> suite. Old links redirect automatically, and Android package ID <code>com.bslab.dshmuscle</code> stays unchanged for seamless in-place upgrades.</em></sub>
 
-<h3>6.0 MB pure native vs typical 200–300 MB cross-platform shells — fast links, instant sessions, full-speed pulls &amp; built-in live Mac secondary screen.</h3>
-<p>Just <strong>6.0 MB APK</strong> (<strong>7.8 MB unzipped</strong>). Instant reconnect with no endless spinners, instant long-session loads, full-speed WAN file pulls limited only by your relay bandwidth, direct in-app viewing for every deliverable, <strong>built-in live desktop secondary screen (multi-monitor, direct touch/trackpad, circle-to-ask AI, voice control &amp; remote sleep/lock)</strong>, and instant camera/audio capture. Free, open source, end-to-end encrypted, zero telemetry.</p>
+<h3>6.5 MB pure native vs typical 200–300 MB cross-platform shells — live Mac secondary screen, floating voice-orb AI phone control &amp; full-speed LAN direct.</h3>
+<p>Just <strong>6.5 MB APK</strong>. Instant reconnect with no endless spinners, instant long-session loads, full-speed WAN &amp; LAN file pulls, direct in-app viewing for every deliverable, <strong>built-in live desktop secondary screen (multi-monitor, direct touch/trackpad, circle-to-ask AI, voice control &amp; remote sleep/lock)</strong>, and the new <strong>v1.3.0 floating voice orb with ruler-guided DeepSeek Flash vision phone control</strong>. Free, open source, end-to-end encrypted, zero telemetry.</p>
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
@@ -21,7 +21,7 @@
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases">
     <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go-bslab/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
   </a>
-  <img src="https://img.shields.io/badge/APK-6.0%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.0 MB" />
+  <img src="https://img.shields.io/badge/APK-6.5%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.5 MB" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-AGPL--3.0-f59e0b?style=for-the-badge" alt="AGPL-3.0" />
@@ -31,7 +31,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v1.2.8)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v1.3.0)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK" />
   </a>
   &nbsp;
   <a href="deploy/README.md">
@@ -67,21 +67,31 @@ Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. 
 6. **Blind chat with no desktop screen** — whenever you need to inspect a desktop window, dismiss a dialog, or circle a UI bug for your AI, you have to juggle a separate remote-desktop app;
 7. **Clunky field capture** when you want to snap a photo, shoot a quick video, or send raw audio straight into the active session.
 
-**DSH Muscle Go · BSLab** drops the cross-platform shell completely — shipping as a **6.0 MB native APK (7.8 MB unzipped)** focused purely on fast, dependable daily work.
+**DSH Muscle Go · BSLab** drops the cross-platform shell completely — shipping as a **6.5 MB native APK** focused purely on fast, dependable daily work.
 
 ---
 
-## 7 Outcomes You Feel Immediately
+## What's New in v1.3.0: Vision-Guided Voice Phone Control
+
+- **🎙️ Global Floating Voice Orb &amp; Instant Hide/Show**: Press and hold on any screen to issue multi-step voice commands across apps; toggle visibility in one tap from the Quick Settings tile or persistent notification (keeping background control alive), with automatic overlay suppression on Android 12+ PackageInstaller / permission screens and Android 14+ foreground microphone support.
+- **👁️ Ruler-Guided DeepSeek Flash Vision &amp; Full Physical Coordinates**: Fast ~1s accessibility-tree steps by default, automatically escalating to `1–9` coordinate-ruler screenshots (8-way concurrent chunk upload) on complex lists, mini-programs, check-in pages, or stuck clicks. Unified full physical screen metrics eliminate status/nav bar vertical offset, with up to 24 steps per task and automatic touch-coordinate fallback.
+- **⚡ 0.3s On-Device Fast Intents, Fuzzy App Matching &amp; Safety Guard**: Common commands execute locally in 300ms; fuzzy alias/typo matching and live installed-app lookup open apps even from casual descriptions; strict confirmation guard blocks payments, transfers, orders, deletions, and uninstalls, with non-locking one-tap task stop.
+- **🚀 LAN Direct Bypass (`dsh-lan-direct`) &amp; Major UX Upgrades**: Automatic same-Wi-Fi LAN acceleration with seamless encrypted relay fallback, QR/gallery pairing with host public-key pinning, built-in Markdown/PDF/Office/image/AV viewers, grouped interactive choice cards, and remote desktop refresh/restart.
+
+---
+
+## 8 Outcomes You Feel Immediately
 
 | Everyday Scenario | Typical Cross-Platform Shell | With DSH Muscle Go · BSLab |
 | :--- | :--- | :--- |
-| **1. Footprint & Launch** | 200–300 MB heavy shell, slow boot, high RAM | **6.0 MB APK (7.8 MB unzipped)** — tens of times smaller, instant startup, minimal memory footprint |
+| **1. Footprint & Launch** | 200–300 MB heavy shell, slow boot, high RAM | **6.5 MB APK** — tens of times smaller, instant startup, minimal memory footprint |
 | **2. Connection Stability** | Endless spinners on reconnect or thread switch | **Connects fast and stays alive** — switch sessions or return from background and keep working; swap freely between LAN, Tailscale, and self-hosted relays |
 | **3. Long Sessions** | Multi-turn threads lag or time out on open | **Long sessions open instantly** — read the latest output and send prompts right away, load older history on demand |
-| **4. Remote File Pulls** | Stalls on cellular / WAN networks | **Saturates your relay's real bandwidth over WAN** (as fast as your relay can push), and automatically shifts to full-speed LAN on the same Wi-Fi; supports 50 MB transfers with instant cancel |
-| **5. Opening Deliverables** | File paths only; giant images, videos & APKs fail | **Inspect large images & SVGs, play generated videos, read formatted docs & mobile-friendly tables, and install freshly built APKs directly inside the app** |
+| **4. Remote File Pulls** | Stalls on cellular / WAN networks | **Saturates your relay's real bandwidth over WAN** (as fast as your relay can push), and automatically shifts to full-speed LAN on the same Wi-Fi; supports 50 MB transfers with resume &amp; instant cancel |
+| **5. Opening Deliverables** | File paths only; giant images, videos & APKs fail | **Inspect large images &amp; SVGs, play generated videos, read Markdown/PDF/Office docs &amp; mobile-friendly tables, and install freshly built APKs directly inside the app** |
 | **6. Live Desktop Secondary Screen** | Chat-only blind control; requires extra remote-desktop apps | **Built-in live secondary screen for your Mac**: switch monitors, toggle HD/smooth, drive via direct touch or virtual trackpad + shortcuts, **draw red circles/arrows straight on the live desktop to ask AI**, voice-control desktop actions, and one-tap sleep/wake/lock |
-| **7. Field Media Input** | Dig through system pickers; cross-session mix-ups | **Snap photos, shoot video, pick media, or record raw audio straight from the composer** into your desktop agent with strict per-session isolation |
+| **7. Voice-Orb AI Phone Control** | Chat-only; cannot operate other apps on your phone | **Hold the edge voice orb in any app and let AI inspect the screen &amp; drive multi-step actions** with ruler-guided vision, fuzzy app lookup, quick-tile hide/show, and strict payment/delete guardrails |
+| **8. Field Media Input** | Dig through system pickers; cross-session mix-ups | **Snap photos, shoot video, pick media, or record raw audio straight from the composer** into your desktop agent with strict per-session isolation |
 
 ---
 
@@ -98,7 +108,7 @@ Driving your desktop AI agents from Android shouldn't feel sluggish or fragile. 
 ## Quick Start (3 Steps)
 
 1. **Install the APK**: Download the signed `dsh-muscle-go-bslab.apk` (with `dsh-muscle-go-bslab.apk.sha256`) from [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) and verify via `shasum -a 256 -c dsh-muscle-go-bslab.apk.sha256`.
-2. **Set Up Your Host**: Install the open-source `ds-harness-remote` plugin on your DeepSeek Harness desktop host, then connect via **LAN / Tailscale** or deploy your own relay in 5 minutes with [`deploy/README.md`](deploy/README.md).
+2. **Set Up Your Host**: Install the open-source `ds-harness-remote` plugin on your DeepSeek Harness desktop host, then connect via **LAN / Tailscale** (optional [`lan-direct/`](lan-direct/) full-speed bypass) or deploy your own relay in 5 minutes with [`deploy/README.md`](deploy/README.md). To enable floating voice-orb AI phone control, also enable [`phone-bridge/`](phone-bridge/README.md).
 3. **Pair & Go**: Scan a QR code, paste a `dshmuscle://pair?...` URI, or enter your relay URL and verify the host public-key fingerprint on first connect.
 
 ---

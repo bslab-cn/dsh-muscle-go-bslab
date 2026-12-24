@@ -466,7 +466,7 @@ test("voice_task preserves reasoning block, replayState, provider/model source a
     assert.equal(executed.length, 2);
     assert.equal(executed[0].action, "launch_app");
     assert.equal(executed[0].appName, "同花顺");
-    assert.equal(executed[0].observeDelayMs, 1500);
+    assert.equal(executed[0].observeDelayMs, 950);
     assert.equal(executed[0].maxNodes, 100);
     assert.equal(executed[1].action, "click");
     assert.equal(executed[1].nodeId, "n1");
@@ -774,6 +774,109 @@ test("voice_task auto-attaches screenshot on WeChat/Tonghuashun and emits stuckH
     assert.equal(sawAutoShotOnWechat, true);
     assert.equal(sawStuckHint, true);
     assert.ok(savedImages.length >= 2);
+  } finally {
+    running = false;
+    await phone;
+    bridge.dispose();
+  }
+});
+
+test("v1.3.0: doubleinstance role tags, fast default delays, 24-step budget and nodeId stuckHint", async () => {
+  // 1. com.vivo.doubleinstance main/clone role hints
+  const dual = compactObservation({
+    package: "com.vivo.doubleinstance",
+    screen: [1260, 2800],
+    nodes: [
+      { id: "n1", text: "微信", viewId: "com.vivo.doubleinstance:id/double_instance_main", clickable: true, bounds: [180, 2100, 520, 2480] },
+      { id: "n2", text: "微信", viewId: "com.vivo.doubleinstance:id/double_instance_clone", clickable: true, bounds: [740, 2100, 1080, 2480] }
+    ]
+  });
+  assert.equal(dual.nodes[0].role, "主应用(左)");
+  assert.equal(dual.nodes[1].role, "分身(右)");
+
+  // 2. Default 24-step budget allows 14-step flows + fast observeDelayMs clamping + nodeId stuckHint
+  const bridge = createBridge();
+  const actPayloads = [];
+  let step = 0;
+  let sawRulerSwitchHint = false;
+  const fakeLlm = {
+    async listProviders() { return [{ id: "deepseek" }]; },
+    async listModels() { return [{ id: "deepseek-flash", inputModalities: ["text", "image"] }]; },
+    async *stream(opts) {
+      step++;
+      if (step === 3) {
+        const lastTool = opts.messages[opts.messages.length - 1];
+        const parsed = JSON.parse(lastTool.content[0].text);
+        if (typeof parsed.stuckHint === "string" && parsed.stuckHint.includes("click(rx, ry)") && parsed.stuckHint.includes("1–9")) {
+          sawRulerSwitchHint = true;
+        }
+      }
+      if (step === 1) {
+        yield { type: "block-end", index: 0, block: { type: "tool-call", id: `s${step}`, name: "phone_act", arguments: JSON.stringify({ action: "launch_app", appName: "企业微信" }) } };
+      } else if (step === 2) {
+        // Click using nodeId and return identical screen to trigger stuckHint; observeDelayMs=5000 must clamp to 1500
+        yield { type: "block-end", index: 0, block: { type: "tool-call", id: `s${step}`, name: "phone_act", arguments: JSON.stringify({ action: "click", nodeId: "n1", observeDelayMs: 5000 }) } };
+      } else if (step === 3) {
+        // Default click delay should be 220ms
+        yield { type: "block-end", index: 0, block: { type: "tool-call", id: `s${step}`, name: "phone_act", arguments: JSON.stringify({ action: "click", rx: 500, ry: 600 }) } };
+      } else if (step === 4) {
+        // Default swipe delay should be 180ms
+        yield { type: "block-end", index: 0, block: { type: "tool-call", id: `s${step}`, name: "phone_act", arguments: JSON.stringify({ action: "swipe", rx1: 500, ry1: 750, rx2: 500, ry2: 250 }) } };
+      } else if (step <= 14) {
+        yield { type: "block-end", index: 0, block: { type: "tool-call", id: `s${step}`, name: "phone_act", arguments: JSON.stringify({ action: "click", rx: 500, ry: 500 }) } };
+      } else {
+        yield { type: "block-end", index: 0, block: { type: "tool-call", id: `s${step}`, name: "phone_done", arguments: JSON.stringify({ summary: "已完成14步打卡任务" }) } };
+      }
+      yield { type: "finish", reason: { kind: "tool-calls" } };
+    }
+  };
+
+  const agent = createVoiceAgent({ bridge, getLlm: () => fakeLlm, launchRetryWaitMs: 0 });
+  let running = true;
+  let phoneStep = 0;
+  const phone = (async () => {
+    while (running) {
+      const polled = await handlePhoneAction(bridge, { action: "poll", device: dev, timeoutMs: 100 }, agent);
+      const c = polled.command;
+      if (!c) continue;
+      if (c.type === "notify") {
+        await handlePhoneAction(bridge, { action: "result", id: c.id, ok: true, data: { shown: true } }, agent);
+      } else if (c.type === "act") {
+        phoneStep++;
+        actPayloads.push(c.payload);
+        // Step 1 (launch_app) & Step 2 (click nodeId) return identical tree to verify stuckHint switches to rx/ry
+        const label = phoneStep <= 2 ? "上班打卡" : `页面状态${phoneStep}`;
+        await handlePhoneAction(bridge, {
+          action: "result",
+          id: c.id,
+          ok: true,
+          data: {
+            action: c.payload.action,
+            done: true,
+            package: "com.tencent.wework",
+            observation: {
+              package: "com.tencent.wework",
+              screen: [1260, 2800],
+              nodes: [{ id: "n1", text: label, clickable: true, bounds: [300, 1200, 960, 1400] }]
+            }
+          }
+        }, agent);
+      }
+    }
+  })();
+
+  try {
+    const start = await handlePhoneAction(bridge, { action: "voice_task", text: "去企业微信打卡" }, agent);
+    assert.equal(start.ok, true);
+    const fin = await agent.waitActive();
+    assert.equal(fin.status, "done");
+    assert.equal(fin.steps, 15);
+    assert.equal(fin.reply, "已完成14步打卡任务");
+    assert.equal(sawRulerSwitchHint, true);
+    assert.equal(actPayloads[0].observeDelayMs, 950);
+    assert.equal(actPayloads[1].observeDelayMs, 1500);
+    assert.equal(actPayloads[2].observeDelayMs, 220);
+    assert.equal(actPayloads[3].observeDelayMs, 180);
   } finally {
     running = false;
     await phone;

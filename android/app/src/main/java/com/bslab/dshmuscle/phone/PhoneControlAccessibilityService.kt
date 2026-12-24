@@ -4,13 +4,19 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Point
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Base64
 import android.view.Display
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -168,11 +174,72 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * 获取真实物理全屏尺寸（含状态栏与导航栏）：
+     * takeScreenshot / getBoundsInScreen / dispatchGesture 全部使用物理全屏坐标系；
+     * 若误用 resources.displayMetrics（扣除了系统栏），视觉 rx/ry 点击会整体往上偏 80–160px 且底部按钮会被裁掉。
+     */
+    private fun realScreenSize(): Pair<Int, Int> {
+        val wm = getSystemService(WindowManager::class.java)
+        if (wm != null) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                val b = runCatching { wm.maximumWindowMetrics.bounds }.getOrNull()
+                if (b != null && b.width() > 0 && b.height() > 0) return b.width() to b.height()
+            } else {
+                val pt = Point()
+                @Suppress("DEPRECATION")
+                runCatching { wm.defaultDisplay?.getRealSize(pt) }
+                if (pt.x > 0 && pt.y > 0) return pt.x to pt.y
+            }
+        }
+        val dm = resources.displayMetrics
+        return dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
+    }
+
+    /** 在发给视觉模型的截屏副本上绘制极淡千分比参考标尺（1..9 对应 100..900），零遮挡辅助精准读数。 */
+    private fun drawCoordinateRuler(bmp: Bitmap): Bitmap {
+        val mutable = if (bmp.isMutable) bmp else bmp.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(mutable)
+        val w = mutable.width.toFloat()
+        val h = mutable.height.toFloat()
+        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(36, 255, 59, 48)
+            strokeWidth = 1f
+            style = Paint.Style.STROKE
+            pathEffect = DashPathEffect(floatArrayOf(4f, 6f), 0f)
+        }
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(140, 0, 0, 0)
+            style = Paint.Style.FILL
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(235, 255, 230, 0)
+            textSize = (minOf(w, h) * 0.032f).coerceIn(10f, 15f)
+            isFakeBoldText = true
+        }
+        val fm = textPaint.fontMetrics
+        val textH = fm.descent - fm.ascent
+        for (i in 1..9) {
+            val frac = i / 10f
+            val x = w * frac
+            val y = h * frac
+            canvas.drawLine(x, 0f, x, h, gridPaint)
+            canvas.drawLine(0f, y, w, y, gridPaint)
+            val label = i.toString()
+            val tw = textPaint.measureText(label)
+            // 顶部横向刻度（rx = i*100）
+            canvas.drawRect(x - tw / 2f - 2f, 1f, x + tw / 2f + 2f, textH + 2f, bgPaint)
+            canvas.drawText(label, x - tw / 2f, 1f - fm.ascent, textPaint)
+            // 左侧纵向刻度（ry = i*100）
+            canvas.drawRect(1f, y - textH / 2f, tw + 5f, y + textH / 2f, bgPaint)
+            canvas.drawText(label, 3f, y - textH / 2f - fm.ascent, textPaint)
+        }
+        return mutable
+    }
+
     suspend fun observe(includeScreenshot: Boolean, maxNodes: Int): JSONObject {
         val limit = PhoneControlProtocol.clampMaxNodes(maxNodes)
-        val dm = resources.displayMetrics
-        val screenW = dm.widthPixels.coerceAtLeast(1)
-        val screenH = dm.heightPixels.coerceAtLeast(1)
+        val (screenW, screenH) = realScreenSize()
         var root = activeRoot()
         if (root == null) {
             delay(250)
@@ -310,17 +377,19 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                                                 true,
                                             )
                                         } else soft
+                                        val annotated = drawCoordinateRuler(scaled)
                                         val bos = ByteArrayOutputStream()
-                                        scaled.compress(Bitmap.CompressFormat.JPEG, quality, bos)
+                                        annotated.compress(Bitmap.CompressFormat.JPEG, quality, bos)
+                                        if (annotated !== scaled && annotated !== soft) annotated.recycle()
                                         if (scaled !== soft) scaled.recycle()
                                         return Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
                                     }
-                                    var b64 = encode(960, 56)
-                                    if (b64.length > 95_000) {
-                                        b64 = encode(840, 46)
+                                    var b64 = encode(800, 48)
+                                    if (b64.length > 78_000) {
+                                        b64 = encode(680, 42)
                                     }
-                                    if (b64.length > 130_000) {
-                                        b64 = encode(720, 40)
+                                    if (b64.length > 88_000) {
+                                        b64 = encode(600, 38)
                                     }
                                     soft.recycle()
                                     b64
@@ -365,14 +434,14 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             target = params.optString("packageName").ifBlank { params.optString("appName") }
         }
         val screen = ArrayList<String>()
-        val dm = resources.displayMetrics
+        val (screenW, screenH) = realScreenSize()
         activeRoot()?.let {
             collectTexts(
                 it,
                 screen,
                 0,
-                dm.widthPixels.coerceAtLeast(1),
-                dm.heightPixels.coerceAtLeast(1),
+                screenW,
+                screenH,
                 intArrayOf(350),
                 SystemClock.elapsedRealtime() + 250L,
             )
@@ -427,17 +496,17 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                     }
                     if (!acted) error("点击未生效")
                 } else {
-                    val dm = resources.displayMetrics
-                    val (x, y) = resolvePoint(params, dm.widthPixels, dm.heightPixels)
+                    val (screenW, screenH) = realScreenSize()
+                    val (x, y) = resolvePoint(params, screenW, screenH)
                         ?: error("缺少 nodeId、rx/ry 或 x/y")
                     PhoneControlBridge.postStatus(if (long) "AI 正在长按 (${x.toInt()},${y.toInt()})" else "AI 正在点击 (${x.toInt()},${y.toInt()})")
-                    if (!gesture(x, y, x, y, if (long) 600 else 60)) error("手势未生效")
+                    if (!gesture(x, y, x, y, if (long) 600 else 50)) error("手势未生效")
                 }
             }
             "swipe" -> {
-                val d = params.optLong("durationMs", 350).coerceIn(50, 5000)
-                val dm = resources.displayMetrics
-                val (x1, y1, x2, y2) = resolveSwipePoints(params, dm.widthPixels, dm.heightPixels)
+                val d = params.optLong("durationMs", 260).coerceIn(50, 5000)
+                val (screenW, screenH) = realScreenSize()
+                val (x1, y1, x2, y2) = resolveSwipePoints(params, screenW, screenH)
                     ?: error("缺少滑动坐标（rx1/ry1/rx2/ry2 或 x1/y1/x2/y2）")
                 PhoneControlBridge.postStatus("AI 正在滑动")
                 val ok = gesture(x1, y1, x2, y2, d)
@@ -541,8 +610,8 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         if (node.isEnabled && node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
             return true
         }
-        val dm = resources.displayMetrics
-        val maxArea = dm.widthPixels.toLong().coerceAtLeast(1L) * dm.heightPixels.toLong().coerceAtLeast(1L) / 2L
+        val (screenW, screenH) = realScreenSize()
+        val maxArea = screenW.toLong() * screenH.toLong() / 2L
         var cur = runCatching { node.parent }.getOrNull()
         var hops = 0
         while (cur != null && hops < 3) {
@@ -561,7 +630,7 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         runCatching { node.refresh() }
         val r = Rect().also { node.getBoundsInScreen(it) }
         if (r.width() <= 0 || r.height() <= 0) return false
-        return gesture(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), if (long) 600 else 60)
+        return gesture(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), if (long) 600 else 50)
     }
 
     private suspend fun gesture(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean =
@@ -644,10 +713,10 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         }
         PhoneControlBridge.postStatus("AI 正在关闭当前应用")
         if (!performGlobalAction(GLOBAL_ACTION_RECENTS)) error("打开最近任务失败")
-        delay(550)
-        val dm = resources.displayMetrics
-        val w = dm.widthPixels.toFloat().coerceAtLeast(360f)
-        val h = dm.heightPixels.toFloat().coerceAtLeast(640f)
+        delay(450)
+        val (screenW, screenH) = realScreenSize()
+        val w = screenW.toFloat().coerceAtLeast(360f)
+        val h = screenH.toFloat().coerceAtLeast(640f)
         val swiped = gesture(w * 0.5f, h * 0.62f, w * 0.5f, h * 0.10f, 200)
         if (!swiped) error("划掉当前应用失败")
         delay(350)

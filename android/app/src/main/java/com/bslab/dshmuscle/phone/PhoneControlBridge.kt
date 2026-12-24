@@ -22,6 +22,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -213,7 +215,15 @@ object PhoneControlBridge {
         if (enabled) emergencyStopped = false
         _ui.update { it.copy(enabled = enabled) }
         refreshStatus()
-        if (enabled) ensureLoop() else stopLoop()
+        if (enabled) {
+            ensureLoop()
+        } else {
+            stopLoop()
+            val sid = sessionProvider()
+            if (sid != null) {
+                scope.launch { runCatching { executor(sid, PhoneControlProtocol.buildCancelTask("control_disabled")) } }
+            }
+        }
     }
 
     fun onServiceConnectionChanged(connected: Boolean) {
@@ -351,8 +361,8 @@ object PhoneControlBridge {
     /**
      * 高速可靠发送分片回执：
      * - 1–2 片直接串行发送；
-     * - 多片（如高清视觉截图 30–70 片）先发首片探活旧宿主，中间片按 4 路并发发送，末片收尾触发重组，
-     *   在云中继上把截图上传耗时从 5 秒压到 ~1 秒。
+     * - 多片（如视觉截图 28–50 片）先发首片探活旧宿主，中间片按 8 路滑动窗口并发发送，末片收尾触发重组，
+     *   在云中继上把截图上传耗时压到 ~0.4–0.6 秒。
      */
     private suspend fun sendResultChunks(sid: String, lines: List<String>) {
         if (lines.isEmpty()) return
@@ -372,20 +382,15 @@ object PhoneControlBridge {
             throw IllegalStateException("legacy host does not support result_chunk")
         }
         val middle = lines.subList(1, lines.size - 1)
-        var offset = 0
-        val batchSize = 4
-        while (offset < middle.size) {
-            if (emergencyStopped) return
-            val end = minOf(offset + batchSize, middle.size)
-            val batch = middle.subList(offset, end)
-            coroutineScope {
-                batch.map { chunk ->
-                    async {
+        val gate = Semaphore(8)
+        coroutineScope {
+            middle.map { chunk ->
+                async {
+                    gate.withPermit {
                         if (!emergencyStopped) executor(sid, chunk)
                     }
-                }.awaitAll()
-            }
-            offset = end
+                }
+            }.awaitAll()
         }
         if (!emergencyStopped) {
             executor(sid, lines.last())
@@ -590,7 +595,7 @@ object PhoneControlBridge {
                 val actResult = svc.act(action, params)
                 val observeAfter = cmd.payload.optBoolean("observeAfter", false)
                 if (observeAfter && !emergencyStopped) {
-                    val delayMs = cmd.payload.optInt("observeDelayMs", 350).coerceIn(0, 2000).toLong()
+                    val delayMs = cmd.payload.optInt("observeDelayMs", 220).coerceIn(0, 1500).toLong()
                     if (delayMs > 0) delay(delayMs)
                     val maxNodes = cmd.payload.optInt("maxNodes", 120).coerceIn(1, PhoneControlProtocol.HARD_MAX_NODES)
                     val observeShot = cmd.payload.optBoolean("observeScreenshot", false)

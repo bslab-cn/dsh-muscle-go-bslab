@@ -11,8 +11,8 @@
 
 <sub><em>原仓库 <code>dsh-muscle-go</code> 已统一更名为 <code>dsh-muscle-go-bslab</code>（BSLab 系列）；旧链接自动 301 跳转，底层包名 <code>com.bslab.dshmuscle</code> 不变，已装手机可直接覆盖升级。</em></sub>
 
-<h3>同类跨端重壳动辄 200–300 MB，这个纯原生只要 6.0 MB——专治转圈断连、长会话慢、外网拉不动文件，还内置电脑副屏直控与画圈问 AI。</h3>
-<p>安装包仅 <strong>6.0 MB</strong>（解压 <strong>7.8 MB</strong>），不套重壳、冷启秒开；实打实解决连接不稳、长 Session 等待、外网传大文件、手机直开成果、现场拍录喂 AI 与<strong>手机秒变电脑实时副屏（多屏切换 / 触控板直控 / 红圈标注直发 AI / 语音控电脑 / 一键息屏锁屏）</strong>。免费开源、端到端加密、零遥测、不绑中转。</p>
+<h3>同类跨端重壳动辄 200–300 MB，这个纯原生只要 6.5 MB——集电脑副屏直控、全局悬浮语音球 AI 视觉控机、局域网直连满速于一体。</h3>
+<p>安装包仅 <strong>6.5 MB</strong>，纯原生无重壳、冷启秒开；实打实解决连接不稳、长 Session 等待、外网传大文件、手机直开成果、现场拍录喂 AI、<strong>手机秒变电脑实时副屏（多屏切换 / 触控板直控 / 红圈标注直发 AI / 语音控电脑 / 一键息屏锁屏）</strong>，以及全新 <strong>v1.3.0 全局悬浮语音球与 AI 带标尺视觉控机（按住说话跨应用多步操机、自动看屏纠偏、快捷磁贴一键隐藏）</strong>。免费开源、端到端加密、零遥测、不绑中转。</p>
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
@@ -21,7 +21,7 @@
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases">
     <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go-bslab/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
   </a>
-  <img src="https://img.shields.io/badge/APK-6.0%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.0 MB" />
+  <img src="https://img.shields.io/badge/APK-6.5%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.5 MB" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-AGPL--3.0-f59e0b?style=for-the-badge" alt="AGPL-3.0" />
@@ -31,7 +31,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v1.2.8)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v1.3.0)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK" />
   </a>
   &nbsp;
   <a href="deploy/README.md">
@@ -67,21 +67,31 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 6. **看不到也控不了电脑屏幕**：需要核对电脑桌面窗口、随手点一下报错弹窗或把界面圈给 AI 改时，还得另外装远程桌面软件来回切；
 7. **现场素材不好喂给 AI**：想随手拍张照、录段视频或录段原声直接发给 AI 很别扭，还容易串会话。
 
-**DSH Muscle Go · BSLab** 甩掉一切跨端重壳，纯原生重写，**整包仅 6.0 MB（解压 7.8 MB）**，只交付你掏出手机那一刻能直接感知的结果。
+**DSH Muscle Go · BSLab** 甩掉一切跨端重壳，纯原生重写，**整包仅 6.5 MB**，只交付你掏出手机那一刻能直接感知的结果。
 
 ---
 
-## 7 个直接能感知的结果
+## v1.3.0 大版本亮点：AI 视觉语音控机 & 极速体验
+
+- **🎙️ 全局悬浮语音球，随时一秒藏球**：任意应用边缘按住说话、上滑取消、松手自动转写并跨应用多步执行；下拉控制中心快捷磁贴「AI 语音球」或通知栏按钮一键隐藏/呼出（后台保活不断连），进入系统安装器与权限管理页自动避让，彻底告别 Android 12+ 防劫持拦截；补齐 Android 14+ 后台麦克风保活，切出应用照常清晰收音。
+- **👁️ DeepSeek Flash 带刻度标尺视觉看屏 + 全屏物理坐标系**：控件树优先实现 1 秒级极速点击，遇到微信小程序、企微/钉钉打卡页、微信聊天列表、同花顺自选股、B 站封面或图形关闭叉号时，自动附带 `1–9` 坐标标尺截屏（8 路并发分片极速回传）；全链路统一物理全屏坐标系（消除状态栏/导航栏偏移），无障碍点击无反应时自动切换真实手指触摸坐标纠偏，单任务上限提升至 24 步。
+- **⚡ 高频口令 0.3 秒端侧直达 + 模糊选应用 + 高危安全护栏**：常用口令无需往返云端直接执行；说错字、简称或泛称（如「通花顺」「炒股软件」）自动端侧纠错或按本机已装清单精准选包；严格拦截支付、转账、下单、删除、卸载等高危操作，悬浮球红色按钮随时打断当前任务不锁死。
+- **🚀 局域网直连旁路（`dsh-lan-direct`）与大体验升级**：同 WiFi 自动无感切换局域网满速通道，外网自动回退加密中继；支持扫码/相册/链接配对与主机公钥指纹强校验、对话内直读 Markdown / PDF / Office / 超清图片与音视频、选择卡按问题分组提交、远程刷新与重启电脑端 DSH。
+
+---
+
+## 8 个直接能感知的结果
 
 | 使用场景 | 常见跨端重壳的体验 | 换成 DSH Muscle Go · BSLab 后的结果 |
 | :--- | :--- | :--- |
-| **1. 体积与启动** | 动辄 200–300 MB，冷启慢、内存吃紧 | **全功能 APK 仅 6.0 MB（解压 7.8 MB）**，比同类重壳小几十倍；点开即用，极低内存常驻 |
+| **1. 体积与启动** | 动辄 200–300 MB，冷启慢、内存吃紧 | **全功能 APK 仅 6.5 MB**，比同类重壳小几十倍；点开即用，极低内存常驻 |
 | **2. 连接与切会话** | 切会话、切后台动不动一直转圈 | **秒连、稳在线，切回前台与切换会话直接接着干活**；局域网 / Tailscale / 自建中转随时切 |
 | **3. 打开长 Session** | 几十轮会话读取半天、干等或超时 | **长会话首屏秒开**，点开立刻能看最新回复、立刻发下一条指令，历史记录按需上翻 |
-| **4. 外网拉文件** | 外网/5G 下几乎不可用，动不动卡死 | **外网直接跑满你中转服务器的带宽上限（中转有多快就能拉多快）**，同 WiFi 自动无感切局域网满速；支持 50 MB 大文件并随时一键取消 |
-| **5. 手机直开成果** | 只有文件路径，大图崩、视频播不了、APK 装不了 | **AI 做完的超清大图、矢量 SVG、视频、文档、竖屏表格，甚至刚编译好的 APK，在软件里直接点开看、直接播、直接装，不用回电脑** |
+| **4. 外网拉文件** | 外网/5G 下几乎不可用，动不动卡死 | **外网直接跑满你中转服务器的带宽上限（中转有多快就能拉多快）**，同 WiFi 自动无感切局域网满速；支持 50 MB 大文件、断点续传与随时一键取消 |
+| **5. 手机直开成果** | 只有文件路径，大图崩、视频播不了、APK 装不了 | **AI 做完的超清大图、矢量 SVG、视频、Markdown/PDF/Office 文档、竖屏表格，甚至刚编译好的 APK，在软件里直接点开看、直接播、直接装，不用回电脑** |
 | **6. 电脑副屏直控 & 画圈问 AI** | 只能盲聊，看不到桌面、要另装远程软件 | **不用装第三方远控，手机秒变电脑实时副屏**：支持多显示器切换、高清/流畅切换、直触/触控板双模操作与快捷键；**遇到报错直接在电脑画面上画红圈/箭头一键发给 AI 改**，还支持语音控电脑、AI 实操急停与一键息屏/亮屏/锁屏 |
-| **7. 拍照/录像/原声喂 AI** | 来回切相册找文件，音视频难发或跨会话串台 | **输入框随手拍照、独立录像、选相册、录原声直接混发给电脑端 AI**，多会话上传与回显互不串台 |
+| **7. 全局悬浮语音球 AI 控机** | 手机端只能打字聊天，帮不了操作其他 App | **按住边缘悬浮球直接说话，AI 边看屏幕边替你点开微信/同花顺/企微/B站完成多步操作**；支持带标尺视觉定位、模糊应用纠错、快捷磁贴一键隐藏与高危支付删除护栏 |
+| **8. 拍照/录像/原声喂 AI** | 来回切相册找文件，音视频难发或跨会话串台 | **输入框随手拍照、独立录像、选相册、录原声直接混发给电脑端 AI**，多会话上传与回显互不串台 |
 
 ---
 
@@ -99,8 +109,9 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 
 1. **下载安装**：前往 [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) 下载正式签名的 `dsh-muscle-go-bslab.apk`（附带 `dsh-muscle-go-bslab.apk.sha256` 可用于 `shasum -a 256 -c` 核验完整性）。
 2. **准备电脑端通道**：在 DeepSeek Harness 电脑端安装开源插件 `ds-harness-remote`，任选连接方式：
-   - **同局域网 / Tailscale**：零中转直接连接；
-   - **外网高速自建中转**：参照 [`deploy/README.md`](deploy/README.md) 5 分钟 Docker 部署，外网速度只受你自己的服务器带宽限制。
+   - **同局域网 / Tailscale**：零中转直接连接（可选配套 [`lan-direct/`](lan-direct/) 开启局域网满速旁路）；
+   - **外网高速自建中转**：参照 [`deploy/README.md`](deploy/README.md) 5 分钟 Docker 部署，外网速度只受你自己的服务器带宽限制；
+   - **启用 AI 语音控机（可选）**：参照 [`phone-bridge/README.md`](phone-bridge/README.md) 启用 `dsh-phone-bridge` 电脑端插件，即可使用悬浮语音球与 DeepSeek Flash 视觉控机。
 3. **扫码或粘贴配对**：在 App 登录页扫码、剪贴板粘贴 `dshmuscle://pair?...` 或输入中转地址登录，首次核对主机公钥指纹即可开始使用。
 
 ---

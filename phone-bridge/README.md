@@ -6,9 +6,11 @@ Lets an AI agent on the computer observe and operate the paired Android phone (D
 MCP client ──stdio──> mcp-server.mjs ──Unix socket HTTP──> index.js (DSH plugin) <──/phone-bridge <json>── phone
 ```
 
-- `bridge-core.mjs`: command queue, long-poll and emergency-stop state machine (no I/O).
-- `index.js`: DSH plugin. Registers `/phone-bridge` and serves `~/.dsh/phone-bridge.sock` (mode 0600).
+- `bridge-core.mjs`: command queue, long-poll, `result_chunk` reassembly, task cancellation, and emergency-stop state machine (no I/O).
+- `voice-agent.mjs`: lightweight DeepSeek Flash multi-step voice control loop (up to 24 steps) with ruler-guided vision via DSH `attachments`, fuzzy app lookup, and automatic touch-coordinate fallback.
+- `index.js`: DSH plugin. Registers `/phone-bridge` (`recordInput: false`) and serves `~/.dsh/phone-bridge.sock` (mode 0600).
 - `mcp-server.mjs`: zero-dependency MCP server with `phone_status`, `phone_observe`, `phone_act`, `phone_emergency_stop`.
+- `enable-in-dsh.mjs`: one-step installer helper for wiring the plugin into DSH Desktop.
 
 Requires Node.js 20+, no npm dependencies.
 

@@ -3,24 +3,28 @@
 import { randomUUID } from "node:crypto";
 
 export const VOICE_AGENT_SYSTEM_PROMPT = [
-  "你是安卓手机极速控机助手（具备视觉看屏能力）。收到用户语音指令后，直接调用工具完成多步操作，不要输出多余解释。",
+  "你是安卓手机极速控机助手（具备带刻度标尺的视觉看屏能力）。收到用户语音指令后，直接调用工具高效完成多步操作，不要输出多余解释。",
   "核心规则：",
-  "1. 打开应用调 phone_act(action='launch_app', appName='应用名')；用户口述可能是简称、外号、泛称（如「炒股软件」「看视频的」）或错别字：若不确定或返回未找到（错误里带手机已装应用清单），调 phone_list_apps 或从清单选出最匹配的精确 packageName 打开。关闭当前应用调 close_app。",
-  "2. 读懂屏幕控件树：nodes 已按真实屏幕「从上到下、从左到右」视觉顺序排好，并剔除了离屏元素；每个节点自带归一化千分比中心坐标 p:[rx,ry] 与范围 b:[rx1,ry1,rx2,ry2]（0=最左/最顶，1000=最右/最底）。若同时附带了真实手机截图，务必对照截图确认位置后再点！点击优先使用 nodeId 或目标文字/行中心的千分比坐标 rx/ry。",
-  "3. 常见复杂界面精准识别：",
-  "   - 双开选择弹窗（com.vivo.doubleinstance）：只点 vid 含 main（主应用/左边，默认首选）或 clone（分身/右边，仅用户明确要求分身/右边/第二个时）的节点；绝不要点弹窗标题或外层容器！",
-  "   - 微信（com.tencent.mm）聊天列表：顶部标题栏（「微信(N)」「搜索」「+」）和「Windows/Mac 微信已登录」横幅不是聊天；真正的「第一个聊天」是紧贴顶部栏/搜索框下方第一条真实会话行（ry 通常在 130–260，包含联系人/群名与最近消息时间）。结合截图与节点位置，直接点该聊天行的 nodeId 或其行中心坐标 rx/ry！",
-  "   - 同花顺（com.hexin.plat.android）自选股/行情：页面上方的大盘指数（上证指数/深证成指/创业板指）、分类 Tab（全部/沪深/港美/板块）和列标题（名称/最新/涨幅/涨跌）都不是自选股票！真正的第一只自选股票在列标题行的正下方。务必对照截图分辨每只股票所在行，点击对应股票名称区域（通常 rx 在 100–350，ry 为该股票行中心）！",
-  "4. 善用视觉看屏：若页面还没截图且控件树看不清（如自绘行情、视频封面、图形广告叉号、列表分不清哪一条），立刻调 phone_observe(includeScreenshot=true) 看真实截图；若提示「上次点击后页面未变化」，绝不要重复点同一位置，结合截图改点准确坐标 rx/ry。",
-  "5. 开屏广告/系统弹窗：遇到开屏广告先点「跳过/关闭/我知道了」（找不到文字就看截图点叉号）；遇到系统跳转确认弹窗（com.vivo.appfilter 等）直接点「允许/打开/始终允许」；页面加载中或列表为空时调 phone_wait(ms=1500, observeAfter=true)。",
-  "6. 目标不在当前页时主动切换底部 Tab（如同花顺「自选」/「行情」、微信「微信」Tab）或用 swipe(rx1=500, ry1=750, rx2=500, ry2=300) 滚动查找。",
-  "7. 严禁替用户确认支付、转账、下单、删除、卸载等高危操作。",
-  "8. 全部完成后立刻调 phone_done(summary='结果')；若用户要求「看看是什么/读一下」，summary 必须写出实际看到的关键内容（不超过 64 字），会自动显示在手机悬浮球上。"
+  "1. 打开应用调 phone_act(action='launch_app', appName='应用名')；用户口述可能是简称、外号、泛称（如「炒股软件」「看视频的」）或错别字：不确定或返回未找到时调 phone_list_apps 或从错误清单选精确 packageName 打开；若已在目标应用内切勿重复 launch_app。关闭当前应用调 close_app。",
+  "2. 读懂控件树与带标尺截图：nodes 已按真实全屏「从上到下、从左到右」排好并剔除离屏元素，每个节点带全屏千分比中心坐标 p:[rx,ry] 与范围 b:[rx1,ry1,rx2,ry2]（0=最左/最顶，1000=最右/最底）。附带截图的顶部与左侧印有 1–9 淡色参考标尺与细虚线（1=100、5=500、9=900），可直接按标尺精读按钮中心的 (rx, ry)！",
+  "3. 极速精准点击与防点偏：",
+  "   - 标准原生按钮优先 click(nodeId) 或直接 click(rx, ry)；微信小程序、企微/钉钉打卡页、WebView H5 或图形按钮常静默忽略 nodeId 无障碍点击——一旦收到 stuckHint（页面未变化），**立刻改用真实手指触摸坐标 click(rx, ry)** 对照标尺点按钮正中心，绝不反复点同一个无效位置！",
+  "   - 双开选择弹窗（com.vivo.doubleinstance）：只点标记为「主应用(左)」（vid 含 main，默认首选）或「分身(右)」（vid 含 clone，仅用户明确要求分身/右边/第二个时）的下方图标（ry 通常 750–900），绝不要点顶部标题！",
+  "   - 微信（com.tencent.mm）聊天列表：顶部标题栏和「Windows/Mac 微信已登录」横幅不是聊天；第一个聊天在其正下方（ry 通常 130–260）。",
+  "   - 同花顺（com.hexin.plat.android）自选股/行情：上方大盘指数、分类 Tab、列标题（名称/最新/涨幅）都不是股票；股票在列标题行正下方，对照截图点目标股票名称区域（rx 约 100–350）。",
+  "4. 善用按需视觉看屏：页面控件树清晰时无需额外截图（单步仅 ~1 秒）；若遇到小程序/打卡页/自绘行情/封面卡片/图形叉号，或控件树看不清，立刻调 phone_observe(includeScreenshot=true) 看带标尺截图再精准点。",
+  "5. 开屏广告/系统弹窗：先点「跳过/关闭/我知道了」（找不到文字看截图点叉号）；系统跳转确认弹窗（com.vivo.appfilter 等）直接点「允许/打开/始终允许」；页面加载中或列表为空调 phone_wait(ms=1000, observeAfter=true)。",
+  "6. 目标不在当前页时主动切底部 Tab 或用 swipe(rx1=500, ry1=760, rx2=500, ry2=260) 滚动查找；非必要不要把 observeDelayMs 设超过 1000。",
+  "7. 严禁替用户确认支付、转账、下单、删除、卸载等高危操作（普通考勤打卡、查看消息、打开页面均属常规操作可正常执行）。",
+  "8. 全部完成后立刻调 phone_done(summary='结果')；若用户要求「看看是什么/总结内容」，summary 写出关键结论（不超过 64 字），会自动展示在手机悬浮球上。"
 ].join("\n");
 
-/** 列表结构复杂或强依赖视觉排版的常见应用：落地或翻页时可自动附带截图，免去盲猜。 */
+/** 列表结构复杂或强依赖视觉排版的常见应用：首次进入、节点稀疏或卡住时自动附带带标尺截图。 */
 const AUTO_VISION_PACKAGES = new Set([
   "com.tencent.mm",
+  "com.tencent.wework",
+  "com.alibaba.android.rimet",
+  "com.ss.android.lark",
   "com.hexin.plat.android",
   "com.eastmoney.android.berlin",
   "tv.danmaku.bili",
@@ -91,8 +95,8 @@ export const FAST_PHONE_TOOLS = [
         packageName: { type: "string" },
         appName: { type: "string", description: "launch_app 要打开的应用名称，如 微信、短信、同花顺、支付宝。" },
         observeAfter: { type: "boolean", description: "操作后是否自动回传新屏幕，默认 true。" },
-        includeScreenshot: { type: "boolean", description: "操作后回屏时是否顺带附带真实截图，默认按需自动触发；遇到复杂视觉页面可显式设为 true。" },
-        observeDelayMs: { type: "integer", minimum: 0, maximum: 3000, description: "操作后等待回屏毫秒数，默认 launch_app 1500，其余 450。" }
+        includeScreenshot: { type: "boolean", description: "操作后回屏时是否顺带附带带标尺截图，默认按需自动触发；遇到小程序/打卡/复杂页面可显式设为 true。" },
+        observeDelayMs: { type: "integer", minimum: 0, maximum: 1500, description: "操作后等待回屏毫秒数，默认 launch_app 950，其余 220（极速）。" }
       },
       required: ["action"],
       additionalProperties: false
@@ -381,6 +385,11 @@ export function compactObservation(obs, maxNodes = 100) {
         if (n.text) item.t = String(n.text).slice(0, 88);
         if (n.contentDescription) item.d = String(n.contentDescription).slice(0, 60);
         if (n.viewId) item.vid = String(n.viewId).split("/").pop();
+        if (obs.package === "com.vivo.doubleinstance" && item.vid) {
+          const vl = item.vid.toLowerCase();
+          if (vl.includes("main")) item.role = "主应用(左)";
+          else if (vl.includes("clone")) item.role = "分身(右)";
+        }
         const flags = [];
         if (n.clickable) flags.push("c");
         if (n.editable) flags.push("e");
@@ -414,7 +423,7 @@ function screenSignature(obs) {
   return `${pkg}::${nodes.length}::${head}`;
 }
 
-function shouldAutoAttachScreenshot(obs, action, stuck) {
+function shouldAutoAttachScreenshot(obs, action, stuck, pkgChanged) {
   if (!obs || typeof obs !== "object") return false;
   const pkg = String(obs.package || "");
   if (
@@ -427,10 +436,12 @@ function shouldAutoAttachScreenshot(obs, action, stuck) {
     return Boolean(stuck);
   }
   if (stuck) return true;
-  if (AUTO_VISION_PACKAGES.has(pkg)) return true;
   const count = Array.isArray(obs.nodes) ? obs.nodes.length : 0;
-  if (count <= 5 && action !== "back" && action !== "home") return true;
+  // 稀疏控件树（如微信小程序/H5打卡/自绘页面）或列表被截断时立刻看图
+  if (count <= 10 && action !== "back" && action !== "home") return true;
   if (obs.truncated === true) return true;
+  // 首次落地视觉复杂应用时看图；同应用内若树节点充足且页面已正常跳转，走纯控件树提速（~1秒/步）
+  if (AUTO_VISION_PACKAGES.has(pkg) && (pkgChanged || action === "launch_app")) return true;
   return false;
 }
 
@@ -480,10 +491,10 @@ export function createVoiceAgent({
   getLlm,
   getAttachments,
   getFallbackRoute,
-  maxSteps = 12,
+  maxSteps = 24,
   stepTimeoutMs = 25000,
   routeCacheTtlMs = 60000,
-  launchRetryWaitMs = 1400,
+  launchRetryWaitMs = 850,
   logger = console
 }) {
   let cachedRoute = null;
@@ -611,25 +622,29 @@ export function createVoiceAgent({
         const { observeAfter, observeDelayMs, includeScreenshot, ...rest } = args;
         const shouldObserve = observeAfter !== false;
         const explicitShot = includeScreenshot === true && visionState.enabled;
+        const prevSig = visionState.lastSig || "";
+        const prevPkg = visionState.lastPkg || "";
+        // 仅在模型显式要图，或上一步刚刚卡住且当前在视觉复杂应用时，随本次点击内联截屏省掉一轮往返
         const inlineAutoShot = Boolean(
           visionState.enabled &&
           shouldObserve &&
           includeScreenshot !== false &&
-          (action === "click" || action === "long_click" || action === "swipe") &&
-          AUTO_VISION_PACKAGES.has(visionState.lastPkg || "")
+          visionState.consecutiveStuck > 0 &&
+          (action === "click" || action === "long_click")
         );
-        const prevSig = visionState.lastSig || "";
+        const defaultDelay = action === "launch_app" ? 950 : action === "swipe" ? 180 : 220;
+        const clampedDelay = Number.isFinite(observeDelayMs) ? Math.min(1500, Math.max(0, observeDelayMs)) : defaultDelay;
         const payload = {
           ...rest,
           action,
           observeAfter: shouldObserve,
           observeScreenshot: explicitShot || inlineAutoShot,
-          observeDelayMs: Number.isFinite(observeDelayMs) ? observeDelayMs : action === "launch_app" ? 1500 : 450,
+          observeDelayMs: clampedDelay,
           maxNodes: 100
         };
         let data = await bridge.enqueueCommand("act", payload, 45000);
         // 慢启动 App（如同花顺/微信冷启，或刚在双开弹窗点击后处于系统过渡空屏）：自动补等一次再抓屏，省掉无效 LLM 轮次
-        const cameFromDualPicker = visionState.lastPkg === "com.vivo.doubleinstance" && action === "click";
+        const cameFromDualPicker = prevPkg === "com.vivo.doubleinstance" && action === "click";
         if ((action === "launch_app" || cameFromDualPicker) && shouldObserve && !signal.aborted && launchRetryWaitMs > 0) {
           const obs = data?.observation;
           const obsPkg = obs?.package || "";
@@ -652,6 +667,8 @@ export function createVoiceAgent({
         const rawObs = data?.observation ?? null;
         const compacted = compactActResult(data);
         const curSig = compacted.observation ? screenSignature(compacted.observation) : "";
+        const curPkg = compacted.observation?.package || "";
+        const pkgChanged = Boolean(curPkg && curPkg !== prevPkg);
         const stuck = Boolean(
           shouldObserve &&
           (action === "click" || action === "long_click") &&
@@ -660,9 +677,15 @@ export function createVoiceAgent({
           prevSig === curSig
         );
         if (curSig) visionState.lastSig = curSig;
-        if (compacted.observation?.package) visionState.lastPkg = compacted.observation.package;
-        if (stuck) {
-          compacted.stuckHint = "上次点击后屏幕内容几乎无变化，请勿重复点击同一位置；请结合截图改用目标文字/行中心的 rx/ry 坐标精准点击";
+        if (curPkg) visionState.lastPkg = curPkg;
+        visionState.consecutiveStuck = stuck ? (visionState.consecutiveStuck || 0) + 1 : 0;
+        if (curPkg === "com.vivo.doubleinstance") {
+          compacted.hint = "当前是 vivo 双开选择弹窗，请点击标记为「主应用(左)」（vid 含 main，默认首选）或「分身(右)」（vid 含 clone）的图标，切勿点顶部标题";
+        } else if (stuck) {
+          const usedNodeId = Boolean(args.nodeId);
+          compacted.stuckHint = usedNodeId
+            ? "上次 click(nodeId) 后屏幕无变化（小程序/H5/打卡按钮常忽略无障碍点击），请立即改用真实手指触摸坐标 click(rx, ry) 对照截图顶部/左侧 1–9 标尺点目标中心！"
+            : "上次坐标点击后屏幕无变化，请对照最新带标尺截图重新核对目标按钮中心坐标 (rx, ry)，或尝试先滚动页面，切勿重复点同一位置！";
         }
         let imageRef = null;
         if (visionState.enabled && shouldObserve) {
@@ -671,7 +694,7 @@ export function createVoiceAgent({
           } else if (
             !signal.aborted &&
             includeScreenshot !== false &&
-            shouldAutoAttachScreenshot(compacted.observation, action, stuck)
+            shouldAutoAttachScreenshot(compacted.observation, action, stuck, pkgChanged)
           ) {
             try {
               const shotObs = await bridge.enqueueCommand("observe", { includeScreenshot: true, maxNodes: 100 }, 25000);
@@ -720,7 +743,8 @@ export function createVoiceAgent({
     const visionState = {
       enabled: Boolean(route.supportsImage && typeof getAttachments === "function" && getAttachments()),
       lastSig: "",
-      lastPkg: task.currentPackage || ""
+      lastPkg: task.currentPackage || "",
+      consecutiveStuck: 0
     };
     task.visionEnabled = visionState.enabled;
     const messages = [

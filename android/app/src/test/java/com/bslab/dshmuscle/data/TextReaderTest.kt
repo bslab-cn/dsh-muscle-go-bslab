@@ -34,7 +34,7 @@ class TextReaderTest {
 
     @Test
     fun audioPathsRecognizedForBuiltInPlayer() {
-        assertTrue(isAudioPath("/Users/leidai/voice/录音.m4a"))
+        assertTrue(isAudioPath("/Users/demo/voice/录音.m4a"))
         assertTrue(isAudioPath("CLIP.M4A"))
         assertTrue(isAudioPath("bgm.mp3"))
         assertTrue(isAudioPath("clip.wav"))
