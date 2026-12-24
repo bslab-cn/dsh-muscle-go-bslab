@@ -138,4 +138,19 @@ class PhoneControlProtocolTest {
         assertTrue(PhoneControlProtocol.isMeaningfulViewId("com.demo:id/btn_skip"))
         assertFalse(PhoneControlProtocol.isMeaningfulViewId("com.demo:id/container_root"))
     }
+
+    @Test fun cancelTaskAndFriendlyErrorParsingAvoidRawJson() {
+        val cancelCmd = PhoneControlProtocol.buildCancelTask("overlay_stop")
+        val cancelJson = JSONObject(cancelCmd.removePrefix("/phone-bridge "))
+        assertEquals("cancel_task", cancelJson.getString("action"))
+
+        val voiceCmd = PhoneControlProtocol.buildVoiceTask("打开短信", "tv.danmaku.bili")
+        val voiceJson = JSONObject(voiceCmd.removePrefix("/phone-bridge "))
+        assertTrue(voiceJson.getBoolean("autoResume"))
+
+        val rawErr = RuntimeException("""RPC 调用失败: {"ok":false,"error":"emergency stop is active","code":"emergency_stopped"}""")
+        val friendly = PhoneControlProtocol.friendlyErrorFromThrowable(rawErr)
+        assertFalse(friendly.contains("\"ok\""))
+        assertTrue(friendly.contains("急停"))
+    }
 }

@@ -216,4 +216,35 @@ class LanDirectClientTest {
         assertEquals(listOf("lan"), routes)
         assertEquals("Bearer tok2", lastAuth)
     }
+
+    @Test
+    fun directoryPickerUnavailableFallsBackPerCallWithoutDeactivatingLan() {
+        val c = client()
+        c.probeAndActivate(ticket(), now)
+        rpcBody = """{"ok":false,"error":{"code":"directory-picker/unavailable","message":"serves native"}}"""
+        assertEquals(LanRpcOutcome.Fallback, c.tryCallRpc("directoryPicker/list", "{}"))
+        assertTrue(c.isActive)
+        assertEquals(listOf("lan"), routes)
+
+        rpcBody = """{"ok":false,"error":{"code":"gateway/interactions-forbidden","message":"other peer"}}"""
+        assertEquals(LanRpcOutcome.Fallback, c.tryCallRpc("custom/op", "{}"))
+        assertTrue(c.isActive)
+    }
+
+    @Test
+    fun eventsResultAndRemoteMessageFilesBypassLanWithoutDroppingRoute() {
+        val c = client()
+        c.probeAndActivate(ticket(), now)
+        assertEquals(
+            LanRpcOutcome.Fallback,
+            c.tryCallRpc("\$events/result", """{"clientId":"c1","eventId":"e1","outcome":{"kind":"result"}}"""),
+        )
+        assertEquals(
+            LanRpcOutcome.Fallback,
+            c.tryCallRpc("workspaceFiles/readBytes", """{"path":".dsh-remote-message-file/sha256:abc/a.png"}"""),
+        )
+        assertEquals(0, rpcHits.get())
+        assertTrue(c.isActive)
+        assertEquals(listOf("lan"), routes)
+    }
 }

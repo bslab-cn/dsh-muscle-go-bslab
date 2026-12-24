@@ -1,12 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import {
   isPrivateOrLoopbackIp,
   listLanIpv4Addresses,
   createTokenStore,
   startLanServer
 } from "./lan-core.mjs";
-import plugin, { apply, name, inject } from "./index.js";
+import plugin, { apply, name, inject, createDispatchRpc, hydrateRpcValue } from "./index.js";
 
 const call = (base, path, { method = "GET", token, body } = {}) =>
   fetch(base + path, {
@@ -275,4 +278,107 @@ test("supports real DSH typertGateway.dispatchRpc and invoke, and rejects gatewa
     assert.equal(t.rpcReady, false);
     for (const d of effects) d();
   }
+});
+
+test("directoryPicker/list and createDirectory fall back when desktop gateway serves native picker", async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "dsh-lan-dir-"));
+  try {
+    await fs.mkdir(path.join(tmpRoot, "AlphaProject"));
+    await fs.mkdir(path.join(tmpRoot, ".hidden-dir"));
+    await fs.writeFile(path.join(tmpRoot, "readme.txt"), "hi");
+
+    const gwNativeOnly = {
+      dispatchRpc: async (endpoint) => {
+        if (endpoint === "directoryPicker/list" || endpoint === "directoryPicker/createDirectory") {
+          return {
+            ok: false,
+            error: {
+              code: "directory-picker/unavailable",
+              message: `directoryPicker needs the browse capability; the composed picker serves "native"`
+            }
+          };
+        }
+        return { ok: true, value: {} };
+      }
+    };
+    const { ctx } = fakeCtx({ gateway: gwNativeOnly });
+    const dispatchRpc = createDispatchRpc(ctx);
+
+    const listed = await dispatchRpc("directoryPicker/list", { path: tmpRoot });
+    assert.equal(listed.path, path.resolve(tmpRoot));
+    assert.equal(listed.canCreateDirectory, true);
+    assert.equal(listed.truncated, false);
+    assert.ok(Array.isArray(listed.crumbs) && listed.crumbs.at(-1).path === path.resolve(tmpRoot));
+    const names = listed.entries.map((e) => e.name);
+    assert.ok(names.includes("AlphaProject"));
+    assert.ok(names.includes(".hidden-dir"));
+    assert.ok(!names.includes("readme.txt"));
+    assert.equal(listed.entries.find((e) => e.name === ".hidden-dir").hidden, true);
+    assert.equal(listed.entries.find((e) => e.name === "AlphaProject").hidden, false);
+
+    // Home listing works when path is omitted
+    const homeListed = await dispatchRpc("directoryPicker/list", {});
+    assert.equal(homeListed.path, path.resolve(os.homedir()));
+    assert.equal(homeListed.canCreateDirectory, true);
+
+    // Create child directory succeeds and returns created absolute path
+    const created = await dispatchRpc("directoryPicker/createDirectory", { path: tmpRoot, name: "新项目" });
+    assert.equal(created, path.join(await fs.realpath(tmpRoot), "新项目"));
+    const stat = await fs.stat(created);
+    assert.equal(stat.isDirectory(), true);
+
+    // Duplicate name maps to directory-picker/exists
+    await assert.rejects(
+      () => dispatchRpc("directoryPicker/createDirectory", { path: tmpRoot, name: "新项目" }),
+      (err) => err?.code === "directory-picker/exists"
+    );
+
+    // Invalid traversal name rejected
+    await assert.rejects(
+      () => dispatchRpc("directoryPicker/createDirectory", { path: tmpRoot, name: "../escape" }),
+      (err) => err?.code === "INVALID_MESSAGE"
+    );
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("hydrates binary attachments to base64 and delegates peer-bound endpoints to relay", async () => {
+  const bytes = Uint8Array.from([0x25, 0x50, 0x44, 0x46]); // %PDF
+  assert.deepEqual(
+    hydrateRpcValue({ ok: true, data: null }, [{ path: ["data"], bytes }]),
+    { ok: true, data: Buffer.from(bytes).toString("base64") }
+  );
+  assert.deepEqual(
+    hydrateRpcValue({ data: bytes }),
+    { data: Buffer.from(bytes).toString("base64") }
+  );
+
+  const gw = {
+    dispatchRpc: async (endpoint) => {
+      if (endpoint === "workspaceFiles/readBytes") {
+        return {
+          ok: true,
+          value: { data: null, offset: 0, bytes: 4, eof: true },
+          attachments: [{ path: ["data"], bytes }]
+        };
+      }
+      return { ok: true, value: { endpoint } };
+    }
+  };
+  const { ctx } = fakeCtx({ gateway: gw });
+  const dispatchRpc = createDispatchRpc(ctx);
+
+  const chunk = await dispatchRpc("workspaceFiles/readBytes", { workspaceFileScopeId: "s1", path: "a.pdf" });
+  assert.equal(chunk.data, Buffer.from(bytes).toString("base64"));
+  assert.equal(chunk.eof, true);
+
+  await assert.rejects(
+    () => dispatchRpc("$events/result", { clientId: "c1", eventId: "e1", outcome: { kind: "result" } }),
+    (err) => err?.code === "gateway_unavailable"
+  );
+  await assert.rejects(
+    () => dispatchRpc("workspaceFiles/readBytes", { path: ".dsh-remote-message-file/sha256:abc/a.png" }),
+    (err) => err?.code === "gateway_unavailable"
+  );
 });

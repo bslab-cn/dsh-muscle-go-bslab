@@ -74,7 +74,11 @@ class PhoneControlAccessibilityService : AccessibilityService() {
     suspend fun observe(includeScreenshot: Boolean, maxNodes: Int): JSONObject {
         val limit = PhoneControlProtocol.clampMaxNodes(maxNodes)
         val dm = resources.displayMetrics
-        val root = activeRoot()
+        var root = activeRoot()
+        if (root == null) {
+            delay(250)
+            root = activeRoot()
+        }
         val out = JSONObject()
         out.put("screen", JSONArray().put(dm.widthPixels).put(dm.heightPixels))
         val nodes = JSONArray()

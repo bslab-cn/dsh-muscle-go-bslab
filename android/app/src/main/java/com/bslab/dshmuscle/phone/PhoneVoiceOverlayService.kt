@@ -230,7 +230,7 @@ class PhoneVoiceOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val stop = TextView(this).apply {
-            text = "急停"
+            text = "停止"
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
@@ -241,7 +241,7 @@ class PhoneVoiceOverlayService : Service() {
                 setColor(COLOR_STOP)
             }
             visibility = View.GONE
-            setOnClickListener { PhoneControlBridge.emergencyStop("overlay") }
+            setOnClickListener { PhoneControlBridge.cancelCurrentTask("overlay_stop") }
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, size - dp(8)).apply {
                 rightMargin = dp(4)
             }

@@ -131,6 +131,12 @@ export function createBridge(options = {}) {
       return true;
     },
 
+    /** 仅取消当前排队与在途命令，不进入全局急停锁死状态，允许下一条新语音立即执行。 */
+    cancelPending(reason = "task cancelled") {
+      queue.length = 0;
+      rejectAll(new BridgeError(`cancelled: ${reason}`, "cancelled"));
+    },
+
     handleEmergencyStop(reason = "emergency stop") {
       emergencyStopped = true;
       emergencyReason = String(reason || "emergency stop");

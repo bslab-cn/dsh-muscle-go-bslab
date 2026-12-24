@@ -141,14 +141,18 @@ object PhoneControlProtocol {
         return sanitizeUtf16(buildResult(id, ok, minimal, cleanErr))
     }
 
+    fun buildCancelTask(reason: String = "overlay_stop"): String =
+        COMMAND_PREFIX + JSONObject().put("action", "cancel_task").put("reason", reason).toString()
+
     fun buildEmergencyStop(reason: String = "user"): String =
         COMMAND_PREFIX + JSONObject().put("action", "emergency_stop").put("reason", reason).toString()
 
-    fun buildVoiceTask(text: String, currentPackage: String? = null): String =
+    fun buildVoiceTask(text: String, currentPackage: String? = null, autoResume: Boolean = true): String =
         COMMAND_PREFIX + JSONObject()
             .put("action", "voice_task")
             .put("text", text)
             .put("currentPackage", currentPackage ?: JSONObject.NULL)
+            .put("autoResume", autoResume)
             .toString()
 
     fun parseVoiceTaskResponse(raw: String?): Result<String> {
@@ -169,11 +173,20 @@ object PhoneControlProtocol {
         val err = obj.optString("error").ifBlank { "极速控机启动失败" }
         val friendly = when {
             err.contains("unknown action", ignoreCase = true) -> "请先重启电脑端 DSH 生效"
-            err.contains("emergency stop", ignoreCase = true) -> "已处于急停状态"
+            err.contains("emergency stop", ignoreCase = true) -> "此前已急停，请再说一次自动恢复"
             err.contains("llm", ignoreCase = true) -> "电脑端模型服务未就绪"
             else -> err
         }
         return Result.failure(IllegalStateException(friendly))
+    }
+
+    /** 将异常中可能夹带的原始桥接 JSON 错误转为可读中文，避免悬浮球吐出 ok false 原始文本。 */
+    fun friendlyErrorFromThrowable(e: Throwable, fallback: String = "派发失败"): String {
+        val msg = e.message.orEmpty()
+        if (msg.contains('{') && msg.contains("\"ok\"")) {
+            parseVoiceTaskResponse(msg).exceptionOrNull()?.message?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return msg.ifBlank { fallback }
     }
 
     /** 宿主输出可能夹带说明文字，取第一个 `{` 到最后一个 `}`。 */

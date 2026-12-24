@@ -1,8 +1,15 @@
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { listLanIpv4Addresses, startLanServer, createTokenStore } from "./lan-core.mjs";
 
 export const name = "dsh-lan-direct";
 export const inject = ["commands"];
+
+const MAX_DIR_ENTRIES = 500;
+const MESSAGE_FILE_PREFIX = ".dsh-remote-message-file/";
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function getGateway(ctx) {
   try {
@@ -52,6 +59,155 @@ function splitEndpoint(endpoint) {
   return { namespace: parts[0], method: parts[1] };
 }
 
+function needsDirectoryFallback(code, message) {
+  const c = String(code || "").toLowerCase();
+  const m = String(message || "").toLowerCase();
+  return (
+    c.includes("capability") ||
+    c === "directory-picker/unavailable" ||
+    c === "directory-picker-unavailable" ||
+    m.includes("browse capability") ||
+    m.includes("browser capability") ||
+    m.includes("brower capability") ||
+    m.includes("directory-picker/unavailable") ||
+    m.includes("directory-picker-unavailable")
+  );
+}
+
+function buildCrumbs(dirPath) {
+  const root = path.parse(dirPath).root;
+  const result = [{ name: root, path: root, hidden: false }];
+  const segments = [];
+  let current = dirPath;
+  while (current !== root) {
+    segments.unshift(path.basename(current));
+    current = path.dirname(current);
+  }
+  for (const segment of segments) {
+    current = path.resolve(current, segment);
+    result.push({ name: segment, path: current, hidden: false });
+  }
+  return result;
+}
+
+export async function listHostDirectory(rawPath, signal) {
+  signal?.throwIfAborted?.();
+  if (rawPath !== undefined && rawPath !== null && typeof rawPath !== "string") {
+    throw rpcError("INVALID_MESSAGE", "Invalid directory listing request.");
+  }
+  const home = path.resolve(os.homedir());
+  let target;
+  if (rawPath === undefined || rawPath === null || rawPath.trim() === "") {
+    target = home;
+  } else {
+    if (rawPath.includes("\0") || !path.isAbsolute(rawPath)) {
+      throw rpcError("directory-picker/unreadable", "The directory path must be absolute.");
+    }
+    target = path.resolve(rawPath);
+  }
+  let rows;
+  try {
+    rows = await fs.readdir(target, { withFileTypes: true });
+  } catch (err) {
+    throw rpcError("directory-picker/unreadable", err?.message || "Could not read the folder.");
+  }
+  const directories = [];
+  for (const row of rows) {
+    signal?.throwIfAborted?.();
+    const child = path.resolve(target, row.name);
+    let isDir = row.isDirectory();
+    if (!isDir && row.isSymbolicLink()) {
+      isDir = await fs.stat(child).then((s) => s.isDirectory()).catch(() => false);
+    }
+    if (!isDir) continue;
+    directories.push({
+      name: row.name,
+      path: child,
+      hidden: process.platform !== "win32" && row.name.startsWith(".")
+    });
+  }
+  directories.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  return {
+    path: target,
+    home,
+    crumbs: buildCrumbs(target),
+    entries: directories.slice(0, MAX_DIR_ENTRIES),
+    truncated: directories.length > MAX_DIR_ENTRIES,
+    canCreateDirectory: true
+  };
+}
+
+export async function createHostChildDirectory(parent, folderName) {
+  if (
+    typeof parent !== "string" ||
+    !path.isAbsolute(parent) ||
+    parent.includes("\0") ||
+    typeof folderName !== "string" ||
+    !folderName.trim() ||
+    folderName === "." ||
+    folderName === ".." ||
+    /[/\\\0]/u.test(folderName) ||
+    (process.platform === "win32" &&
+      (/[<>:"|?*\x00-\x1f]|[. ]$/u.test(folderName) ||
+        /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(folderName)))
+  ) {
+    throw rpcError("INVALID_MESSAGE", "Invalid parent path or folder name.");
+  }
+  try {
+    const resolvedParent = await fs.realpath(parent);
+    const target = path.join(resolvedParent, folderName);
+    await fs.mkdir(target);
+    return target;
+  } catch (err) {
+    if (err?.code === "EEXIST") {
+      throw rpcError("directory-picker/exists", "The name is already in use.");
+    }
+    throw rpcError("directory-picker/create-failed", err?.message || "Could not create the folder.");
+  }
+}
+
+export function hydrateRpcValue(value, attachments) {
+  if (value instanceof Uint8Array) {
+    return Buffer.from(value).toString("base64");
+  }
+  let root = value;
+  if (Array.isArray(attachments) && attachments.length > 0 && root !== null && typeof root === "object") {
+    root = structuredClone(root);
+    for (const att of attachments) {
+      if (!att || !Array.isArray(att.path) || !(att.bytes instanceof Uint8Array)) continue;
+      if (att.path.length === 0) {
+        root = Buffer.from(att.bytes).toString("base64");
+        continue;
+      }
+      if (att.path.some((seg) => typeof seg === "string" && UNSAFE_KEYS.has(seg))) continue;
+      let cursor = root;
+      for (let i = 0; i < att.path.length - 1; i++) {
+        if (cursor === null || typeof cursor !== "object") {
+          cursor = null;
+          break;
+        }
+        cursor = cursor[att.path[i]];
+      }
+      if (cursor !== null && typeof cursor === "object") {
+        cursor[att.path[att.path.length - 1]] = Buffer.from(att.bytes).toString("base64");
+      }
+    }
+    return root;
+  }
+  if (root !== null && typeof root === "object" && !Array.isArray(root) && root.data instanceof Uint8Array) {
+    return { ...root, data: Buffer.from(root.data).toString("base64") };
+  }
+  return root;
+}
+
+function requiresPrimaryRemotePeer(endpoint, args) {
+  if (endpoint === "$events/result") return true;
+  if (args && typeof args === "object" && typeof args.path === "string" && args.path.startsWith(MESSAGE_FILE_PREFIX)) {
+    return true;
+  }
+  return false;
+}
+
 export function createDispatchRpc(ctx, getPeer = null) {
   let fallbackPeer = null;
   const resolvePeer = () => {
@@ -60,18 +216,16 @@ export function createDispatchRpc(ctx, getPeer = null) {
     if (!fallbackPeer || fallbackPeer.signal?.aborted) fallbackPeer = createOwnerPeer(ctx);
     return fallbackPeer;
   };
-  return async function dispatchRpc(endpoint, args) {
-    const gateway = getGateway(ctx);
-    const signal = AbortSignal.timeout(25_000);
+  async function invokeGateway(gateway, endpoint, args, signal) {
     if (gateway && typeof gateway.dispatchRpc === "function") {
       const peer = resolvePeer();
       const res = await gateway.dispatchRpc(endpoint, { args }, signal, peer);
-      if (res && res.ok === true) return res.value;
+      if (res && res.ok === true) return hydrateRpcValue(res.value, res.attachments);
       throw rpcError(res?.error?.code || "rpc_error", res?.error?.message || "gateway dispatchRpc failed");
     }
     if (gateway && typeof gateway.dispatch === "function") {
       const res = await gateway.dispatch(endpoint, { args }, signal);
-      if (res && res.ok === true) return res.value;
+      if (res && res.ok === true) return hydrateRpcValue(res.value, res.attachments);
       throw rpcError(res?.error?.code || "rpc_error", res?.error?.message || "gateway dispatch failed");
     }
     if (gateway && typeof gateway.invoke === "function") {
@@ -79,7 +233,8 @@ export function createDispatchRpc(ctx, getPeer = null) {
       if (!parsed) throw rpcError("bad_request", `invalid endpoint: ${endpoint}`);
       try {
         const peer = resolvePeer();
-        return await gateway.invoke({ namespace: parsed.namespace, method: parsed.method, args, signal, peer });
+        const value = await gateway.invoke({ namespace: parsed.namespace, method: parsed.method, args, signal, peer });
+        return hydrateRpcValue(value);
       } catch (err) {
         throw rpcError(err?.code || "rpc_error", err?.message || "gateway invoke failed");
       }
@@ -88,6 +243,28 @@ export function createDispatchRpc(ctx, getPeer = null) {
       throw rpcError("gateway_unavailable", "typertGateway unavailable; fall back to cloud relay");
     }
     throw rpcError("gateway_unavailable", `typertGateway unavailable for endpoint ${endpoint}`);
+  }
+  return async function dispatchRpc(endpoint, args) {
+    if (requiresPrimaryRemotePeer(endpoint, args)) {
+      throw rpcError("gateway_unavailable", `${endpoint} requires primary remote peer; fall back to cloud relay`);
+    }
+    const gateway = getGateway(ctx);
+    const signal = AbortSignal.timeout(25_000);
+    try {
+      const value = await invokeGateway(gateway, endpoint, args, signal);
+      if (endpoint === "directoryPicker/list" && value && typeof value === "object" && !Array.isArray(value)) {
+        return { ...value, canCreateDirectory: true };
+      }
+      return value;
+    } catch (err) {
+      if (endpoint === "directoryPicker/list" && needsDirectoryFallback(err?.code, err?.message)) {
+        return listHostDirectory(args?.path, signal);
+      }
+      if (endpoint === "directoryPicker/createDirectory" && needsDirectoryFallback(err?.code, err?.message)) {
+        return createHostChildDirectory(args?.path, args?.name);
+      }
+      throw err;
+    }
   };
 }
 

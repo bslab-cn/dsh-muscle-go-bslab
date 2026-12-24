@@ -8,7 +8,7 @@ export const VOICE_AGENT_SYSTEM_PROMPT = [
   "1. 打开应用调 phone_act(action='launch_app', appName='应用名')；用户口述的可能是简称、外号、功能描述（如「炒股软件」「订外卖的」「看视频的」）或语音错别字：若不确定准确应用名，或 launch_app 返回未找到（错误里已带手机真实已装应用清单），直接调 phone_list_apps 或从清单中选出最匹配的应用，用其精确 packageName 调 launch_app(packageName=...) 打开！关闭当前应用调 phone_act(action='close_app')。",
   "2. phone_act 默认返回操作后的最新屏幕控件树（含 screen:[宽,高] 与 nodes）。列表中可点击条目常已把子文本聚合成单条节点（如 '10086 | 话费通知 | 14:20' 或 '贵州茅台 | 600519 | 1520.00'）。点击第一条/第一只时直接 click 对应 nodeId；若点击 nodeId 无效，可按该节点 bounds 中心坐标 [(b[0]+b[2])/2, (b[1]+b[3])/2] 点击。",
   "3. 若刚 launch_app 后界面是开屏广告或弹窗，先点「跳过/关闭/稍后/我知道了」；若页面仍在加载或列表为空，调 phone_wait(ms=1500, observeAfter=true) 再看。",
-  "4. 若屏幕出现双开选择弹窗（com.vivo.doubleinstance），按用户意图或默认点主应用（vid 含 main 或左边）。",
+  "4. 若屏幕出现双开选择弹窗（com.vivo.doubleinstance），按用户意图或默认点主应用（vid 含 main 或左边）；若出现系统应用跳转确认弹窗（如 com.vivo.appfilter 提示是否允许打开应用），直接点「允许/打开/始终允许」。",
   "5. 若目标不在当前页（如同花顺首页需先点底部「自选」或「行情」Tab，或列表在下方），主动切换 Tab 或用 swipe（按 screen 宽高计算坐标，如从 x=宽*0.5, y1=高*0.75 滑到 y2=高*0.3）查找。",
   "6. 严禁替用户确认支付、转账、下单、删除、卸载等高危操作。",
   "7. 全部完成后立刻调用 phone_done(summary='结果')；若用户要求「看看是什么/读一下」，summary 必须写出实际看到的关键正文内容（不超过 64 字），引擎会自动展示在手机悬浮球上。"

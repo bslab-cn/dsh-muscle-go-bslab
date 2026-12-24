@@ -63,12 +63,19 @@ export async function handlePhoneAction(bridge, payload, voiceAgent = null) {
       const matched = bridge.handleResult(payload.id, payload.ok === true, payload.data, payload.error);
       return matched ? { ok: true } : { ok: true, ignored: true };
     }
+    case "cancel_task":
+      voiceAgent?.cancelActive(payload.reason || "user stopped task");
+      bridge.cancelPending(payload.reason || "user stopped task");
+      return { ok: true, cancelled: true };
     case "emergency_stop":
       voiceAgent?.cancelActive("phone emergency stop");
       bridge.handleEmergencyStop(payload.reason || "phone emergency stop");
       return { ok: true };
     case "voice_task": {
       if (!voiceAgent) return { ok: false, error: "voice agent unavailable", code: "voice_agent_unavailable" };
+      if (payload.autoResume === true && bridge.getStatus().emergencyStopped) {
+        bridge.resume();
+      }
       return voiceAgent.startTask({
         text: payload.text,
         currentPackage: payload.currentPackage ?? payload.device?.currentPackage ?? null

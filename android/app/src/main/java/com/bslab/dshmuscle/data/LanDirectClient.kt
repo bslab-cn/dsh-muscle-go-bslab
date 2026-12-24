@@ -137,6 +137,8 @@ class LanDirectClient(
 
     fun tryCallRpc(endpoint: String, argsJson: String): LanRpcOutcome {
         if (endpoint == "commands/execute" && argsJson.contains("/lan-direct")) return LanRpcOutcome.Fallback
+        if (endpoint == "\$events/result") return LanRpcOutcome.Fallback
+        if (argsJson.contains(".dsh-remote-message-file/")) return LanRpcOutcome.Fallback
         val s = session ?: return LanRpcOutcome.Fallback
         val now = clock()
         if (now >= s.expiresAtMs) {
@@ -196,6 +198,7 @@ class LanDirectClient(
             message = code
         }
         if (code == "gateway_unavailable" || code == "401" || code == "unauthorized") return failover(s)
+        if (code in RELAY_FALLBACK_ERROR_CODES) return LanRpcOutcome.Fallback
         return LanRpcOutcome.BusinessError(code, message)
     }
 
@@ -244,5 +247,12 @@ class LanDirectClient(
         const val RPC_READ_TIMEOUT_MS = 25000
         const val RENEWAL_LEAD_MS = 5 * 60_000L
         const val RENEWAL_SIGNAL_COOLDOWN_MS = 30_000L
+        private val RELAY_FALLBACK_ERROR_CODES = setOf(
+            "directory-picker/unavailable",
+            "directory-picker-unavailable",
+            "gateway/invocation-unavailable",
+            "gateway/interactions-forbidden",
+            "lan_relay_required",
+        )
     }
 }

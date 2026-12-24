@@ -474,6 +474,23 @@ test("voice_task preserves reasoning block, replayState, provider/model source a
     assert.equal(notified[0].text, "已打开同花顺第一只股票：贵州茅台");
     assert.equal(finished.trace.length, 3);
     assert.deepEqual(compactObservation({ package: "p", screen: [1080, 2400], nodes: [{ id: "n1", text: "hi", clickable: true, bounds: [1, 2, 3, 4] }] }).screen, [1080, 2400]);
+
+    // Verify cancel_task does NOT lock emergencyStopped, and voice_task(autoResume=true) recovers after emergency_stop
+    const cancelRes = await handlePhoneAction(bridge, { action: "cancel_task", reason: "overlay_stop" }, agent);
+    assert.equal(cancelRes.ok, true);
+    assert.equal(bridge.getStatus().emergencyStopped, false);
+
+    await handlePhoneAction(bridge, { action: "emergency_stop", reason: "user" }, agent);
+    assert.equal(bridge.getStatus().emergencyStopped, true);
+    const blocked = await handlePhoneAction(bridge, { action: "voice_task", text: "打开短信", autoResume: false }, agent);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.code, "emergency_stopped");
+
+    stepCall = 2; // next stream yields phone_done
+    const resumed = await handlePhoneAction(bridge, { action: "voice_task", text: "打开短信", autoResume: true }, agent);
+    assert.equal(resumed.ok, true);
+    assert.equal(bridge.getStatus().emergencyStopped, false);
+    await agent.waitActive();
   } finally {
     running = false;
     await phone;

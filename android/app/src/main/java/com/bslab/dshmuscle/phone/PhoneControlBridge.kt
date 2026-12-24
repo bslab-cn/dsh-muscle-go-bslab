@@ -347,6 +347,10 @@ object PhoneControlBridge {
             } else {
                 val svc = PhoneControlAccessibilityService.instance
                 val localAction = PhoneLocalVoiceRouter.match(text, svc?.currentPackage())
+                // 用户本人亲自按住悬浮球发出新的非急停指令时，自动解除之前的急停锁并恢复轮询，绝不把用户锁死
+                if (localAction != LocalVoiceAction.EmergencyStop && (emergencyStopped || !_ui.value.enabled)) {
+                    resumeAfterUserVoice()
+                }
                 if (localAction != null && svc != null) {
                     val handledLocally = handleLocalVoiceAction(svc, text, localAction)
                     if (handledLocally) {
@@ -360,12 +364,13 @@ object PhoneControlBridge {
                     Result.failure(IllegalStateException("请先连接电脑端并保持在线"))
                 } else {
                     try {
-                        val raw = executor(sid, PhoneControlProtocol.buildVoiceTask(text, svc?.currentPackage()))
+                        val raw = executor(sid, PhoneControlProtocol.buildVoiceTask(text, svc?.currentPackage(), autoResume = true))
                         PhoneControlProtocol.parseVoiceTaskResponse(raw).map { Unit }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Result.failure(e)
+                        val friendly = PhoneControlProtocol.friendlyErrorFromThrowable(e, "派发失败")
+                        Result.failure(IllegalStateException(friendly, e))
                     }
                 }
                 result.fold(
@@ -555,6 +560,30 @@ object PhoneControlBridge {
             .addAction(0, "拒绝并急停", deny)
             .build()
         runCatching { ctx.getSystemService(NotificationManager::class.java).notify(CONFIRM_NOTIF_ID, n) }
+    }
+
+    /** 仅打断当前正在执行的任务，保持控机开启与后台轮询在线，随时可接下一句新指令。 */
+    fun cancelCurrentTask(reason: String = "overlay_stop") {
+        busy = false
+        pendingConfirm?.complete(false)
+        _ui.update { it.copy(currentAction = "") }
+        refreshStatus()
+        showVoiceResult("已停止当前任务", durationMs = 2_200L)
+        val sid = sessionProvider()
+        if (sid != null) {
+            scope.launch {
+                runCatching { executor(sid, PhoneControlProtocol.buildCancelTask(reason)) }
+            }
+        }
+    }
+
+    /** 用户亲自发起新语音指令时，自动解除急停并重新激活轮询。 */
+    private fun resumeAfterUserVoice() {
+        emergencyStopped = false
+        prefs()?.edit()?.putBoolean(KEY_ENABLED, true)?.apply()
+        _ui.update { it.copy(enabled = true) }
+        refreshStatus()
+        ensureLoop()
     }
 
     // ---- 急停 ----
