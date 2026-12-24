@@ -121,6 +121,7 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
     val pending = state.requests.groupBy { it.sessionId }
     val hits = state.searchHits
     val activeSessionId = state.chat?.sessionId
+    val commandCenterCount = rememberCommandCenterSnapshot(state).pendingActionCount
 
     fun closeDrawer() {
         scope.launch { drawerState.close() }
@@ -515,6 +516,14 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
                     // Persistent bottom bar: quota + linkage + switch host + settings
                     HorizontalDivider(color = p.stroke)
                     Row(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CommandCenterButton(commandCenterCount) { closeDrawer(); vm.openCommandCenter() }
+                        Spacer(Modifier.width(8.dp))
+                        Text("线程总控台", style = MaterialTheme.typography.labelSmall, color = p.muted)
+                    }
+                    Row(
                         Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -603,6 +612,7 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
     }
 
     // Shared dialogs & sheets
+    if (state.showCommandCenter) CommandCenterSheet(state, vm)
     state.dir?.let { dir ->
         DirectorySheet(
             level = dir,
@@ -621,7 +631,8 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
             workspaces = ws.items,
             initialWorkspace = state.lastWorkspaceId,
             presets = state.agentPresets,
-            onCreate = { wId, preset -> creating = false; vm.newSession(wId, preset) },
+            defaultFullAccess = state.defaultFullAccess,
+            onCreate = { wId, preset, sandboxMode -> creating = false; vm.newSession(wId, preset, sandboxMode) },
             onAddWorkspace = { creating = false; vm.browse() },
             onDismiss = { creating = false },
         )

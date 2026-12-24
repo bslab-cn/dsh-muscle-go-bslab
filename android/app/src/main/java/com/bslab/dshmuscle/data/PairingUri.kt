@@ -131,8 +131,10 @@ private fun normalizeServerUrl(raw: String): String? {
     val uri = runCatching { URI(candidate) }.getOrNull() ?: return null
     val scheme = uri.scheme?.lowercase() ?: return null
     if (scheme != "http" && scheme != "https") return null
-    if (uri.host.isNullOrBlank()) return null
-    return candidate
+    if (uri.host.isNullOrBlank() || uri.rawUserInfo != null || uri.rawQuery != null ||
+        uri.rawFragment != null || !uri.rawPath.isNullOrEmpty() || uri.port > 65535 || uri.port == 0
+    ) return null
+    return scheme + "://" + uri.rawAuthority
 }
 
 private fun extractHost(url: String): String? {

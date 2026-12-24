@@ -1,0 +1,287 @@
+package com.bslab.dshmuscle.phone
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** 电脑端下发的一条指令。 */
+data class PhoneCommand(val id: String, val type: String, val payload: JSONObject)
+
+sealed class PollResponse {
+    /** 暂无指令。 */
+    object Idle : PollResponse()
+    data class Command(val command: PhoneCommand) : PollResponse()
+    data class Failure(val message: String) : PollResponse()
+}
+
+data class PhoneDeviceInfo(
+    val model: String,
+    val sdk: Int,
+    val accessibilityEnabled: Boolean,
+    val controlEnabled: Boolean,
+    val emergencyStopped: Boolean,
+    val currentPackage: String?,
+)
+
+/** /phone-bridge 协议的纯 Kotlin 编解码与隐私过滤，可直接单测。 */
+object PhoneControlProtocol {
+    const val COMMAND_PREFIX = "/phone-bridge "
+    const val PASSWORD_PLACEHOLDER = "[PASSWORD]"
+    const val DEFAULT_MAX_NODES = 180
+    const val HARD_MAX_NODES = 400
+    const val DEFAULT_POLL_TIMEOUT_MS = 8000
+    const val MAX_RESULT_BYTES = 12_000
+
+    fun buildPoll(device: PhoneDeviceInfo, timeoutMs: Int = DEFAULT_POLL_TIMEOUT_MS): String =
+        COMMAND_PREFIX + JSONObject()
+            .put("action", "poll")
+            .put(
+                "device",
+                JSONObject()
+                    .put("model", device.model)
+                    .put("sdk", device.sdk)
+                    .put("accessibilityEnabled", device.accessibilityEnabled)
+                    .put("controlEnabled", device.controlEnabled)
+                    .put("emergencyStopped", device.emergencyStopped)
+                    .put("currentPackage", device.currentPackage ?: JSONObject.NULL),
+            )
+            .put("timeoutMs", timeoutMs)
+            .toString()
+
+    fun buildResult(id: String, ok: Boolean, data: JSONObject? = null, error: String? = null): String =
+        COMMAND_PREFIX + JSONObject()
+            .put("action", "result")
+            .put("id", id)
+            .put("ok", ok)
+            .put("data", data ?: JSONObject.NULL)
+            .put("error", error ?: JSONObject.NULL)
+            .toString()
+
+    /** 清洗孤立 UTF-16 代理对与控制字符，避免第三方 App 文本触发远程 RPC INVALID_MESSAGE。 */
+    fun sanitizeUtf16(input: String): String {
+        if (input.isEmpty()) return input
+        val sb = StringBuilder(input.length)
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            when {
+                Character.isHighSurrogate(ch) -> {
+                    if (i + 1 < input.length && Character.isLowSurrogate(input[i + 1])) {
+                        sb.append(ch).append(input[i + 1])
+                        i += 2
+                    } else {
+                        i++
+                    }
+                }
+                Character.isLowSurrogate(ch) -> i++
+                ch < ' ' && ch != '\t' -> {
+                    sb.append(' ')
+                    i++
+                }
+                else -> {
+                    sb.append(ch)
+                    i++
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    /** 安全构造结果回执：清洗非法字符并在超过上限时自动压缩控件树，防止 commands/execute 拒单。 */
+    fun buildSafeResult(
+        id: String,
+        ok: Boolean,
+        data: JSONObject? = null,
+        error: String? = null,
+        maxBytes: Int = MAX_RESULT_BYTES,
+    ): String {
+        val cleanErr = error?.let { sanitizeUtf16(it).take(300) }
+        val raw = sanitizeUtf16(buildResult(id, ok, data, cleanErr))
+        if (raw.toByteArray(Charsets.UTF_8).size <= maxBytes || data == null) return raw
+
+        val trimmed = JSONObject(data.toString())
+        val obs = trimmed.optJSONObject("observation")
+        val targetHolder = obs ?: trimmed
+        val nodes = targetHolder.optJSONArray("nodes")
+        if (nodes != null && nodes.length() > 0) {
+            var keep = minOf(nodes.length(), 100)
+            while (keep >= 0) {
+                val arr = JSONArray()
+                for (i in 0 until keep) {
+                    val n = nodes.optJSONObject(i) ?: continue
+                    val compact = JSONObject().put("id", n.optString("id"))
+                    val t = sanitizeUtf16(n.optString("text")).take(72)
+                    val d = sanitizeUtf16(n.optString("contentDescription")).take(48)
+                    val vid = n.optString("viewId").substringAfterLast('/')
+                    if (t.isNotEmpty()) compact.put("t", t)
+                    if (d.isNotEmpty()) compact.put("d", d)
+                    if (vid.isNotEmpty()) compact.put("vid", vid)
+                    val flags = buildString {
+                        if (n.optBoolean("clickable")) append('c')
+                        if (n.optBoolean("editable")) append('e')
+                        if (n.optBoolean("scrollable")) append('s')
+                    }
+                    if (flags.isNotEmpty()) compact.put("f", flags)
+                    n.optJSONArray("bounds")?.let { compact.put("b", it) }
+                    arr.put(compact)
+                }
+                targetHolder.put("nodes", arr)
+                targetHolder.put("truncated", keep < nodes.length() || targetHolder.optBoolean("truncated", false))
+                val candidate = sanitizeUtf16(buildResult(id, ok, trimmed, cleanErr))
+                if (candidate.toByteArray(Charsets.UTF_8).size <= maxBytes) return candidate
+                if (keep == 0) break
+                keep = (keep * 3) / 4
+                if (keep == arr.length()) keep--
+            }
+        }
+        // Final minimal fallback without observation
+        val minimal = JSONObject()
+        for (k in listOf("action", "done", "package", "closedPackage", "skipped", "stopped", "error")) {
+            if (trimmed.has(k)) minimal.put(k, trimmed.opt(k))
+        }
+        return sanitizeUtf16(buildResult(id, ok, minimal, cleanErr))
+    }
+
+    fun buildEmergencyStop(reason: String = "user"): String =
+        COMMAND_PREFIX + JSONObject().put("action", "emergency_stop").put("reason", reason).toString()
+
+    fun buildVoiceTask(text: String, currentPackage: String? = null): String =
+        COMMAND_PREFIX + JSONObject()
+            .put("action", "voice_task")
+            .put("text", text)
+            .put("currentPackage", currentPackage ?: JSONObject.NULL)
+            .toString()
+
+    fun parseVoiceTaskResponse(raw: String?): Result<String> {
+        if (raw.isNullOrBlank()) return Result.failure(IllegalStateException("电脑端未返回响应"))
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start < 0 || end <= start) return Result.failure(IllegalStateException("电脑端返回格式异常"))
+        val obj = try {
+            JSONObject(raw.substring(start, end + 1))
+        } catch (_: Exception) {
+            return Result.failure(IllegalStateException("电脑端返回无法解析"))
+        }
+        if (obj.optBoolean("ok", false)) {
+            val route = obj.optJSONObject("route")
+            val model = route?.optString("model").orEmpty()
+            return Result.success(model)
+        }
+        val err = obj.optString("error").ifBlank { "极速控机启动失败" }
+        val friendly = when {
+            err.contains("unknown action", ignoreCase = true) -> "请先重启电脑端 DSH 生效"
+            err.contains("emergency stop", ignoreCase = true) -> "已处于急停状态"
+            err.contains("llm", ignoreCase = true) -> "电脑端模型服务未就绪"
+            else -> err
+        }
+        return Result.failure(IllegalStateException(friendly))
+    }
+
+    /** 宿主输出可能夹带说明文字，取第一个 `{` 到最后一个 `}`。 */
+    fun parsePollResponse(raw: String?): PollResponse {
+        if (raw.isNullOrBlank()) return PollResponse.Idle
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start < 0 || end <= start) return PollResponse.Failure("响应不是 JSON")
+        val obj = try {
+            JSONObject(raw.substring(start, end + 1))
+        } catch (e: Exception) {
+            return PollResponse.Failure("响应 JSON 无法解析")
+        }
+        if (!obj.optBoolean("ok", false)) {
+            return PollResponse.Failure(obj.optString("error").ifBlank { "电脑端返回失败" })
+        }
+        val cmd = obj.optJSONObject("command") ?: return PollResponse.Idle
+        val id = cmd.optString("id")
+        val type = cmd.optString("type")
+        if (id.isBlank() || type.isBlank()) return PollResponse.Failure("指令缺少 id 或 type")
+        return PollResponse.Command(PhoneCommand(id, type, cmd.optJSONObject("payload") ?: JSONObject()))
+    }
+
+    // ---- 隐私过滤 ----
+
+    /** 密码节点一律替换占位符，原文不外传。 */
+    fun safeText(isPassword: Boolean, text: CharSequence?): String? =
+        if (isPassword) PASSWORD_PLACEHOLDER else text?.toString()?.takeIf { it.isNotEmpty() }
+
+    /** 压缩体积：无文字、无描述、不可交互的空容器不回传（密码节点始终保留占位）。 */
+    fun shouldKeepNode(
+        text: CharSequence?,
+        contentDescription: CharSequence?,
+        clickable: Boolean,
+        editable: Boolean,
+        scrollable: Boolean,
+        isPassword: Boolean,
+    ): Boolean {
+        if (isPassword) return true
+        return !text.isNullOrEmpty() || !contentDescription.isNullOrEmpty() || clickable || editable || scrollable
+    }
+
+    fun clampMaxNodes(requested: Int?): Int =
+        (requested ?: DEFAULT_MAX_NODES).coerceIn(1, HARD_MAX_NODES)
+
+    fun shortClassName(className: CharSequence?): String =
+        className?.toString()?.substringAfterLast('.').orEmpty()
+
+    /** 将可点击列表卡片内的多个可见子文本去重并拼接为简洁摘要，供 AI 一眼识别列表条目。 */
+    fun aggregateCardLabels(parts: List<String>, maxLen: Int = 96): String {
+        if (parts.isEmpty() || maxLen <= 0) return ""
+        val seen = LinkedHashSet<String>()
+        for (raw in parts) {
+            val clean = sanitizeUtf16(raw).replace(Regex("\\s+"), " ").trim()
+            if (clean.isNotEmpty()) seen.add(clean)
+        }
+        if (seen.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (item in seen) {
+            val sep = if (sb.isEmpty()) "" else " | "
+            if (sb.length + sep.length >= maxLen) break
+            sb.append(sep)
+            val remaining = maxLen - sb.length
+            if (item.length <= remaining) {
+                sb.append(item)
+            } else {
+                sb.append(item.take(remaining))
+                break
+            }
+        }
+        return sb.toString()
+    }
+
+    private val MEANINGFUL_VIEW_ID_TOKENS = listOf(
+        "back", "close", "skip", "cancel", "search", "send", "done", "ok", "confirm",
+        "more", "menu", "add", "new", "main", "clone", "tab", "home", "clear", "delete",
+    )
+
+    fun isMeaningfulViewId(viewId: String?): Boolean {
+        if (viewId.isNullOrBlank()) return false
+        val tail = viewId.substringAfterLast('/').lowercase()
+        return MEANINGFUL_VIEW_ID_TOKENS.any { tail.contains(it) }
+    }
+
+    fun buildNode(
+        index: Int,
+        className: CharSequence?,
+        text: CharSequence?,
+        contentDescription: CharSequence?,
+        viewId: String?,
+        clickable: Boolean,
+        editable: Boolean,
+        scrollable: Boolean,
+        enabled: Boolean,
+        isPassword: Boolean,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+    ): JSONObject = JSONObject()
+        .put("id", "n$index")
+        .put("className", shortClassName(className))
+        .put("text", safeText(isPassword, text) ?: "")
+        .put("contentDescription", if (isPassword) "" else contentDescription?.toString().orEmpty())
+        .put("viewId", viewId.orEmpty())
+        .put("clickable", clickable)
+        .put("editable", editable)
+        .put("scrollable", scrollable)
+        .put("enabled", enabled)
+        .put("bounds", JSONArray().put(left).put(top).put(right).put(bottom))
+}

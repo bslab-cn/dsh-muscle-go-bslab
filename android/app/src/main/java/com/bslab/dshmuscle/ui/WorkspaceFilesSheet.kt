@@ -9,20 +9,25 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import com.bslab.dshmuscle.DownloadPostAction
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,6 +64,8 @@ import com.bslab.dshmuscle.data.formatFileSize
  */
 @Composable
 fun WorkspaceFilesSheet(
+    listState: LazyListState,
+    onShareFile: (String, DownloadPostAction) -> Unit,
     listing: WorkspaceListing,
     busy: Boolean,
     preview: WorkspaceFileText?,
@@ -88,6 +95,9 @@ fun WorkspaceFilesSheet(
                 onBack = onClosePreview,
                 onLoadMore = onLoadMoreLines,
                 onDownload = { onDownloadFile(preview.path, false) },
+                onShareWeChat = { onShareFile(preview.path, DownloadPostAction.WeChat) },
+                onShareQQ = { onShareFile(preview.path, DownloadPostAction.QQ) },
+                onShare = { onShareFile(preview.path, DownloadPostAction.Share) },
                 onCite = {
                     onCite("@${preview.path} ")
                     onDismiss()
@@ -96,6 +106,7 @@ fun WorkspaceFilesSheet(
             )
         } else {
             DirectoryListingPane(
+                listState = listState,
                 listing = listing,
                 busy = busy,
                 onOpenDir = onOpenDir,
@@ -115,6 +126,7 @@ fun WorkspaceFilesSheet(
 
 @Composable
 private fun DirectoryListingPane(
+    listState: LazyListState,
     listing: WorkspaceListing,
     busy: Boolean,
     onOpenDir: (String) -> Unit,
@@ -185,7 +197,8 @@ private fun DirectoryListingPane(
             }
         } else {
             LazyColumn(
-                Modifier
+                state = listState,
+                modifier = Modifier
                     .weight(1f)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -292,22 +305,25 @@ private fun WorkspaceEntryRow(
     }
 }
 
-/** Built-in reader for a text file opened from chat, artifacts or the change list. */
+/** Full-screen built-in reader for text/Markdown files (free from ModalBottomSheet scroll conflicts). */
 @Composable
-fun TextPreviewSheet(
+fun TextPreviewOverlay(
     file: WorkspaceFileText,
     onLoadMore: () -> Unit,
+    onShareWeChat: (() -> Unit)? = null,
+    onShareQQ: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
     onOpenExternal: () -> Unit,
     onCite: (String) -> Unit,
     onCopied: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val p = LocalPalette.current
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = p.card,
-        contentColor = p.text,
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(p.card)
+            .statusBarsPadding(),
     ) {
         FilePreviewPane(
             file = file,
@@ -315,6 +331,9 @@ fun TextPreviewSheet(
             onBack = onDismiss,
             onLoadMore = onLoadMore,
             onDownload = onOpenExternal,
+            onShareWeChat = onShareWeChat,
+            onShareQQ = onShareQQ,
+            onShare = onShare,
             onCite = {
                 onCite("@${file.path} ")
                 onDismiss()
@@ -322,6 +341,7 @@ fun TextPreviewSheet(
             onCopied = onCopied,
             backLabel = "关闭",
             downloadLabel = "用其他应用打开",
+            fullScreen = true,
         )
     }
 }
@@ -333,10 +353,14 @@ private fun FilePreviewPane(
     onBack: () -> Unit,
     onLoadMore: () -> Unit,
     onDownload: () -> Unit,
+    onShareWeChat: (() -> Unit)? = null,
+    onShareQQ: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
     onCite: () -> Unit,
     onCopied: () -> Unit,
     backLabel: String = "返回目录",
     downloadLabel: String = "下载打开",
+    fullScreen: Boolean = false,
 ) {
     val p = LocalPalette.current
     val clipboard = LocalClipboardManager.current
@@ -349,7 +373,7 @@ private fun FilePreviewPane(
     Column(
         Modifier
             .fillMaxWidth()
-            .fillMaxHeight(0.86f)
+            .let { if (fullScreen) it.fillMaxSize() else it.fillMaxHeight(0.86f) }
             .navigationBarsPadding(),
     ) {
         Row(
@@ -391,6 +415,54 @@ private fun FilePreviewPane(
             ) { Text("@引用", style = MaterialTheme.typography.labelMedium) }
         }
 
+        if (onShareWeChat != null || onShareQQ != null || onShare != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onShareWeChat != null) {
+                    Text(
+                        "微信转发",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = androidx.compose.ui.graphics.Color.White,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(androidx.compose.ui.graphics.Color(0xFF07C160))
+                            .clickable(onClick = onShareWeChat)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+                if (onShareQQ != null) {
+                    Text(
+                        "QQ 转发",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = androidx.compose.ui.graphics.Color.White,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(androidx.compose.ui.graphics.Color(0xFF12B7F5))
+                            .clickable(onClick = onShareQQ)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+                if (onShare != null) {
+                    Text(
+                        "更多分享",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.text,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(p.cardHigh)
+                            .border(1.dp, p.stroke, RoundedCornerShape(8.dp))
+                            .clickable(onClick = onShare)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
+
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = p.card)
         else HorizontalDivider(color = p.stroke)
 
@@ -400,24 +472,43 @@ private fun FilePreviewPane(
                 .fillMaxWidth()
                 .padding(12.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(if (renderMarkdown) p.card else p.code)
-                .padding(12.dp)
-                .verticalScroll(rememberScrollState()),
+                .background(if (renderMarkdown) p.card else p.code),
         ) {
             if (file.text.isEmpty() && !busy) {
-                Text("（空文件）", style = MaterialTheme.typography.bodyMedium, color = p.muted)
-            } else if (renderMarkdown) {
-                Markdown(file.text, p.text, onCopied = onCopied)
-            } else {
                 Text(
-                    file.text,
-                    fontFamily = Mono,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    color = p.text,
-                    softWrap = false,
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    "（空文件）",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = p.muted,
+                    modifier = Modifier.padding(12.dp),
                 )
+            } else if (renderMarkdown) {
+                LazyMarkdown(
+                    text = file.text,
+                    color = p.text,
+                    contentPadding = PaddingValues(12.dp),
+                    onCopied = onCopied,
+                )
+            } else {
+                val rawChunks = remember(file.text) {
+                    file.text.lines().chunked(40).map { it.joinToString("\n") }
+                }
+                val hScroll = rememberScrollState()
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(12.dp),
+                ) {
+                    itemsIndexed(rawChunks, key = { idx, _ -> idx }) { _, chunk ->
+                        Text(
+                            chunk,
+                            fontFamily = Mono,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            color = p.text,
+                            softWrap = false,
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(hScroll),
+                        )
+                    }
+                }
             }
         }
 

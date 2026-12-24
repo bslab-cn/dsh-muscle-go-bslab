@@ -5,9 +5,12 @@ import android.os.Build
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.bslab.dshmuscle.data.AppUpdater
+import com.bslab.dshmuscle.data.IncomingEventRouter
+import com.bslab.dshmuscle.data.LanDirectClient
+import com.bslab.dshmuscle.data.LanRpcOutcome
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -37,13 +40,15 @@ class PocketRepository(context: Context) {
     private val secure = openSecurePrefs(appContext)
     private val plain = appContext.getSharedPreferences("pocket", Context.MODE_PRIVATE)
     private val seenPrefs = appContext.getSharedPreferences("pocket_seen", Context.MODE_PRIVATE)
+    private val draftCache = ConcurrentHashMap<String, String>()
     private lateinit var bridge: PocketBridge
 
-    private val _incoming = MutableSharedFlow<Incoming>(
-        extraBufferCapacity = 512,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST,
-    )
-    val incoming: SharedFlow<Incoming> = _incoming
+    /** LAN-first direct channel; any failure falls back to the encrypted cloud relay. */
+    val lanDirect = LanDirectClient()
+
+    private val eventRouter = IncomingEventRouter(streamingBufferCapacity = 1024)
+    val controlIncoming: Flow<Incoming> = eventRouter.controlIncoming
+    val incoming: SharedFlow<Incoming> = eventRouter.streamingIncoming
 
     /** Public builds ship with zero hardcoded personal servers; users configure their own relay. */
     val presets: List<RelayPreset> = emptyList()
@@ -110,11 +115,15 @@ class PocketRepository(context: Context) {
         }.apply()
     }
 
-    fun draft(sessionId: String): String = plain.getString("draft.$sessionId", "").orEmpty()
+    fun draft(sessionId: String): String =
+        draftCache.getOrPut(sessionId) { plain.getString("draft.$sessionId", "").orEmpty() }
 
     fun saveDraft(sessionId: String, text: String) {
+        val normalized = if (text.isBlank()) "" else text
+        val prev = draftCache.put(sessionId, normalized)
+        if (prev == normalized) return
         plain.edit().apply {
-            if (text.isBlank()) remove("draft.$sessionId") else putString("draft.$sessionId", text)
+            if (normalized.isEmpty()) remove("draft.$sessionId") else putString("draft.$sessionId", normalized)
         }.apply()
     }
 
@@ -166,6 +175,12 @@ class PocketRepository(context: Context) {
 
     fun setSoundEffectsEnabled(enabled: Boolean) {
         plain.edit().putBoolean(KEY_SOUND_EFFECTS_ENABLED, enabled).apply()
+    }
+
+    fun defaultFullAccess(): Boolean = plain.getBoolean(KEY_DEFAULT_FULL_ACCESS, false)
+
+    fun setDefaultFullAccess(enabled: Boolean) {
+        plain.edit().putBoolean(KEY_DEFAULT_FULL_ACCESS, enabled).apply()
     }
 
     fun glassTranslucency(): Float = plain.getFloat(KEY_GLASS_TRANSLUCENCY, 0.55f).coerceIn(0f, 1f)
@@ -224,18 +239,36 @@ class PocketRepository(context: Context) {
         caps
     }
 
-    suspend fun disconnect() = io { bridge.disconnect() }
+    suspend fun disconnect() = io {
+        lanDirect.deactivate()
+        eventRouter.clearStreams()
+        bridge.disconnect()
+    }
 
     suspend fun call(endpoint: String, args: JSONObject): Any? = io {
-        val raw = bridge.callEndpointJson(endpoint, args.toString())
-        org.json.JSONTokener(raw).nextValue().takeUnless { it == JSONObject.NULL }
+        val argsJson = args.toString()
+        var raw: String? = null
+        if (lanDirect.isActive) {
+            when (val out = lanDirect.tryCallRpc(endpoint, argsJson)) {
+                is LanRpcOutcome.Success -> raw = out.valueJson
+                is LanRpcOutcome.BusinessError -> throw PocketFailure(out.code, out.message)
+                LanRpcOutcome.Fallback -> Unit
+            }
+        }
+        val json = raw ?: bridge.callEndpointJson(endpoint, argsJson)
+        org.json.JSONTokener(json).nextValue().takeUnless { it == JSONObject.NULL }
     }
 
     suspend fun openStream(endpoint: String, args: JSONObject): String = io {
-        bridge.openStreamJson(endpoint, args.toString())
+        val streamId = bridge.openStreamJson(endpoint, args.toString())
+        eventRouter.registerStream(endpoint, streamId)
+        streamId
     }
 
-    suspend fun closeStream(streamId: String) = io { runCatching { bridge.closeStream(streamId) } }
+    suspend fun closeStream(streamId: String) = io {
+        eventRouter.unregisterStream(streamId)
+        runCatching { bridge.closeStream(streamId) }
+    }
 
     suspend fun prompt(sessionId: String, text: String): String = io { bridge.prompt(sessionId, text) }
 
@@ -257,20 +290,22 @@ class PocketRepository(context: Context) {
             when (event.event) {
                 "harness.remote.frame" -> if (data.optBoolean("hasValue")) {
                     val v = data.opt("value")
-                    val obj = when (v) {
-                        is JSONObject -> v
-                        is org.json.JSONArray -> JSONObject().put("items", v)
-                        else -> null
+                    val obj = if (v is JSONObject) {
+                        v
+                    } else if (v is org.json.JSONArray) {
+                        JSONObject().put("items", v)
+                    } else {
+                        null
                     }
-                    obj?.let { _incoming.tryEmit(Incoming.Frame(streamId, it)) }
+                    obj?.let { eventRouter.dispatch(Incoming.Frame(streamId, it)) }
                 }
                 "harness.remote.stream.closed" ->
-                    _incoming.tryEmit(Incoming.StreamClosed(streamId, data.optString("reason")))
+                    eventRouter.dispatch(Incoming.StreamClosed(streamId, data.optString("reason")))
             }
         }
 
         override fun onDisconnected(reason: String) {
-            _incoming.tryEmit(Incoming.Disconnected(reason))
+            eventRouter.dispatch(Incoming.Disconnected(reason))
         }
     }
 
@@ -299,6 +334,7 @@ class PocketRepository(context: Context) {
         const val KEY_BACKDROP_VIVIDNESS = "backdrop_vividness"
         const val KEY_TOUCH_RIPPLE_ENABLED = "touch_ripple_enabled"
         const val KEY_CONCISE_MODE = "concise_mode"
+        const val KEY_DEFAULT_FULL_ACCESS = "default_full_access"
 
         fun openSecurePrefs(context: Context): android.content.SharedPreferences {
             fun create() = EncryptedSharedPreferences.create(

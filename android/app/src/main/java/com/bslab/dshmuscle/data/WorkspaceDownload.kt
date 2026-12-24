@@ -26,41 +26,143 @@ class DownloadIntegrityException(
     val retryable: Boolean = false,
 ) : IOException(message)
 
+/** Active transport route shown in the download progress banner. */
+enum class DownloadRoute {
+    Probing,
+    LanHttp,
+    LanRpc,
+    Relay,
+}
+
+/** Structured outcome of parsing `/dsh-host lan-ticket` output. */
+sealed interface LanTicketParseResult {
+    data class Ok(val ticket: LanTicket) : LanTicketParseResult
+    data class Rejected(val reason: String) : LanTicketParseResult
+}
+
 /** Parsed LAN direct download ticket returned by `/dsh-host lan-ticket`. */
 data class LanTicket(
     val urls: List<String>,
     val expectedSize: Long?,
 ) {
     companion object {
-        fun parse(raw: String): LanTicket? {
-            val trimmed = raw.trim()
-            if (!trimmed.startsWith("{")) return null
-            val json = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
-            if (!json.optBoolean("ok", false)) return null
-            val urlsArr = json.optJSONArray("urls") ?: return null
+        fun parse(raw: String): LanTicket? =
+            (parseDetailed(raw) as? LanTicketParseResult.Ok)?.ticket
+
+        fun parseDetailed(raw: String?): LanTicketParseResult {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) {
+                return LanTicketParseResult.Rejected("电脑未返回局域网票据")
+            }
+            if (!trimmed.startsWith("{")) {
+                val lower = trimmed.lowercase()
+                val missingCmd = "unknown" in lower || "not found" in lower || "不存在" in lower || "未找到" in lower
+                return LanTicketParseResult.Rejected(
+                    if (missingCmd) "未检测到电脑端直连插件" else "直连插件返回异常",
+                )
+            }
+            val json = runCatching { JSONObject(trimmed) }.getOrNull()
+                ?: return LanTicketParseResult.Rejected("直连票据格式无效")
+            if (!json.optBoolean("ok", false)) {
+                val err = json.optString("error").trim()
+                    .replace(Regex("\\s+"), " ")
+                    .take(24)
+                return LanTicketParseResult.Rejected(err.ifEmpty { "电脑拒绝签发直连票据" })
+            }
+            val urlsArr = json.optJSONArray("urls")
+                ?: return LanTicketParseResult.Rejected("电脑未提供局域网地址")
             val urls = (0 until urlsArr.length()).mapNotNull { idx ->
                 urlsArr.optString(idx).trim().takeIf { it.startsWith("http://") }
             }
-            if (urls.isEmpty()) return null
+            if (urls.isEmpty()) {
+                return LanTicketParseResult.Rejected("电脑未检测到局域网地址")
+            }
             val expectedSize = if (json.has("size") && !json.isNull("size")) {
                 val rawSize = json.opt("size")
                 val parsed = when (rawSize) {
                     is Number -> {
                         val d = rawSize.toDouble()
                         if (!d.isFinite() || d % 1.0 != 0.0 || d < 0.0 || d > Long.MAX_VALUE.toDouble()) {
-                            return null
+                            return LanTicketParseResult.Rejected("直连票据文件长度无效")
                         }
                         rawSize.toLong()
                     }
-                    is String -> rawSize.trim().toLongOrNull() ?: return null
-                    else -> return null
+                    is String -> rawSize.trim().toLongOrNull()
+                        ?: return LanTicketParseResult.Rejected("直连票据文件长度无效")
+                    else -> return LanTicketParseResult.Rejected("直连票据文件长度无效")
                 }
-                if (parsed < 0L) return null
+                if (parsed < 0L) return LanTicketParseResult.Rejected("直连票据文件长度无效")
                 parsed
             } else {
                 null
             }
-            return LanTicket(urls = urls, expectedSize = expectedSize)
+            return LanTicketParseResult.Ok(LanTicket(urls = urls, expectedSize = expectedSize))
+        }
+    }
+}
+
+/** Classifies `/dsh-host lan-ticket` execution failures and formats human-readable route labels. */
+object DownloadRouteFormatter {
+    fun classifyTicketError(error: Throwable): String {
+        val msg = error.message.orEmpty().lowercase()
+        return when {
+            ("dsh-host" in msg || "lan-ticket" in msg) &&
+                ("unknown" in msg || "not found" in msg || "不存在" in msg || "未找到" in msg) ->
+                "未检测到电脑端直连插件"
+            "timeout" in msg || "timed out" in msg || "超时" in msg ->
+                "局域网取票超时"
+            else -> "局域网取票失败"
+        }
+    }
+
+    fun formatStatsLine(
+        route: DownloadRoute?,
+        fallbackReason: String?,
+        lanDirect: Boolean,
+        reusedBytes: Long,
+        received: Long,
+        total: Long?,
+        bytesPerSec: Long,
+    ): String {
+        if (route == DownloadRoute.Probing && received <= 0L && reusedBytes <= 0L) {
+            return "正在探测局域网直连…"
+        }
+        return buildString {
+            when (route) {
+                DownloadRoute.LanHttp -> append("⚡ 局域网直连 · ")
+                DownloadRoute.LanRpc -> append("⚡ 局域网通道 · ")
+                DownloadRoute.Relay -> {
+                    append("☁ 公网中继")
+                    val reason = fallbackReason?.trim().orEmpty()
+                    if (reason.isNotEmpty()) {
+                        append("（")
+                        append(reason)
+                        append("）")
+                    }
+                    append(" · ")
+                }
+                DownloadRoute.Probing -> Unit
+                null -> if (lanDirect) append("⚡ 局域网直连 · ")
+            }
+            if (reusedBytes > 0L) {
+                append("已续传 ")
+                append(formatFileSize(reusedBytes))
+                append(" · ")
+            }
+            append(formatFileSize(received))
+            if (total != null && total > 0) {
+                val pct = ((received * 100L) / total).coerceIn(0, 100)
+                append(" / ")
+                append(formatFileSize(total))
+                append(" · ")
+                append(pct)
+                append('%')
+            }
+            if (bytesPerSec > 0L) {
+                append(" · ")
+                append(formatFileSize(bytesPerSec))
+                append("/s")
+            }
         }
     }
 }

@@ -1,6 +1,22 @@
 package com.bslab.dshmuscle.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import com.bslab.dshmuscle.PairingCaptureActivity
+import com.bslab.dshmuscle.data.QrImageDecoder
+import com.bslab.dshmuscle.data.QrImageResult
+import com.bslab.dshmuscle.data.parseScannedPairing
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -56,7 +72,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.bslab.dshmuscle.R
 import com.bslab.dshmuscle.UiState
+import com.bslab.dshmuscle.data.PairingFingerprint
+import com.bslab.dshmuscle.data.PairingImportResult
 import com.bslab.dshmuscle.data.PairingPayload
+import com.bslab.dshmuscle.data.PairingTrustPolicy
 import com.bslab.dshmuscle.data.isLanOrTailscaleUrl
 import com.bslab.dshmuscle.data.parsePairingInput
 
@@ -65,13 +84,14 @@ fun LoginScreen(
     state: UiState,
     onLogin: (String, String, String) -> Unit,
     initialPairing: PairingPayload? = null,
-    onPinFingerprint: ((String) -> Unit)? = null,
+    onImportPairing: ((PairingPayload) -> PairingImportResult)? = null,
+    onPairingConsumed: () -> Unit = {},
 ) {
     val p = LocalPalette.current
     val clipboardManager = LocalClipboardManager.current
     var serverUrl by rememberSaveable(state.server) { mutableStateOf(state.server) }
     var email by rememberSaveable { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    var password by remember(serverUrl) { mutableStateOf("") }
     var showGuide by rememberSaveable { mutableStateOf(state.server.isBlank()) }
     var pairingHint by remember { mutableStateOf<String?>(null) }
     var pairingError by remember { mutableStateOf<String?>(null) }
@@ -79,14 +99,29 @@ fun LoginScreen(
     var pairingDraft by remember { mutableStateOf("") }
     val isDirectConnection = remember(serverUrl) { isLanOrTailscaleUrl(serverUrl) }
     val canLogin = serverUrl.isNotBlank() && email.isNotBlank() && password.isNotEmpty() && !state.busy
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var decodingImage by remember { mutableStateOf(false) }
 
-    fun applyPairing(payload: PairingPayload) {
+    fun applyPairing(payload: PairingPayload, alreadyImported: Boolean = false) {
+        // The fingerprint is only a promise to check later; nothing is pinned or trusted here.
+        val canonical: String?
+        if (alreadyImported) {
+            canonical = PairingFingerprint.normalize(payload.fingerprint)
+        } else {
+            val result = onImportPairing?.invoke(payload)
+            if (result is PairingImportResult.Rejected) {
+                pairingHint = null
+                pairingError = result.message
+                return
+            }
+            canonical = (result as? PairingImportResult.Accepted)?.expectation?.fingerprint
+        }
+        // A password typed for another server must never travel to the server of an imported link.
+        if (!PairingTrustPolicy.sameServer(serverUrl, payload.server)) password = ""
         serverUrl = payload.server
         if (!payload.email.isNullOrBlank()) {
             email = payload.email
-        }
-        if (!payload.fingerprint.isNullOrBlank()) {
-            onPinFingerprint?.invoke(payload.fingerprint)
         }
         pairingError = null
         pairingHint = buildString {
@@ -94,15 +129,84 @@ fun LoginScreen(
             if (!payload.hostName.isNullOrBlank()) {
                 append("：").append(payload.hostName)
             }
-            if (!payload.fingerprint.isNullOrBlank()) {
-                append("（已固定设备指纹）")
+            if (canonical != null) {
+                append("（指纹 ").append(canonical).append(" 待核对：连接电脑时必须一致，并需你手动确认）")
+            } else {
+                append("（链接未带指纹，连接电脑时请手动核对）")
+            }
+        }
+    }
+
+    // 扫码与相册识别共用：只解析并填入表单，不自动登录；失败提示不含二维码正文。
+    fun handleScannedText(text: String?) {
+        val parsed = parseScannedPairing(text)
+        if (parsed != null) {
+            applyPairing(parsed)
+        } else {
+            pairingHint = null
+            pairingError = "这不是有效的 DSH 配对二维码，请在电脑端重新生成，或改用粘贴配对链接。"
+        }
+    }
+
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        if (result.originalIntent?.hasExtra("MISSING_CAMERA_PERMISSION") == true) {
+            pairingError = "未授予相机权限，无法扫码。可改用「相册识别」或粘贴配对链接。"
+        } else {
+            val contents = result.contents
+            if (contents != null) handleScannedText(contents)
+        }
+    }
+
+    fun launchScan() {
+        val options = ScanOptions()
+            .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            .setPrompt("将电脑端的配对二维码放入框内")
+            .setBeepEnabled(false)
+            .setBarcodeImageEnabled(false)
+            .setOrientationLocked(false)
+            .setCaptureActivity(PairingCaptureActivity::class.java)
+        runCatching { scanLauncher.launch(options) }.onFailure {
+            pairingError = "无法打开扫码界面，请改用「相册识别」或粘贴配对链接。"
+        }
+    }
+
+    val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            launchScan()
+        } else {
+            pairingError = "未授予相机权限，无法扫码。可改用「相册识别」或粘贴配对链接。"
+        }
+    }
+
+    val albumLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            decodingImage = true
+            pairingError = null
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { QrImageDecoder.decode(context.contentResolver, uri) }
+                        .getOrDefault(QrImageResult.Unreadable)
+                }
+                decodingImage = false
+                when (result) {
+                    is QrImageResult.Found -> handleScannedText(result.text)
+                    QrImageResult.NotFound -> {
+                        pairingHint = null
+                        pairingError = "没有在这张图片里找到二维码，请换一张更清晰的截图，或直接粘贴配对链接。"
+                    }
+                    QrImageResult.Unreadable -> {
+                        pairingHint = null
+                        pairingError = "无法读取这张图片，请换一张，或直接粘贴配对链接。"
+                    }
+                }
             }
         }
     }
 
     LaunchedEffect(initialPairing) {
         if (initialPairing != null) {
-            applyPairing(initialPairing)
+            applyPairing(initialPairing, alreadyImported = true)
+            onPairingConsumed()
         }
     }
 
@@ -173,6 +277,45 @@ fun LoginScreen(
         }
 
         Spacer(Modifier.height(20.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = {
+                    when {
+                        !context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) -> {
+                            pairingError = "这台设备没有可用相机，请改用「相册识别」或粘贴配对链接。"
+                        }
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                            PackageManager.PERMISSION_GRANTED -> launchScan()
+                        else -> runCatching { cameraPermLauncher.launch(Manifest.permission.CAMERA) }.onFailure {
+                            pairingError = "无法申请相机权限，请改用「相册识别」或粘贴配对链接。"
+                        }
+                    }
+                },
+                enabled = !decodingImage,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.ink),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("扫码配对", style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+                onClick = {
+                    runCatching { albumLauncher.launch("image/*") }.onFailure {
+                        pairingError = "无法打开相册，请直接粘贴配对链接。"
+                    }
+                },
+                enabled = !decodingImage,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(if (decodingImage) "识别中…" else "相册识别", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

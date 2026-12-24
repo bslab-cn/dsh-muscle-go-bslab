@@ -2,7 +2,6 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -35,14 +34,14 @@ android {
         applicationId = "com.bslab.dshmuscle"
         minSdk = 26
         targetSdk = 36
-        versionCode = 22
-        versionName = "1.2.16"
+        versionCode = 27
+        versionName = "1.2.21"
         ndk { abiFilters += "arm64-v8a" }
     }
 
     // The Rust core is built by ../scripts/build-android.sh into ../dist.
-    sourceSets["main"].jniLibs.srcDir("../../dist/android/jniLibs")
-    sourceSets["main"].java.srcDir("../../dist/android/kotlin")
+    sourceSets["main"].jniLibs.directories.add("../../dist/android/jniLibs")
+    sourceSets["main"].kotlin.directories.add("../../dist/android/kotlin")
 
     signingConfigs {
         if (hasReleaseSigning) {
@@ -93,6 +92,8 @@ dependencies {
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("net.java.dev.jna:jna:5.15.0@aar")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("com.google.zxing:core:3.5.3")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">DSH Muscle Go · BSLab</string>
+    <string name="phone_control_accessibility_description">允许 DSH Muscle Go 在你主动开启「AI 远程操作手机」后，读取屏幕控件并代为点击、滑动、输入。支付、转账、删除等高危操作始终需要你在手机上确认。</string>
+    <string name="phone_control_accessibility_label">AI 控机（DSH Muscle Go）</string>
 </resources>

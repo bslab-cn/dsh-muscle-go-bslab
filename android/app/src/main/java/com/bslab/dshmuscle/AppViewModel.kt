@@ -1,6 +1,7 @@
 package com.bslab.dshmuscle
 
 import android.app.Application
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -101,7 +102,10 @@ import com.bslab.dshmuscle.data.parseHostOpsStatus
 import com.bslab.dshmuscle.data.ImageAttachment
 import com.bslab.dshmuscle.data.Json.objects
 import com.bslab.dshmuscle.data.Json.str
+import com.bslab.dshmuscle.data.LanDirectCoordinator
 import com.bslab.dshmuscle.data.LinkedDevice
+import com.bslab.dshmuscle.data.SessionSettingsCoordinator
+import com.bslab.dshmuscle.data.WorkspaceDownloadCoordinator
 import com.bslab.dshmuscle.data.LiveProgressRecord
 import com.bslab.dshmuscle.data.LiveProgressSyncDecision
 import com.bslab.dshmuscle.data.LiveTaskPolicy
@@ -111,6 +115,22 @@ import com.bslab.dshmuscle.data.McpServerItem
 import com.bslab.dshmuscle.data.ModelCatalog
 import com.bslab.dshmuscle.data.ModelChoice
 import com.bslab.dshmuscle.data.PairingPayload
+import com.bslab.dshmuscle.data.FailedSendRecord
+import com.bslab.dshmuscle.data.FailedSendRestore
+import com.bslab.dshmuscle.data.FailedSendStore
+import com.bslab.dshmuscle.data.GuardedLoad
+import com.bslab.dshmuscle.data.HostTrustCheck
+import com.bslab.dshmuscle.data.PairingExpectation
+import com.bslab.dshmuscle.data.PairingImportResult
+import com.bslab.dshmuscle.data.PairingTrustPolicy
+import com.bslab.dshmuscle.data.PendingSharedText
+import com.bslab.dshmuscle.data.RequestGate
+import com.bslab.dshmuscle.data.SendFailureClassifier
+import com.bslab.dshmuscle.data.OfflineOutboxFile
+import com.bslab.dshmuscle.data.OfflineOutboxStore
+import com.bslab.dshmuscle.data.OutboxEntry
+import com.bslab.dshmuscle.data.OutboxReject
+import com.bslab.dshmuscle.data.runGuarded
 import com.bslab.dshmuscle.data.PermissionPreset
 import com.bslab.dshmuscle.data.PluginQuotaReport
 import com.bslab.dshmuscle.data.parsePairingInput
@@ -130,11 +150,21 @@ import com.bslab.dshmuscle.data.SubscriptionQuota
 import com.bslab.dshmuscle.data.TextLocalization
 import com.bslab.dshmuscle.data.TerminalSession
 import com.bslab.dshmuscle.data.DownloadIntegrityException
+import com.bslab.dshmuscle.data.DownloadRoute
+import com.bslab.dshmuscle.data.DownloadRouteFormatter
 import com.bslab.dshmuscle.data.LanDownloadValidator
 import com.bslab.dshmuscle.data.LanTicket
+import com.bslab.dshmuscle.data.LanTicketParseResult
 import com.bslab.dshmuscle.data.ThemePackStore
 import com.bslab.dshmuscle.data.WorkspaceDownloadEngine
 import com.bslab.dshmuscle.data.WorkspaceDownloadPaths
+import com.bslab.dshmuscle.data.WorkspaceBytesChunk
+import com.bslab.dshmuscle.data.ChatImageErrorKind
+import com.bslab.dshmuscle.data.ChatImageException
+import com.bslab.dshmuscle.data.ChatImageKey
+import com.bslab.dshmuscle.data.ChatImageRefs
+import com.bslab.dshmuscle.ui.ChatImageLoader
+import com.bslab.dshmuscle.ui.ChatImageSource
 import com.bslab.dshmuscle.data.WorkspaceFileText
 import com.bslab.dshmuscle.data.WorkspaceListing
 import com.bslab.dshmuscle.data.WorkspaceResumeKeyInput
@@ -145,14 +175,19 @@ import com.bslab.dshmuscle.data.guessMimeType
 import com.bslab.dshmuscle.data.isImagePath
 import com.bslab.dshmuscle.data.isSvgPath
 import com.bslab.dshmuscle.data.isVideoPath
-import com.bslab.dshmuscle.data.isLikelyTextPath
+import com.bslab.dshmuscle.data.isAudioPath
+import com.bslab.dshmuscle.data.isPdfPath
 import com.bslab.dshmuscle.data.INLINE_TEXT_PAGE_LINES
 import com.bslab.dshmuscle.data.localTextPage
 import com.bslab.dshmuscle.data.opensInTextReader
 import com.bslab.dshmuscle.ui.FontScale
 import com.bslab.dshmuscle.ui.ThemeMode
 import com.bslab.dshmuscle.ui.ThemePreset
-import com.bslab.dshmuscle.ui.isOfficeDocumentPath
+import com.bslab.dshmuscle.data.isOfficePath
+import com.bslab.dshmuscle.data.isMarkdownPath
+import com.bslab.dshmuscle.data.INLINE_TEXT_MAX_BYTES
+import com.bslab.dshmuscle.data.FileKind
+import com.bslab.dshmuscle.data.fileKindOf
 import com.bslab.dshmuscle.widget.MuscleWidgetProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -193,10 +228,16 @@ data class FileDownload(
     val lanDirect: Boolean = false,
     val statusText: String? = null,
     val reusedBytes: Long = 0L,
+    val route: DownloadRoute? = null,
+    val fallbackReason: String? = null,
 )
 data class ImagePreview(val file: File, val name: String)
 data class VideoPreview(val file: File, val name: String)
+data class AudioPreview(val file: File, val name: String)
+data class PdfPreview(val file: File, val name: String)
+data class FileActionPreview(val file: File, val name: String, val path: String)
 data class TextPreview(val file: File, val fullText: String, val page: WorkspaceFileText)
+enum class DownloadPostAction { Default, External, Share, WeChat, QQ }
 
 data class ChatState(
     val sessionId: String,
@@ -242,6 +283,8 @@ data class UiState(
     val sessionViewMode: String = "all",
     val autoArchiveDays: Int = 0,
     val hapticsEnabled: Boolean = true,
+    val defaultFullAccess: Boolean = false,
+    val negotiatedTransport: String = "relay",
     val soundEffectsEnabled: Boolean = true,
     val speakingKey: String? = null,
     val showDiagnostics: Boolean = false,
@@ -315,6 +358,9 @@ data class UiState(
     val download: FileDownload? = null,
     val imagePreview: ImagePreview? = null,
     val videoPreview: VideoPreview? = null,
+    val audioPreview: AudioPreview? = null,
+    val pdfPreview: PdfPreview? = null,
+    val fileActionPreview: FileActionPreview? = null,
     val textPreview: TextPreview? = null,
     /** Model quotas (official subscriptions + omni/agy pool status). */
     val subscriptionQuotas: List<SubscriptionQuota> = emptyList(),
@@ -342,6 +388,15 @@ data class UiState(
     val hostCapabilities: HostCapabilities = HostCapabilities(),
     /** Deep-link pairing payload waiting to populate LoginScreen. */
     val pendingPairing: PairingPayload? = null,
+    /** Fingerprint from the person's explicit pairing import; gates the first trust of that server's computer. */
+    val pairingExpectation: PairingExpectation? = null,
+    /** Messages that failed to send, keyed per computer and session; the original text stays recoverable. */
+    val failedSends: Map<String, FailedSendRecord> = emptyMap(),
+    /** Messages held back while the link was down; sent in order once it is Online again. Never mixed with [failedSends]. */
+    val outbox: List<OutboxEntry> = emptyList(),
+    /** Latest finished assistant reply per session id, kept only while it is still the last word in that thread. */
+    val latestReplies: Map<String, String> = emptyMap(),
+    val showCommandCenter: Boolean = false,
     /** Active Office-to-PDF preview overlay (displayName, workspacePath). */
     val officePreview: Pair<String, String>? = null,
     /** App self-update state (shared between Settings, UpdateDialog, and background checks). */
@@ -494,11 +549,84 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var liveProgressSyncJob: Job? = null
     private var lastSilentQuotaRefreshMs: Long = 0L
     private val autoArchivedAttempted = mutableSetOf<String>()
+    private val loadEarlierGate = RequestGate()
+    private var loadEarlierJob: Job? = null
+    private val pendingShare = PendingSharedText()
+    private var shareInFlight: String? = null
+    private var failedSendSeq = 0L
+    private val outboxFile by lazy { OfflineOutboxFile(File(app.filesDir, "offline_outbox.json")) }
+    private val outboxPersistLock = Any()
+    private var outboxFlushJob: Job? = null
+    /** Bumped when the account is left, so a late send failure never lands in the next account's state. */
+    private var accountEpoch = 0L
+    private var bootPairing: PairingPayload? = null
+
+    private val lanCoordinator = LanDirectCoordinator(
+        scope = viewModelScope,
+        lanDirect = repo.lanDirect,
+        canUpgrade = {
+            val s = _state.value
+            s.link == Link.Online && s.host != null
+        },
+        resolveSessionId = { _state.value.chat?.sessionId ?: remoteScreenSessionId() },
+        fetchTicketRaw = { sid -> api.execute(sid, "/lan-direct ticket") },
+        onRouteChanged = { route -> _state.update { it.copy(negotiatedTransport = route) } },
+    )
+    private val sessionSettings = SessionSettingsCoordinator(
+        executeCommand = { sid, line -> api.execute(sid, line) },
+        selectModelRpc = { sid, choice -> api.selectModel(sid, choice) },
+        refreshProjections = { sid -> refreshProjections(sid) },
+    )
+    private val workspaceDownloader = WorkspaceDownloadCoordinator(
+        resumeStore = resumeStore,
+        transientErrorCodes = TRANSIENT_DOWNLOAD_ERROR_CODES,
+        hasHostOps = { _state.value.hostCapabilities.hasHostOps },
+        fetchCommands = { sid -> api.commands(sid) },
+        onHostOpsDiscovered = { sid, refreshedCommands ->
+            updateChat(sid) { it.copy(commands = refreshedCommands) }
+            _state.update { s -> s.copy(hostCapabilities = s.hostCapabilities.copy(hasHostOps = true)) }
+        },
+        executeCommand = { sid, line -> api.execute(sid, line) },
+        readWorkspaceBytes = { sid, path, offset, length -> api.readWorkspaceBytes(sid, path, offset, length) },
+        findCoveringSession = ::findSessionCoveringPath,
+        isLanRpcActive = { repo.lanDirect.isActive },
+        commitAtomically = { tmpFile, destFile ->
+            synchronized(downloadCommitLock) {
+                if (!isDownloadCurrent(activeWorkspaceDownloadEpoch, activeWorkspaceDownloadHostId, activeWorkspaceDownloadLinkEpoch)) {
+                    false
+                } else {
+                    WorkspaceDownloadEngine.commitTempFileAtomically(tmpFile, destFile)
+                    true
+                }
+            }
+        },
+    )
+    @Volatile private var activeWorkspaceDownloadEpoch: Long = 0L
+    @Volatile private var activeWorkspaceDownloadHostId: String? = null
+    @Volatile private var activeWorkspaceDownloadLinkEpoch: Long = 0L
 
     init {
         Notifier.setup(app)
+        com.bslab.dshmuscle.phone.PhoneControlBridge.attach(
+            app,
+            session = { remoteScreenSessionId() },
+            exec = { sid, line -> api.execute(sid, line) },
+            transcribeAudio = { wav -> transcribeAudioBytes(wav) },
+        )
         UpdateScheduler.sync(app)
         registerNetworkMonitor()
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { outboxFile.load() }
+            if (loaded.isNotEmpty()) _state.update { it.copy(outbox = loaded + it.outbox) }
+            var wasOnline = false
+            _state.collect { s ->
+                val online = s.link == Link.Online && !s.host?.deviceId.isNullOrBlank()
+                if (online && !wasOnline && s.outbox.isNotEmpty()) flushOutbox()
+                wasOnline = online
+                if (online) lanCoordinator.maybeUpgrade() else lanCoordinator.deactivate()
+            }
+        }
+        viewModelScope.launch { repo.controlIncoming.collect(::onIncoming) }
         viewModelScope.launch { repo.incoming.collect(::onIncoming) }
         notificationConsumerId = NotificationActionBus.register(::onNotificationAction, createQuickApprovalHandler())
         publishQuickApprovalState()
@@ -517,6 +645,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             val savedVividness = repo.backdropVividness()
             val savedRipple = repo.touchRippleEnabled()
             val savedConcise = repo.conciseMode()
+            val savedDefaultFullAccess = repo.defaultFullAccess()
             val savedSeen = repo.loadSeenSessions()
             val savedAutoUpdate = updatePrefs.autoCheckEnabled
             val savedUpdateRepo = updatePrefs.updateRepo
@@ -540,6 +669,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     backdropVividness = savedVividness,
                     touchRippleEnabled = savedRipple,
                     conciseMode = savedConcise,
+                    defaultFullAccess = savedDefaultFullAccess,
                     sessionViewMode = savedViewMode,
                     autoArchiveDays = savedArchiveDays,
                     hapticsEnabled = savedHaptics,
@@ -556,7 +686,15 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             }
             if (account == null) {
                 _state.update { it.copy(screen = Screen.Login) }
+                bootPairing?.let { early ->
+                    bootPairing = null
+                    acceptDeepLinkPairing(early)
+                }
             } else {
+                if (bootPairing != null) {
+                    bootPairing = null
+                    toast("当前已登录，已忽略外部配对链接。如需导入，请先退出登录")
+                }
                 _state.update { it.copy(screen = Screen.Hosts) }
                 refreshHosts(autoConnect = true)
             }
@@ -579,6 +717,20 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun clearSessionTransientState() {
         activeSessionEpoch++
+        loadEarlierGate.invalidate()
+        loadEarlierJob?.cancel()
+        loadEarlierJob = null
+        // Shared text that was handed to the composer but not yet inserted is not lost by a session switch.
+        shareInFlight?.let { pendingShare.offer(it) }
+        shareInFlight = null
+        chatImageOpenJob?.cancel()
+        chatImageOpenJob = null
+        _state.update {
+            it.copy(
+                officePreview = null, imagePreview = null, videoPreview = null, audioPreview = null,
+                pdfPreview = null, textPreview = null, fileActionPreview = null,
+            )
+        }
         uploadJobs.toList().forEach { it.cancel() }
         uploadJobs.clear()
         activeUploadCount = 0
@@ -858,7 +1010,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     },
                 )
                 withContext(Dispatchers.IO) {
-                    apkFile.parentFile?.let { dir -> pruneDownloadCache(dir, keep = apkFile) }
+                    apkFile.parentFile?.let { dir -> WorkspaceDownloadCoordinator.pruneDownloadCache(dir, keep = apkFile) }
                 }
                 if (downloadEpochSeq.get() != myEpoch) return@launch
                 _state.update { s ->
@@ -1362,6 +1514,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(conciseMode = enabled) }
     }
 
+    fun setDefaultFullAccess(enabled: Boolean) {
+        repo.setDefaultFullAccess(enabled)
+        _state.update { it.copy(defaultFullAccess = enabled) }
+    }
+
     private fun syncSeenWithSessions(sessions: List<SessionRow>) {
         val s = _state.value
         if (!s.seenSeeded && sessions.isNotEmpty()) {
@@ -1624,7 +1781,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             if (cur.host?.deviceId != hostId) return@update cur
             when (parsed) {
                 is HostOpsProbeParseResult.V1 -> {
-                    val base = cur.hostOps ?: HostOpsSnapshot(hostName = cur.host?.name ?: "电脑端主机")
+                    val base = cur.hostOps ?: HostOpsSnapshot(hostName = cur.host.name)
                     cur.copy(
                         hostOps = base.mergeProbe(parsed.probe),
                         hostOpsHostId = hostId,
@@ -1990,15 +2147,54 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 )
             }
 
-            val baseline = executeHostOpsProbeRaw(sid)
+            var baseline = executeHostOpsProbeRaw(sid)
             if (!hostOpsGuard.isCurrent(ticket)) return@launch
+            val firstMissing = baseline.exceptionOrNull()?.let { isMissingPluginFailure(it) } == true
+            val firstParsed = baseline.getOrNull()
+            // If lightweight probe timed out or returned an unrecognized payload, fall back once to `/dsh-host status`.
+            if (!firstMissing && _state.value.link == Link.Online &&
+                (baseline.isFailure || firstParsed is HostOpsProbeParseResult.Invalid)
+            ) {
+                val fallbackRaw = runCatching {
+                    executeHostOpsCommand(
+                        sid = sid,
+                        line = "/dsh-host status",
+                        timeoutMs = hostOpsPollConfig.statusTimeoutMs,
+                        timeoutMessage = "电脑端状态查询超时",
+                    )
+                }
+                if (!hostOpsGuard.isCurrent(ticket)) return@launch
+                fallbackRaw.onSuccess { raw ->
+                    val fallbackParsed = parseHostOpsProbe(raw)
+                    if (fallbackParsed !is HostOpsProbeParseResult.Invalid) {
+                        baseline = Result.success(fallbackParsed)
+                    }
+                }
+            }
             val parsed = baseline.getOrNull()
             if (parsed != null) applyHostOpsProbeResultToState(hostId, parsed, System.currentTimeMillis())
             val missing = baseline.exceptionOrNull()?.let { isMissingPluginFailure(it) } == true
             val error = when {
                 missing -> "电脑端未安装或未启用 /dsh-host 维护插件"
                 _state.value.link != Link.Online -> "电脑已离线，未发送重启指令"
-                else -> restartPreflightError(parsed, mode, hostOpsCallerBusy(sid))
+                else -> {
+                    val baseErr = restartPreflightError(parsed, mode, hostOpsCallerBusy(sid))
+                    if (baseErr == null) {
+                        null
+                    } else {
+                        val causeDetail = baseline.exceptionOrNull()?.let {
+                            TextLocalization.localizeThrowable(it, "").takeIf { m -> m.isNotBlank() }
+                        } ?: (parsed as? HostOpsProbeParseResult.Invalid)?.let { inv ->
+                            val sample = inv.rawText.replace('\n', ' ').trim().take(60)
+                            if (sample.isNotEmpty()) "${inv.reason}：$sample" else inv.reason
+                        }
+                        if (causeDetail != null && baseErr.startsWith("无法确认电脑端状态")) {
+                            "无法确认电脑端状态（$causeDetail），未发送重启指令"
+                        } else {
+                            baseErr
+                        }
+                    }
+                }
             }
             if (error != null) {
                 _state.update { cur ->
@@ -2315,7 +2511,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     val prev = cur.hostOpsRestartState
                     val nextRestart = HostOpsRestartState(
                         hostId = hostId,
-                        hostName = cur.host?.name ?: prev?.hostName ?: "电脑端主机",
+                        hostName = cur.host.name,
                         mode = prev?.mode ?: HostOpsRestartMode.Wait,
                         phase = if (confirmed) HostOpsRestartPhase.Cancelled else HostOpsRestartPhase.QueueDisappearedUnverified,
                         message = if (confirmed) "电脑端将继续运行" else "已发送取消指令，排队状态待核实",
@@ -2642,8 +2838,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             return
         }
         if (_state.value.chat?.sessionId == sid) {
-            send(text, listOf(img), steer = false)
-            toast("已将画圈标注画面直接发给 AI")
+            if (send(text, listOf(img), steer = false)) {
+                toast("已将画圈标注画面直接发给 AI")
+            } else {
+                _state.update { it.copy(pendingCapturedImage = img) }
+            }
         } else {
             launchSafe {
                 api.prompt(sid, text, listOf(img), emptyList(), steer = false, requestId = java.util.UUID.randomUUID().toString())
@@ -2670,12 +2869,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             val cmdNames = chat.commands.mapTo(HashSet()) { it.name.lowercase() }
             var gotUnifiedQuota = false
             if ("quota" in cmdNames || cmdNames.isEmpty()) {
-                runCatching { api.execute(chat.sessionId, "/quota") }.getOrNull()
+                val quotaText = runCatching { api.execute(chat.sessionId, "/quota --silent") }.getOrNull()
                     ?.takeIf { it.isNotBlank() && it.contains("|") }
-                    ?.let {
-                        reports += PluginQuotaReport("全池实时额度 (/quota)", it)
-                        gotUnifiedQuota = true
-                    }
+                    ?: runCatching { api.execute(chat.sessionId, "/quota") }.getOrNull()
+                        ?.takeIf { it.isNotBlank() && it.contains("|") }
+                quotaText?.let {
+                    reports += PluginQuotaReport("全池实时额度 (/quota)", it)
+                    gotUnifiedQuota = true
+                }
             }
             if (!gotUnifiedQuota) {
                 if ("omni" in cmdNames || cmdNames.isEmpty()) {
@@ -2993,7 +3194,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun switchServerAndRelogin(url: String) = launchSafe(busy = true) {
+        accountEpoch++
         clearSessionTransientState()
+        pendingShare.clear()
         tearDownLink(clearWidget = true)
         val origin = repo.switchServer(url)
         val cur = _state.value
@@ -3019,13 +3222,22 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun selectServer(url: String) = launchSafe(busy = true) {
         val origin = repo.switchServer(url)
-        _state.update { it.copy(server = origin, account = null) }
+        _state.update {
+            val keep = it.pairingExpectation?.takeIf { e -> PairingTrustPolicy.sameServer(e.server, origin) }
+            it.copy(server = origin, account = null, pairingExpectation = keep)
+        }
     }
 
     fun login(serverUrl: String, email: String, password: String) = launchSafe(busy = true) {
         val target = serverUrl.trim()
         if (target.isBlank()) throw IllegalArgumentException("请先填写你的中转服务器地址")
         val normalized = if (target.startsWith("http://") || target.startsWith("https://")) target else "https://$target"
+        val pairedFor = _state.value.pairingExpectation
+        if (pairedFor != null && !PairingTrustPolicy.sameServer(pairedFor.server, normalized)) {
+            // The address was changed after the import: that fingerprint no longer applies.
+            _state.update { it.copy(pairingExpectation = null, trust = null, trustChanged = false) }
+            toast("已更换服务器地址，配对指纹校验已取消，请手动核对电脑指纹")
+        }
         if (normalized.trimEnd('/') != repo.serverOrigin().trimEnd('/')) {
             val origin = repo.switchServer(normalized)
             _state.update { it.copy(server = origin) }
@@ -3036,9 +3248,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun logout() = viewModelScope.launch {
+        accountEpoch++
         clearSessionTransientState()
         tearDownLink(clearWidget = true)
         repo.logout()
+        pendingShare.clear()
+        shareInFlight = null
+        bootPairing = null
+        chatImages.clearAll()
         val cur = _state.value
         _state.value = UiState(
             screen = Screen.Login,
@@ -3065,17 +3282,49 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     fun chooseHost(host: FfiHostSummary) = launchSafe(busy = true) {
         val detail = repo.inspectHost(host.deviceId)
         val pinned = repo.pinnedFingerprint(host.deviceId)
+        val needsTrust = pinned == null || pinned != detail.fingerprint
+        val check = PairingTrustPolicy.checkHost(
+            expectation = _state.value.pairingExpectation,
+            currentServer = _state.value.server,
+            hostFingerprint = detail.fingerprint,
+            needsTrust = needsTrust,
+        )
+        if (check is HostTrustCheck.Block) {
+            _state.update { it.copy(trust = null, trustChanged = false, error = check.message) }
+            return@launchSafe
+        }
+        val matched = check is HostTrustCheck.Proceed && check.matchedPairing
         when {
             pinned == null -> _state.update { it.copy(trust = detail, trustChanged = false) }
             pinned != detail.fingerprint -> _state.update { it.copy(trust = detail, trustChanged = true) }
+            // An explicitly imported fingerprint that matches a known computer is shown for manual checking again.
+            matched -> _state.update { it.copy(trust = detail, trustChanged = false) }
             else -> connect(detail)
+        }
+        if (matched) {
+            toast("指纹与配对链接一致，仍需你核对并手动确认")
         }
     }
 
     fun confirmTrust() {
-        val host = _state.value.trust ?: return
+        val snapshot = _state.value
+        val host = snapshot.trust ?: return
+        // Re-check at the moment of confirmation: the import, server or computer may have changed meanwhile.
+        val check = PairingTrustPolicy.checkHost(
+            expectation = snapshot.pairingExpectation,
+            currentServer = snapshot.server,
+            hostFingerprint = host.fingerprint,
+            needsTrust = true,
+        )
+        if (check is HostTrustCheck.Block) {
+            _state.update { it.copy(trust = null, trustChanged = false, error = check.message) }
+            return
+        }
+        val matched = check is HostTrustCheck.Proceed && check.matchedPairing
         repo.pin(host.deviceId, host.fingerprint.orEmpty())
-        _state.update { it.copy(trust = null) }
+        _state.update {
+            it.copy(trust = null, pairingExpectation = if (matched) null else it.pairingExpectation)
+        }
         launchSafe(busy = true) { connect(host) }
     }
 
@@ -3367,6 +3616,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private suspend fun connect(host: FfiHostSummary) {
         if (_state.value.host?.deviceId != host.deviceId) {
             clearSessionTransientState()
+            _state.update { it.copy(latestReplies = emptyMap()) }
             resetHostOpsForHost(host.deviceId)
         } else {
             hostOpsGuard.setHost(host.deviceId)
@@ -4166,9 +4416,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             todos.isNotEmpty() && !currentTodo.isNullOrBlank() -> "进度 $doneCount/${todos.size} · $currentTodo"
             todos.isNotEmpty() -> "已完成 $doneCount/${todos.size} 项任务，继续执行中…"
             activeTool != null -> "正在调用工具：${activeTool.name}"
-            !draft?.tool.isNullOrBlank() -> "正在调用工具：${draft?.tool}"
-            !draft?.reasoning.isNullOrBlank() && draft?.text.isNullOrBlank() -> "正在深度思考与规划…"
-            !draft?.text.isNullOrBlank() -> "正在生成回复：${draft?.text?.trim()?.takeLast(36)}"
+            draft != null && !draft.tool.isNullOrBlank() -> "正在调用工具：${draft.tool}"
+            draft != null && draft.reasoning.isNotBlank() && draft.text.isBlank() -> "正在深度思考与规划…"
+            draft != null && draft.text.isNotBlank() -> "正在生成回复：${draft.text.trim().takeLast(36)}"
             else -> "电脑端 AI 正在后台执行中…"
         }
         Notifier.updateLiveProgress(
@@ -4244,8 +4494,12 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun handleSharedContent(text: String?, uris: List<Uri>) {
-        if (!text.isNullOrBlank()) {
-            insertIntoComposer(text.trim())
+        if (pendingShare.offer(text)) {
+            if (_state.value.chat != null) {
+                deliverPendingShare()
+            } else {
+                toast("分享的文字已暂存，进入会话后会放进输入框，不会自动发送")
+            }
         }
         if (uris.isEmpty()) return
         val sid = _state.value.chat?.sessionId
@@ -4367,12 +4621,22 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun newSession(workspaceId: String, preset: String?) = launchSafe(busy = true) {
+    fun newSession(workspaceId: String, preset: String?, sandboxMode: String? = null) = launchSafe(busy = true) {
         val id = api.createSession(workspaceId, preset)
         _state.value.host?.let { repo.rememberWorkspace(it.deviceId, workspaceId) }
         _state.update { it.copy(lastWorkspaceId = workspaceId) }
         val cwd = _state.value.workspaces.items.firstOrNull { it.id == workspaceId }?.path
-        if (id.isNotEmpty()) openChat(SessionRow(id, "新会话", System.currentTimeMillis(), false, cwd, preset))
+        if (id.isNotEmpty()) {
+            val applied = sessionSettings.applyInitialPermission(
+                sessionId = id,
+                explicitMode = sandboxMode,
+                defaultFullAccess = _state.value.defaultFullAccess,
+            )
+            openChat(SessionRow(id, "新会话", System.currentTimeMillis(), false, cwd, preset))
+            if (applied) {
+                refreshProjections(id)
+            }
+        }
     }
 
     fun pin(id: String, pin: Boolean) = launchSafe {
@@ -4555,6 +4819,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             )
         }
         startFollow(row.id)
+        deliverPendingShare()
         // Defer secondary metadata RPCs briefly so session/follow snapshot gets priority on mobile links.
         viewModelScope.launch {
             delay(450)
@@ -4588,13 +4853,39 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         if (throughSeq < 0 || beforeSeq == Long.MAX_VALUE || beforeSeq <= 0) return
         val targetEpoch = activeSessionEpoch
         val targetSid = chat.sessionId
+        val targetHostId = approvals.currentHostId()
+        val token = loadEarlierGate.begin()
         updateChat(targetSid) { it.copy(loadingMore = true) }
-        launchSafe {
-            val page = api.historyPage(targetSid, throughSeq = throughSeq, beforeSeq = beforeSeq, maxMessages = 45)
-            if (!isActiveSession(targetEpoch, targetSid)) return@launchSafe
-            engine.prependPage(page.events, page.hasMore)
-            updateChat(targetSid) { it.copy(loadingMore = false) }
-            publish()
+        loadEarlierJob = viewModelScope.launch {
+            try {
+                val outcome = loadEarlierGate.runGuarded(token) {
+                    api.historyPage(targetSid, throughSeq = throughSeq, beforeSeq = beforeSeq, maxMessages = 45)
+                }
+                val sameScope = isActiveSession(targetEpoch, targetSid) && approvals.currentHostId() == targetHostId
+                when (outcome) {
+                    is GuardedLoad.Success -> {
+                        if (!sameScope) return@launch
+                        try {
+                            engine.prependPage(outcome.value.events, outcome.value.hasMore)
+                        } catch (e: Exception) {
+                            _state.update { it.copy(error = TextLocalization.localizeThrowable(e, "加载更早消息失败")) }
+                            return@launch
+                        }
+                        publish()
+                    }
+                    is GuardedLoad.Failed -> {
+                        if (!sameScope) return@launch
+                        // Keep the history already shown and allow an immediate retry.
+                        _state.update { it.copy(error = TextLocalization.localizeThrowable(outcome.error, "加载更早消息失败")) }
+                    }
+                    GuardedLoad.Stale -> Unit
+                }
+            } finally {
+                // Success, failure or cancellation all release the flag, unless a newer request owns it.
+                if (loadEarlierGate.isCurrent(token)) {
+                    updateChat(targetSid) { it.copy(loadingMore = false) }
+                }
+            }
         }
     }
 
@@ -4602,9 +4893,38 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun saveDraft(sessionId: String, text: String) = repo.saveDraft(sessionId, text)
 
-    fun insertIntoComposer(snippet: String) = _state.update { it.copy(pendingInsert = snippet) }
+    fun insertIntoComposer(snippet: String) {
+        val inflight = shareInFlight
+        if (inflight != null && _state.value.pendingInsert == inflight) {
+            // Do not overwrite a shared text the composer has not inserted yet; it follows afterwards.
+            pendingShare.offer(inflight)
+            shareInFlight = null
+        }
+        _state.update { it.copy(pendingInsert = snippet) }
+    }
 
-    fun consumeInsert() = _state.update { it.copy(pendingInsert = null) }
+    fun consumeInsert() {
+        shareInFlight = null
+        _state.update { it.copy(pendingInsert = null) }
+        deliverPendingShare()
+    }
+
+    /** Hands waiting shared text to the composer of the chat that is open, once, as a draft only. */
+    private fun deliverPendingShare() {
+        val s = _state.value
+        if (s.chat == null || s.pendingInsert != null || !pendingShare.hasPending()) return
+        val shared = pendingShare.take() ?: return
+        shareInFlight = shared
+        _state.update { it.copy(pendingInsert = shared) }
+        toast("已把分享的文字放进输入框，确认后请手动发送")
+    }
+
+    fun consumeFailedSend(record: FailedSendRecord) =
+        _state.update { it.copy(failedSends = FailedSendStore.remove(it.failedSends, record)) }
+
+    private fun recordFailedSend(record: FailedSendRecord) {
+        _state.update { it.copy(failedSends = FailedSendStore.add(it.failedSends, record)) }
+    }
 
     fun notifyCopied(label: String = "已复制到剪贴板") = toast(label)
 
@@ -4627,12 +4947,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     fun closeWorkspaceFiles() = _state.update { it.copy(filesListing = null, filesBusy = false, filePreview = null, filePreviewBusy = false) }
 
     fun openWorkspaceFile(path: String) {
-        if (isOfficeDocumentPath(path) && _state.value.hostCapabilities.hasOfficePreview) {
-            val displayName = path.substringAfterLast('/').ifBlank { path }
-            _state.update { it.copy(officePreview = displayName to path) }
-            return
-        }
-        if (!isLikelyTextPath(path)) {
+        // Only plain text uses the paged listing reader. Markdown uses the same action card as chat.
+        if (fileKindOf(path) != FileKind.Text) {
             downloadAndOpen(path)
             return
         }
@@ -4648,16 +4964,52 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     // ---- Deep-link pairing, P2 Goals/Schedules/CoT/Office & Widget sync -----
 
+    /** External pairing links are only accepted on the login page; while booting they wait for it. */
     fun handlePairingUri(raw: String) {
         val parsed = parsePairingInput(raw) ?: return
-        _state.update { it.copy(pendingPairing = parsed, server = parsed.server) }
-        parsed.fingerprint?.takeIf { it.isNotBlank() }?.let { rememberPairingFingerprint(it) }
-        toast("已解析配对链接：${parsed.hostName ?: parsed.server}")
+        when (_state.value.screen) {
+            Screen.Boot -> bootPairing = parsed
+            Screen.Login -> acceptDeepLinkPairing(parsed)
+            else -> toast("当前已登录，已忽略外部配对链接。如需导入，请先退出登录")
+        }
     }
 
-    fun rememberPairingFingerprint(fp: String) {
-        if (fp.isBlank()) return
-        toast("已预置主机指纹校验")
+    private fun acceptDeepLinkPairing(parsed: PairingPayload) {
+        when (val result = PairingTrustPolicy.importPayload(parsed)) {
+            is PairingImportResult.Rejected -> _state.update { it.copy(error = result.message) }
+            is PairingImportResult.Accepted -> {
+                _state.update {
+                    it.copy(
+                        pendingPairing = parsed.copy(fingerprint = result.expectation?.fingerprint),
+                        pairingExpectation = result.expectation,
+                        server = parsed.server,
+                        trust = null,
+                        trustChanged = false,
+                    )
+                }
+                toast("已解析配对链接：${parsed.hostName ?: parsed.server}")
+            }
+        }
+    }
+
+    /** Pasted pairing text from the login page. Re-importing replaces any earlier expectation. */
+    fun importPairingFromUi(payload: PairingPayload): PairingImportResult {
+        if (_state.value.screen != Screen.Login) {
+            return PairingImportResult.Rejected("当前不在登录页，无法导入配对信息")
+        }
+        val result = PairingTrustPolicy.importPayload(payload)
+        if (result is PairingImportResult.Accepted) {
+            _state.update { it.copy(pairingExpectation = result.expectation, trust = null, trustChanged = false) }
+        }
+        return result
+    }
+
+    fun consumePendingPairing() = _state.update { it.copy(pendingPairing = null) }
+
+    fun clearPairingExpectation() {
+        if (_state.value.pairingExpectation == null) return
+        _state.update { it.copy(pairingExpectation = null) }
+        toast("已取消配对指纹校验，连接新电脑时请手动核对指纹")
     }
 
     fun createGoal(objective: String, maxRounds: Int?) {
@@ -4702,11 +5054,22 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     suspend fun renderOfficePdf(path: String): ByteArray? {
         val sid = _state.value.chat?.sessionId ?: remoteScreenSessionId() ?: return null
-        return runCatching { api.renderOfficeToPdf(sid, path) }.getOrNull()
+        val first = runCatching { api.renderOfficeToPdf(sid, path) }.getOrNull()
+        if (first != null && first.isNotEmpty()) return first
+        val altSid = findSessionCoveringPath(path, sid) ?: return null
+        return runCatching { api.renderOfficeToPdf(altSid, path) }.getOrNull()
     }
 
-    private fun probeHostCapabilities(sessionId: String, commands: List<SlashCommand>) {
-        if (_state.value.hostCapabilities.probed) return
+    private fun probeHostCapabilities(
+        sessionId: String,
+        commands: List<SlashCommand>,
+        force: Boolean = false,
+    ) {
+        val current = _state.value.hostCapabilities
+        val incomingHasHostOps = commands.any {
+            it.name.trim().removePrefix("/").lowercase() in setOf("dsh-host", "screen-off", "screen-on")
+        }
+        if (!force && current.probed && (current.hasHostOps || !incomingHasHostOps)) return
         viewModelScope.launch {
             val caps = HostCapabilityProber.probe(
                 commands = commands,
@@ -4805,123 +5168,19 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             approvals.currentHostId() == hostId &&
             approvals.currentLinkEpoch() == linkEpoch
 
-    private fun parseContentLengthHeader(conn: HttpURLConnection): Long? {
-        val raw = conn.getHeaderField("Content-Length")?.trim()
-        if (!raw.isNullOrEmpty()) {
-            return raw.toLongOrNull() ?: -1L
-        }
-        return conn.contentLengthLong.takeIf { it >= 0L }
-    }
-
     /**
-     * Attempts direct LAN HTTP streaming via `/dsh-host lan-ticket` when phone and Mac are on the same WiFi.
-     * Strictly checks HTTP 200, disables redirects, rejects missing lengths, verifies Content-Encoding,
-     * ticket size vs Content-Length, and exact byte count. Propagates outer [CancellationException].
+     * Pulls any file from the connected computer via [WorkspaceDownloadCoordinator]: prefers verified
+     * same-WiFi LAN direct HTTP streaming when available, and falls back to bounded 4-way concurrent
+     * chunks with strict completeness verification and same-directory atomic replacement.
      */
-    private suspend fun tryLanDirectDownload(
-        sid: String,
-        cleanPath: String,
-        tmp: File,
-        fileName: String,
-        startedAt: Long,
-        downloadEpoch: Long,
-        hostId: String?,
-        linkEpoch: Long,
-    ): Boolean {
-        if (!_state.value.hostCapabilities.hasHostOps) return false
-        val rawText = try {
-            kotlinx.coroutines.withTimeoutOrNull(2_200L) {
-                api.execute(sid, "/dsh-host lan-ticket $cleanPath")
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            return false
-        }
-        val raw = rawText?.trim().orEmpty()
-        val ticket = LanTicket.parse(raw) ?: return false
-
-        for (urlStr in ticket.urls) {
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            val ok = try {
-                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 1_200
-                    readTimeout = 15_000
-                    requestMethod = "GET"
-                    instanceFollowRedirects = false
-                    setRequestProperty("Accept-Encoding", "identity")
-                }
-                try {
-                    val statusCode = conn.responseCode
-                    val contentLength = parseContentLengthHeader(conn)
-                    val validation = LanDownloadValidator.validateResponse(
-                        statusCode = statusCode,
-                        ticketSize = ticket.expectedSize,
-                        contentLengthHeader = contentLength,
-                        contentEncoding = conn.contentEncoding,
-                    )
-                    if (!validation.accepted || validation.expectedLength == null) {
-                        false
-                    } else {
-                        val expectedLen = validation.expectedLength
-                        var received = 0L
-                        var lastUiMs = 0L
-                        var exceeded = false
-                        conn.inputStream.use { input ->
-                            FileOutputStream(tmp).use { fos ->
-                                val buf = ByteArray(64 * 1024)
-                                while (true) {
-                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                                    val n = input.read(buf)
-                                    if (n < 0) break
-                                    if (n == 0) continue
-                                    if (n.toLong() > expectedLen - received) {
-                                        exceeded = true
-                                        break
-                                    }
-                                    fos.write(buf, 0, n)
-                                    received += n
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastUiMs >= 100L || received >= expectedLen) {
-                                        lastUiMs = now
-                                        val elapsed = (now - startedAt).coerceAtLeast(1L)
-                                        val bps = (received * 1000L) / elapsed
-                                        _state.update { s ->
-                                            if (isDownloadCurrent(downloadEpoch, hostId, linkEpoch)) {
-                                                s.copy(download = FileDownload(fileName, received, expectedLen, bps, lanDirect = true))
-                                            } else {
-                                                s
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        !exceeded && LanDownloadValidator.verifyReceivedLength(received, expectedLen) &&
-                            tmp.exists() && tmp.length() == received
-                    }
-                } finally {
-                    conn.disconnect()
-                }
-            } catch (ce: CancellationException) {
-                if (tmp.exists()) tmp.delete()
-                throw ce
-            } catch (_: Throwable) {
-                false
-            }
-            if (ok) return true
-            if (tmp.exists()) tmp.delete()
-        }
-        return false
-    }
-
-    /**
-     * Pulls any file from the connected computer: prefers verified same-WiFi LAN direct HTTP
-     * streaming when available, and falls back to bounded 4-way concurrent relay chunks with
-     * strict completeness verification and same-directory atomic replacement.
-     */
-    fun downloadAndOpen(rawPath: String, asTheme: Boolean = false, external: Boolean = false) {
+    fun downloadAndOpen(
+        rawPath: String,
+        asTheme: Boolean = false,
+        external: Boolean = false,
+        postAction: DownloadPostAction = DownloadPostAction.Default,
+    ) {
         val currentSid = _state.value.chat?.sessionId ?: return
+        val startSessionEpoch = activeSessionEpoch
         val startHostId = approvals.currentHostId()
         val startLinkEpoch = approvals.currentLinkEpoch()
         val clean = rawPath.trim()
@@ -4930,11 +5189,19 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             .let { runCatching { Uri.decode(it) }.getOrDefault(it) }
         if (clean.isBlank()) return
         val fileName = clean.substringAfterLast('/').ifBlank { "download.bin" }
+        if (postAction == DownloadPostAction.Default && !asTheme && !external && isOfficePath(clean)) {
+            _state.update { it.copy(officePreview = fileName to clean) }
+            return
+        }
 
         // Invalidate and cancel any previous in-flight download so old jobs cannot race or hijack UI.
         val myEpoch = synchronized(downloadCommitLock) {
             activeDownloadIsWorkspace = true
-            downloadEpochSeq.incrementAndGet()
+            val next = downloadEpochSeq.incrementAndGet()
+            activeWorkspaceDownloadEpoch = next
+            activeWorkspaceDownloadHostId = startHostId
+            activeWorkspaceDownloadLinkEpoch = startLinkEpoch
+            next
         }
         downloadJob?.cancel()
         downloadJob = viewModelScope.launch {
@@ -4947,163 +5214,39 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             val startedAt = System.currentTimeMillis()
             _state.update { s ->
                 if (isDownloadCurrent(myEpoch, startHostId, startLinkEpoch)) {
-                    s.copy(download = FileDownload(fileName, 0L, null, 0L), updateVerifying = false)
+                    s.copy(
+                        download = FileDownload(fileName, 0L, null, 0L, route = DownloadRoute.Probing),
+                        updateVerifying = false,
+                    )
                 } else {
                     s
                 }
             }
+            if (lanCoordinator.isWifi && !lanCoordinator.isActive) {
+                lanCoordinator.maybeUpgrade()
+            }
             try {
                 withContext(Dispatchers.IO) {
-                    val gotViaLan = tryLanDirectDownload(
-                        sid = currentSid,
-                        cleanPath = clean,
-                        tmp = tmp,
-                        fileName = fileName,
-                        startedAt = startedAt,
-                        downloadEpoch = myEpoch,
+                    workspaceDownloader.downloadToDestination(
                         hostId = startHostId,
-                        linkEpoch = startLinkEpoch,
+                        sessionId = currentSid,
+                        cleanPath = clean,
+                        fileName = fileName,
+                        tmpFile = tmp,
+                        destFile = dest,
+                        cacheBaseDir = baseDir,
+                        startedAtMs = startedAt,
+                        isCurrent = { isDownloadCurrent(myEpoch, startHostId, startLinkEpoch) },
+                        onProgress = { dl ->
+                            _state.update { s ->
+                                if (isDownloadCurrent(myEpoch, startHostId, startLinkEpoch)) {
+                                    s.copy(download = dl)
+                                } else {
+                                    s
+                                }
+                            }
+                        },
                     )
-                    if (!gotViaLan) {
-                        val chunkSize = WorkspaceDownloadEngine.DEFAULT_CHUNK_SIZE
-                        var activeSid = currentSid
-                        val firstChunk = try {
-                            api.readWorkspaceBytes(activeSid, clean, offset = 0L, length = chunkSize)
-                        } catch (e: PocketFailure) {
-                            if (e.code == "WORKSPACE_PATH_DENIED") {
-                                val altSid = findSessionCoveringPath(clean, currentSid)
-                                if (altSid != null) {
-                                    activeSid = altSid
-                                    api.readWorkspaceBytes(activeSid, clean, offset = 0L, length = chunkSize)
-                                } else {
-                                    throw PocketFailure(
-                                        e.code,
-                                        "该文件不在当前会话的工作区内，请先将「${clean.substringBeforeLast('/')}」添加为工作区后再打开",
-                                    )
-                                }
-                            } else {
-                                throw e
-                            }
-                        }
-
-                        val reusedTotal = AtomicLong(0L)
-                        val resumeSession: WorkspaceResumeSession? = resumeStore.openSession(
-                            WorkspaceResumeKeyInput(
-                                hostId = startHostId,
-                                activeSessionId = activeSid,
-                                path = clean,
-                                fileVersion = firstChunk.version,
-                                totalBytes = firstChunk.totalBytes,
-                                chunkSize = chunkSize,
-                                firstChunkBytes = firstChunk.bytes,
-                            ),
-                        )
-                        try {
-                            var lastUiMs = 0L
-                            val updateProgress: (Long, Long?) -> Unit = { got, totalBytes ->
-                                val now = System.currentTimeMillis()
-                                if (now - lastUiMs >= 60L || (totalBytes != null && got >= totalBytes)) {
-                                    lastUiMs = now
-                                    val elapsedMs = (now - startedAt).coerceAtLeast(1L)
-                                    val reused = reusedTotal.get()
-                                    val netBytes = (got - reused).coerceAtLeast(0L)
-                                    val bps = (netBytes * 1000L) / elapsedMs
-                                    _state.update { s ->
-                                        if (isDownloadCurrent(myEpoch, startHostId, startLinkEpoch)) {
-                                            s.copy(
-                                                download = FileDownload(
-                                                    name = fileName,
-                                                    received = got,
-                                                    total = totalBytes,
-                                                    bytesPerSec = bps,
-                                                    reusedBytes = reused,
-                                                ),
-                                            )
-                                        } else {
-                                            s
-                                        }
-                                    }
-                                }
-                            }
-
-                            try {
-                                WorkspaceDownloadEngine.downloadToFile(
-                                    firstChunk = firstChunk,
-                                    tempFile = tmp,
-                                    chunkSize = chunkSize,
-                                    maxConcurrency = WorkspaceDownloadEngine.MAX_CONCURRENCY,
-                                    maxRetriesPerOffset = WorkspaceDownloadEngine.MAX_RETRIES_PER_OFFSET,
-                                    resumeSession = resumeSession,
-                                    onReusedProgress = { delta -> reusedTotal.addAndGet(delta) },
-                                    readChunk = { offset, length ->
-                                        if (!isDownloadCurrent(myEpoch, startHostId, startLinkEpoch)) {
-                                            throw CancellationException("Download superseded or host changed")
-                                        }
-                                        try {
-                                            api.readWorkspaceBytes(activeSid, clean, offset = offset, length = length)
-                                        } catch (pf: PocketFailure) {
-                                            val retryable = pf.code in TRANSIENT_DOWNLOAD_ERROR_CODES
-                                            throw DownloadIntegrityException(pf.message ?: pf.code, retryable = retryable)
-                                        }
-                                    },
-                                    onProgress = updateProgress,
-                                )
-                            } catch (di: DownloadIntegrityException) {
-                                if (!di.retryable && di.message?.contains("SHA-256") == true) {
-                                    resumeSession?.deleteCache()
-                                }
-                                throw di
-                            }
-
-                            // When cached segments were reused, re-verify the first chunk against the live host
-                            // before committing so a same-size replacement can never overwrite the old file.
-                            if (resumeSession != null && resumeSession.hasReusedBytes()) {
-                                val freshFirst = try {
-                                    api.readWorkspaceBytes(activeSid, clean, offset = 0L, length = firstChunk.bytes.size)
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (pf: PocketFailure) {
-                                    throw DownloadIntegrityException(pf.message ?: pf.code, retryable = false)
-                                }
-                                try {
-                                    resumeSession.verifyFreshFirstChunk(freshFirst)
-                                } catch (mismatch: DownloadIntegrityException) {
-                                    resumeSession.deleteCache()
-                                    throw mismatch
-                                }
-                            }
-
-                            // Tight non-suspending critical section: verify epoch/host and atomically move.
-                            val committed = synchronized(downloadCommitLock) {
-                                if (!isDownloadCurrent(myEpoch, startHostId, startLinkEpoch)) {
-                                    false
-                                } else {
-                                    WorkspaceDownloadEngine.commitTempFileAtomically(tmp, dest)
-                                    true
-                                }
-                            }
-                            if (!committed) {
-                                throw CancellationException("Download superseded or host changed before commit")
-                            }
-                            resumeSession?.deleteCache()
-                        } finally {
-                            resumeSession?.close()
-                        }
-                    } else {
-                        // LAN path already verified in full; atomically commit inside the short critical section.
-                        val committed = synchronized(downloadCommitLock) {
-                            if (!isDownloadCurrent(myEpoch, startHostId, startLinkEpoch)) {
-                                false
-                            } else {
-                                WorkspaceDownloadEngine.commitTempFileAtomically(tmp, dest)
-                                true
-                            }
-                        }
-                        if (!committed) {
-                            throw CancellationException("Download superseded or host changed before commit")
-                        }
-                    }
-                    pruneDownloadCache(baseDir, keep = dest)
                 }
 
                 coroutineContext.ensureActive()
@@ -5115,23 +5258,31 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         s
                     }
                 }
+                if (!isActiveSession(startSessionEpoch, currentSid)) return@launch
                 when {
+                    postAction == DownloadPostAction.QQ -> shareLocalFileToQQ(dest)
+                    postAction == DownloadPostAction.WeChat -> shareLocalFileToWeChat(dest)
+                    postAction == DownloadPostAction.Share -> shareLocalFile(dest)
+                    postAction == DownloadPostAction.External -> openLocalFile(dest)
                     asTheme -> importThemePack(Uri.fromFile(dest))
                     isImagePath(dest.name) || isSvgPath(dest.name) -> _state.update { it.copy(imagePreview = ImagePreview(dest, fileName)) }
                     isVideoPath(dest.name) -> _state.update { it.copy(videoPreview = VideoPreview(dest, fileName)) }
+                    isAudioPath(dest.name) -> _state.update { it.copy(audioPreview = AudioPreview(dest, fileName)) }
+                    isPdfPath(dest.name) -> _state.update { it.copy(pdfPreview = PdfPreview(dest, fileName)) }
                     dest.name.lowercase().endsWith(".apk") -> installApkFile(dest)
                     !external && opensInTextReader(dest.name, dest.length()) -> {
                         val full = withContext(Dispatchers.IO) { dest.readText(Charsets.UTF_8) }
                         val page = localTextPage(clean, full, dest.length(), INLINE_TEXT_PAGE_LINES)
                         _state.update { s ->
-                            if (isDownloadCurrent(myEpoch, startHostId, startLinkEpoch) && s.chat?.sessionId == currentSid) {
+                            if (isDownloadCurrent(myEpoch, startHostId, startLinkEpoch) && isActiveSession(startSessionEpoch, currentSid)) {
                                 s.copy(textPreview = TextPreview(dest, full, page))
                             } else {
                                 s
                             }
                         }
                     }
-                    else -> openLocalFile(dest)
+                    external -> openLocalFile(dest)
+                    else -> _state.update { it.copy(fileActionPreview = FileActionPreview(dest, fileName, clean)) }
                 }
             } catch (_: CancellationException) {
                 // User cancelled, host switched, or superseded by a newer download; keep old file intact.
@@ -5177,39 +5328,141 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }.onFailure { fail(it) }
     }
 
-    private fun pruneDownloadCache(dir: File, keep: File) {
-        runCatching {
-            val keepPath = keep.canonicalPath
-            val staleCutoffMs = System.currentTimeMillis() - 60L * 60_000L
-            val allFiles = mutableListOf<File>()
-            dir.walkBottomUp().forEach { f ->
-                if (f.isFile) {
-                    if (f.name.endsWith(".part")) {
-                        if (f.lastModified() < staleCutoffMs) runCatching { f.delete() }
-                    } else if (f.canonicalPath != keepPath) {
-                        allFiles.add(f)
-                    }
-                } else if (f.isDirectory && f != dir && f.listFiles().isNullOrEmpty()) {
-                    runCatching { f.delete() }
+    /** Inline chat previews: decoded images cached per computer + session + path. */
+    val chatImages = ChatImageLoader(File(app.cacheDir, "chat-images"))
+
+    fun chatImageSource(hostId: String, sessionId: String): ChatImageSource =
+        ChatImageSource(
+            hostId, sessionId, chatImages, WorkspaceDownloadEngine.DEFAULT_CHUNK_SIZE,
+            onOpen = { path -> openChatImage(hostId, sessionId, path) },
+        ) { path, offset, length ->
+            readChatImageChunk(hostId, sessionId, path, offset, length)
+        }
+
+    private fun isChatImageScope(hostId: String, sessionId: String, epoch: Long): Boolean {
+        val s = _state.value
+        return activeSessionEpoch == epoch && s.host?.deviceId == hostId && s.chat?.sessionId == sessionId
+    }
+
+    private var chatImageOpenJob: Job? = null
+
+    /**
+     * Tap on an inline preview: reuse the cached original bytes in the built-in viewer (works
+     * offline); only on a cache miss fall back to the regular manual download. The copy lives in
+     * its own downloads/chat-preview subtree (per session), never over a manual download.
+     */
+    private fun openChatImage(hostId: String, sessionId: String, path: String) {
+        val epoch = activeSessionEpoch
+        if (!isChatImageScope(hostId, sessionId, epoch)) return
+        chatImageOpenJob?.cancel()
+        chatImageOpenJob = viewModelScope.launch {
+            val opened = withContext(Dispatchers.IO) {
+                val name = path.substringAfterLast('/').substringAfterLast('\\').ifBlank { "image.png" }
+                val baseDir = File(File(app.cacheDir, "downloads"), "chat-preview")
+                val dir = File(baseDir, WorkspaceDownloadPaths.isolationKey(hostId, sessionId, "preview:" + path))
+                val dest = File(dir, WorkspaceDownloadPaths.sanitizeFileName(name))
+                val tmp = File(dir, "${dest.name}.${System.nanoTime()}.part")
+                try {
+                    dir.mkdirs()
+                    if (!chatImages.copyCachedTo(ChatImageKey(hostId, sessionId, path), tmp)) return@withContext null
+                    ensureActive()
+                    if (!isChatImageScope(hostId, sessionId, epoch)) return@withContext null
+                    WorkspaceDownloadEngine.commitTempFileAtomically(tmp, dest)
+                    WorkspaceDownloadCoordinator.pruneDownloadCache(baseDir, keep = dest)
+                    dest to name
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                } finally {
+                    if (tmp.exists()) runCatching { tmp.delete() }
                 }
             }
-            var totalBytes = keep.length()
-            allFiles.sortedByDescending { it.lastModified() }.forEachIndexed { index, f ->
-                totalBytes += f.length()
-                if (index >= 11 || totalBytes > 150L * 1024 * 1024) {
-                    runCatching { f.delete() }
-                    val parent = f.parentFile
-                    if (parent != null && parent != dir && parent.listFiles().isNullOrEmpty()) {
-                        runCatching { parent.delete() }
-                    }
-                }
+            if (!isChatImageScope(hostId, sessionId, epoch)) return@launch
+            if (opened != null) {
+                _state.update { it.copy(imagePreview = ImagePreview(opened.first, opened.second)) }
+            } else {
+                downloadAndOpen(ChatImageRefs.openTarget(path))
             }
+        }
+    }
+
+    /**
+     * Bounded read of a workspace image for an inline preview. Only valid while the same computer
+     * and session are active; it never touches download state or local files.
+     */
+    private suspend fun readChatImageChunk(
+        hostId: String,
+        sessionId: String,
+        path: String,
+        offset: Long,
+        length: Int,
+    ): WorkspaceBytesChunk {
+        val s = _state.value
+        if (s.link != Link.Online || approvals.currentHostId() != hostId) {
+            throw ChatImageException(ChatImageErrorKind.Network, "电脑未连接")
+        }
+        if (s.chat?.sessionId != sessionId) {
+            throw ChatImageException(ChatImageErrorKind.Network, "会话已切换")
+        }
+        fun failure(e: PocketFailure): ChatImageException {
+            val c = e.code.uppercase()
+            val denied = "DENIED" in c || "NOT_FOUND" in c || "NOTFOUND" in c
+            return ChatImageException(
+                if (denied) ChatImageErrorKind.Denied else ChatImageErrorKind.Network,
+                e.message ?: e.code,
+                e,
+            )
+        }
+        return try {
+            api.readWorkspaceBytes(sessionId, path, offset, length)
+        } catch (e: PocketFailure) {
+            // Automatic previews never borrow another session's permissions.
+            throw failure(e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ChatImageException) {
+            throw e
+        } catch (e: Throwable) {
+            throw ChatImageException(ChatImageErrorKind.Network, e.message ?: "读取失败", e)
         }
     }
 
     fun closeImagePreview() = _state.update { it.copy(imagePreview = null) }
 
     fun closeVideoPreview() = _state.update { it.copy(videoPreview = null) }
+
+    fun closeAudioPreview() = _state.update { it.copy(audioPreview = null) }
+
+    fun closePdfPreview() = _state.update { it.copy(pdfPreview = null) }
+
+    fun openMarkdownReader(item: FileActionPreview) {
+        if (!isMarkdownPath(item.name) || _state.value.fileActionPreview !== item) return
+        val sid = _state.value.chat?.sessionId ?: return
+        val epoch = activeSessionEpoch
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val length = item.file.length()
+                    if (length > INLINE_TEXT_MAX_BYTES) return@withContext null
+                    val full = item.file.readText(Charsets.UTF_8)
+                    TextPreview(item.file, full, localTextPage(item.path, full, length, INLINE_TEXT_PAGE_LINES))
+                }
+            }
+            if (!isActiveSession(epoch, sid) || _state.value.fileActionPreview !== item) return@launch
+            val preview = result.getOrElse {
+                if (it !is CancellationException) fail(it)
+                return@launch
+            }
+            if (preview == null) {
+                toast("超过 2 MB 的文档请用其他应用打开")
+            } else {
+                _state.update { it.copy(fileActionPreview = null, textPreview = preview) }
+            }
+        }
+    }
+
+    fun closeFileActionPreview() = _state.update { it.copy(fileActionPreview = null) }
 
     fun closeTextPreview() = _state.update { it.copy(textPreview = null) }
 
@@ -5241,10 +5494,60 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = guessMimeType(file.name)
                 putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(file.name, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            app.startActivity(Intent.createChooser(intent, "分享 ${file.name}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val chooser = Intent.createChooser(intent, "分享 ${file.name}").apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            app.startActivity(chooser)
         }.onFailure { fail(it) }
+    }
+
+    fun shareLocalFileToWeChat(file: File) {
+        val uri = runCatching {
+            FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
+        }.onFailure { fail(it) }.getOrNull() ?: return
+        val mime = guessMimeType(file.name)
+        val baseIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(file.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val directWeChat = Intent(baseIntent).apply {
+            setClassName("com.tencent.mm", "com.tencent.mm.ui.tools.ShareImgUI")
+        }
+        if (runCatching { app.startActivity(directWeChat) }.isSuccess) return
+        val pkgWeChat = Intent(baseIntent).apply {
+            setPackage("com.tencent.mm")
+        }
+        if (runCatching { app.startActivity(pkgWeChat) }.isSuccess) return
+        toast("未检测到微信或无法直达，已打开系统分享")
+        shareLocalFile(file)
+    }
+
+    fun shareLocalFileToQQ(file: File) {
+        val uri = runCatching {
+            FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
+        }.onFailure { fail(it) }.getOrNull() ?: return
+        val mime = guessMimeType(file.name)
+        val baseIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(file.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val directQQ = Intent(baseIntent).apply {
+            setClassName("com.tencent.mobileqq", "com.tencent.mobileqq.activity.JumpActivity")
+        }
+        if (runCatching { app.startActivity(directQQ) }.isSuccess) return
+        val pkgQQ = Intent(baseIntent).apply {
+            setPackage("com.tencent.mobileqq")
+        }
+        if (runCatching { app.startActivity(pkgQQ) }.isSuccess) return
+        toast("未检测到 QQ 或无法直达，已打开系统分享")
+        shareLocalFile(file)
     }
 
     fun loadMoreFileLines() {
@@ -5282,27 +5585,181 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 title = engine.projections.title ?: it.title,
             )
         }
+        updateLatestReply(id)
         syncLiveProgressNotification(force = !engine.running)
     }
 
-    fun send(text: String, images: List<ImageAttachment>, steer: Boolean = false) {
-        val chat = _state.value.chat ?: return
+    private fun updateLatestReply(sessionId: String) {
+        val chat = _state.value.chat?.takeIf { it.sessionId == sessionId } ?: return
+        val last = chat.rows.lastOrNull { it is ChatItem.Assistant || it is ChatItem.User || it is ChatItem.Draft }
+        val text = (last as? ChatItem.Assistant)?.takeIf { !chat.running && !chat.loading && !it.interrupted }?.text
+        val current = _state.value.latestReplies
+        if (text.isNullOrBlank()) {
+            if (sessionId in current) _state.update { it.copy(latestReplies = it.latestReplies - sessionId) }
+        } else if (current[sessionId] != text) {
+            _state.update { s ->
+                val next = LinkedHashMap(s.latestReplies)
+                next.remove(sessionId)
+                next[sessionId] = text
+                while (next.size > 30) next.remove(next.keys.first())
+                s.copy(latestReplies = next)
+            }
+        }
+    }
+
+    // ---- Command center ("待我拍板") ---------------------------------------
+
+    fun openCommandCenter() {
+        _state.update { it.copy(showCommandCenter = true) }
+        loadSessions(silent = true)
+    }
+
+    fun closeCommandCenter() = _state.update { it.copy(showCommandCenter = false) }
+
+    fun jumpToThreadFromCommandCenter(sessionId: String) {
+        closeCommandCenter()
+        openSessionById(sessionId, _state.value.host?.deviceId)
+    }
+
+    // ---- Offline outbox (weak-network reservoir) ---------------------------
+
+    private fun persistOutbox() {
+        viewModelScope.launch(Dispatchers.IO) {
+            synchronized(outboxPersistLock) { outboxFile.save(_state.value.outbox) }
+        }
+    }
+
+    /** Withdraws one waiting message; it has not been sent, so nothing else is needed. */
+    fun cancelOutboxEntry(id: String) {
+        _state.update { it.copy(outbox = OfflineOutboxStore.remove(it.outbox, id)) }
+        persistOutbox()
+    }
+
+    /**
+     * Holds a message that was typed while the link is plainly down. Only called when nothing was
+     * ever sent, so it can never duplicate a delivery.
+     */
+    private fun queueOffline(sessionId: String, text: String, images: List<ImageAttachment>, steer: Boolean): Boolean {
+        val s = _state.value
+        val hostId = s.host?.deviceId
+        if (hostId.isNullOrBlank() || s.link == Link.Online) return false
+        if (s.uploadingFile || activeUploadCount > 0 || s.stagedFiles.isNotEmpty()) {
+            toast("附件需要在线上传，离线时不能暂存，请恢复连接后再发送")
+            return false
+        }
+        val body = text.trim()
+        if (body.startsWith("/") && images.isEmpty()) {
+            toast("与电脑的连接已断开，命令需要在线执行，输入内容已保留")
+            return false
+        }
+        val entry = OutboxEntry(
+            id = java.util.UUID.randomUUID().toString(),
+            hostId = hostId,
+            sessionId = sessionId,
+            text = body,
+            images = images,
+            steer = steer,
+            createdAtMs = System.currentTimeMillis(),
+        )
+        val result = OfflineOutboxStore.enqueue(s.outbox, entry)
+        result.rejected?.let { reason ->
+            toast(
+                when (reason) {
+                    OutboxReject.FULL -> "弱网蓄水池已满（最多 ${OfflineOutboxStore.MAX_ENTRIES} 条），请恢复连接后再发送"
+                    OutboxReject.TOO_MANY_IMAGES, OutboxReject.IMAGES_TOO_LARGE -> "图片太多或太大，离线时无法暂存，请恢复连接后再发送"
+                    OutboxReject.EMPTY -> "没有可暂存的内容"
+                },
+            )
+            return false
+        }
+        _state.update { it.copy(outbox = result.entries) }
+        persistOutbox()
+        toast("已暂存，恢复网络后自动发送")
+        return true
+    }
+
+    /**
+     * Sends waiting messages of the current computer one by one, oldest first. Each entry leaves the
+     * persisted queue BEFORE its request goes out, so a crash or timeout can never send it twice.
+     * The first failure stops the run and hands that message to [FailedSendStore].
+     */
+    private fun flushOutbox() {
+        if (outboxFlushJob?.isActive == true) return
+        outboxFlushJob = viewModelScope.launch {
+            while (true) {
+                val s = _state.value
+                val hostId = s.host?.deviceId
+                if (s.link != Link.Online || hostId.isNullOrBlank()) return@launch
+                val entry = OfflineOutboxStore.next(s.outbox, hostId) ?: return@launch
+                val epoch = accountEpoch
+                _state.update { it.copy(outbox = OfflineOutboxStore.remove(it.outbox, entry.id)) }
+                persistOutbox()
+                val running = s.sessions.firstOrNull { it.id == entry.sessionId }?.running == true ||
+                    (s.chat?.sessionId == entry.sessionId && s.chat.running)
+                val result = runCatching {
+                    api.prompt(
+                        entry.sessionId,
+                        entry.text,
+                        entry.images,
+                        emptyList(),
+                        steer = entry.steer && running,
+                        requestId = java.util.UUID.randomUUID().toString(),
+                    )
+                }
+                val err = result.exceptionOrNull() ?: continue
+                if (err !is CancellationException && epoch != accountEpoch) return@launch
+                recordFailedSend(
+                    FailedSendRecord(
+                        hostId = entry.hostId,
+                        sessionId = entry.sessionId,
+                        text = entry.text,
+                        cursor = entry.text.length,
+                        images = entry.images,
+                        steer = entry.steer,
+                        outcomeUnknown = err is CancellationException ||
+                            SendFailureClassifier.isOutcomeUnknown((err as? PocketFailure)?.code),
+                        revision = ++failedSendSeq,
+                    ),
+                )
+                if (err is CancellationException) throw err
+                toast("暂存消息发送中断，已停止自动发送，请回到该会话核对原文")
+                return@launch
+            }
+        }
+    }
+
+    /**
+     * Returns true only when the message was accepted for delivery; the composer clears itself
+     * only then. A failed delivery is kept as an editable [FailedSendRecord] and never resent.
+     */
+    fun send(text: String, images: List<ImageAttachment>, steer: Boolean = false, cursor: Int = -1): Boolean {
+        val chat = _state.value.chat ?: return false
+        if (_state.value.link != Link.Online) {
+            if (queueOffline(chat.sessionId, text, images, steer)) return true
+            if (_state.value.toast == null) toast("与电脑的连接已断开，请重连后再发送，输入内容已保留")
+            return false
+        }
         if (_state.value.uploadingFile || activeUploadCount > 0) {
             toast("附件仍在上传，请等待完成后再发送")
-            return
+            return false
         }
         val body = text.trim()
         val files = _state.value.stagedFiles
-        if (body.isEmpty() && images.isEmpty() && files.isEmpty()) return
-        if (body.startsWith("/") && images.isEmpty() && files.isEmpty()) return runCommand(body)
+        if (body.isEmpty() && images.isEmpty() && files.isEmpty()) return false
+        if (body.startsWith("/") && images.isEmpty() && files.isEmpty()) {
+            runCommand(body)
+            return true
+        }
         if (images.isEmpty() && files.isEmpty() && _state.value.hostCapabilities.hasHostOps) {
             matchVoiceDisplayCommand(body)?.let { action ->
                 triggerHostDisplay(action)
-                return
+                return true
             }
         }
         val targetEpoch = activeSessionEpoch
+        val targetAccountEpoch = accountEpoch
         val targetSid = chat.sessionId
+        val targetHostId = _state.value.host?.deviceId.orEmpty()
         val localKey = "p${System.nanoTime()}"
         val requestId = java.util.UUID.randomUUID().toString()
         val isQueued = chat.running && !steer
@@ -5317,14 +5774,40 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     engine.confirmSent(requestId, localKey, queued = isQueued)
                     publish()
                 }
-                .onFailure {
-                    if (!isActiveSession(targetEpoch, targetSid)) return@onFailure
-                    engine.dropPending(localKey)
-                    _state.update { s -> s.copy(stagedFiles = files + s.stagedFiles) }
-                    publish()
-                    fail(it)
+                .onFailure { err ->
+                    if (err is CancellationException) return@onFailure
+                    // Logged out (or moved to another server) meanwhile: nothing may be written for the old account.
+                    if (targetAccountEpoch != accountEpoch) return@onFailure
+                    val sameScope = isActiveSession(targetEpoch, targetSid) &&
+                        _state.value.host?.deviceId.orEmpty() == targetHostId
+                    if (sameScope) {
+                        engine.dropPending(localKey)
+                        _state.update { s -> s.copy(stagedFiles = files + s.stagedFiles) }
+                        publish()
+                    }
+                    val record = FailedSendRecord(
+                        hostId = targetHostId,
+                        sessionId = targetSid,
+                        text = text,
+                        cursor = if (cursor in 0..text.length) cursor else text.length,
+                        images = images,
+                        steer = steer,
+                        outcomeUnknown = SendFailureClassifier.isOutcomeUnknown((err as? PocketFailure)?.code),
+                        droppedFileNames = if (sameScope) emptyList() else files.map { it.name },
+                        revision = ++failedSendSeq,
+                    )
+                    recordFailedSend(record)
+                    when {
+                        !sameScope -> toast("另一个会话的消息没有发出，回到该会话可找回原文")
+                        record.outcomeUnknown -> {
+                            speechAndSound.playCue(SoundCue.Error)
+                            _state.update { it.copy(error = FailedSendRestore.notice(record)) }
+                        }
+                        else -> fail(err)
+                    }
                 }
         }
+        return true
     }
 
     /**
@@ -5402,11 +5885,29 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun runCommand(line: String) {
         val id = _state.value.chat?.sessionId ?: return
-        launchSafe {
-            val out = api.execute(id, line)
-            val display = TextLocalization.localizeCommandOutput(out, line)
-            toast(display ?: "已执行 ${line.substringBefore(' ')}")
-            refreshProjections(id)
+        val targetEpoch = activeSessionEpoch
+        val localKey = "lcmd:${System.nanoTime()}"
+        engine.addLocalCommand(localKey, line)
+        publish()
+        viewModelScope.launch {
+            runCatching { api.execute(id, line) }
+                .onSuccess { out ->
+                    val display = TextLocalization.localizeCommandOutput(out, line)
+                    if (isActiveSession(targetEpoch, id)) {
+                        engine.finishLocalCommand(localKey, line, display, failed = false)
+                        publish()
+                    }
+                    toast(display?.lineSequence()?.firstOrNull()?.take(48) ?: "已执行 ${line.substringBefore(' ')}")
+                    refreshProjections(id)
+                }
+                .onFailure { err ->
+                    val msg = TextLocalization.localizeThrowable(err, "命令执行失败")
+                    if (isActiveSession(targetEpoch, id)) {
+                        engine.finishLocalCommand(localKey, line, msg, failed = true)
+                        publish()
+                    }
+                    fail(err)
+                }
         }
     }
 
@@ -5418,45 +5919,28 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     fun selectModel(choice: ModelChoice) {
         val id = _state.value.chat?.sessionId ?: return
         launchSafe {
-            api.selectModel(id, choice)
-            refreshProjections(id)
-            toast("已切换到 ${_state.value.catalog?.find(choice)?.name ?: choice.model}")
+            toast(sessionSettings.selectModel(id, choice, _state.value.catalog))
         }
     }
 
     fun setPermission(preset: PermissionPreset) {
         val id = _state.value.chat?.sessionId ?: return
         launchSafe {
-            api.execute(id, "/permission ${preset.value}")
-            refreshProjections(id)
-            val (label, _) = TextLocalization.localizePermissionPreset(preset.value, preset.name, preset.description)
-            toast("权限模式：$label")
+            toast(sessionSettings.applyPermissionPreset(id, preset))
         }
     }
 
     fun togglePlanMode() {
         val chat = _state.value.chat ?: return
-        val next = !chat.projections.planMode
         launchSafe {
-            api.execute(chat.sessionId, if (next) "/plan" else "/plan off")
-            refreshProjections(chat.sessionId)
-            toast(if (next) "已开启 Plan 先规划模式" else "已退出 Plan 模式")
+            toast(sessionSettings.togglePlanMode(chat.sessionId, chat.projections.planMode))
         }
     }
 
     fun setSandboxMode(mode: String) {
         val id = _state.value.chat?.sessionId ?: return
-        val label = when (mode) {
-            "read-only" -> "只读沙箱"
-            "workspace-write" -> "工作区可写"
-            "danger-full-access" -> "完全访问"
-            else -> mode
-        }
         launchSafe {
-            runCatching { api.execute(id, "/sandbox $mode") }
-                .onFailure { api.execute(id, "/permission $mode") }
-            refreshProjections(id)
-            toast("沙箱模式：$label")
+            toast(sessionSettings.applyPermissionMode(id, mode))
         }
     }
 
@@ -5754,6 +6238,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val host = _state.value.host ?: return
         if (!immediate && _state.value.link != Link.Online) return
         val localizedReason = TextLocalization.localizeDisconnectReason(reason)
+        loadEarlierGate.invalidate()
+        loadEarlierJob?.cancel()
+        loadEarlierJob = null
+        _state.value.chat?.sessionId?.let { sid -> updateChat(sid) { it.copy(loadingMore = false) } }
         followStream = null
         workspaceStream = null
         jobsStream = null
@@ -5938,11 +6426,16 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun registerNetworkMonitor() {
         val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
+        runCatching {
+            val activeCaps = cm.getNetworkCapabilities(cm.activeNetwork)
+            lanCoordinator.seedNetworkKind(currentTransportKind(activeCaps))
+        }
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 val caps = cm.getNetworkCapabilities(network) ?: return
                 if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return
                 val transport = currentTransportKind(caps)
+                lanCoordinator.onTransportKindChanged(transport)
                 val changed = linkLiveness.recordNetworkAndShouldProbe(network.toString(), transport, true)
                 viewModelScope.launch {
                     val s = _state.value
@@ -5959,6 +6452,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return
                 val transport = currentTransportKind(caps)
+                lanCoordinator.onTransportKindChanged(transport)
                 val changed = linkLiveness.recordNetworkAndShouldProbe(network.toString(), transport, true)
                 if (!changed) return
                 viewModelScope.launch {
@@ -6022,6 +6516,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         uploadJobs.clear()
         periodicUpdateJob?.cancel()
         updateCheckJob?.cancel()
+        lanCoordinator.dispose()
         speechAndSound.release()
         networkCallback?.let { cb ->
             runCatching { app.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }

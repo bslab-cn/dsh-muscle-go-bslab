@@ -1,10 +1,12 @@
 package com.bslab.dshmuscle.ui
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.Animatable
+import android.graphics.drawable.Drawable
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Build
@@ -99,14 +101,15 @@ fun Backdrop(content: @Composable BoxScope.() -> Unit) {
                 }
             } else {
                 val path = media.file.absolutePath
-                val drawable = remember(path) {
-                    runCatching {
-                        if (Build.VERSION.SDK_INT >= 28) {
-                            ImageDecoder.decodeDrawable(ImageDecoder.createSource(media.file))
-                        } else {
-                            null
-                        }
-                    }.getOrNull()
+                val decodedMedia by androidx.compose.runtime.produceState<Any?>(initialValue = null, key1 = path) {
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        decodeBackdropMedia(media.file)
+                    }
+                }
+                DisposableEffect(decodedMedia) {
+                    onDispose {
+                        (decodedMedia as? Animatable)?.stop()
+                    }
                 }
                 AndroidView(
                     factory = { ctx ->
@@ -115,11 +118,18 @@ fun Backdrop(content: @Composable BoxScope.() -> Unit) {
                         }
                     },
                     update = { view ->
-                        if (drawable != null) {
-                            view.setImageDrawable(drawable)
-                            if (drawable is Animatable) drawable.start()
-                        } else {
-                            runCatching { BitmapFactory.decodeFile(path) }.getOrNull()?.let { view.setImageBitmap(it) }
+                        when (val img = decodedMedia) {
+                            is Drawable -> {
+                                if (view.drawable !== img) view.setImageDrawable(img)
+                                if (img is Animatable && !img.isRunning) img.start()
+                            }
+                            is Bitmap -> {
+                                if (view.tag !== img) {
+                                    view.setImageBitmap(img)
+                                    view.tag = img
+                                }
+                            }
+                            else -> Unit
                         }
                     },
                     modifier = Modifier.fillMaxSize().alpha(media.opacity),
@@ -424,3 +434,32 @@ fun relativeTime(epochMs: Long): String {
         else -> java.text.SimpleDateFormat("M月d日", java.util.Locale.CHINA).format(java.util.Date(epochMs))
     }
 }
+
+private const val MAX_BACKDROP_EDGE = 1440
+
+/** Decodes theme backdrop images/animations off the main thread with bounded dimensions to avoid OOM/jank. */
+private fun decodeBackdropMedia(file: File): Any? = runCatching {
+    if (Build.VERSION.SDK_INT >= 28) {
+        val src = ImageDecoder.createSource(file)
+        ImageDecoder.decodeDrawable(src) { decoder, info, _ ->
+            val w = info.size.width
+            val h = info.size.height
+            val longest = maxOf(w, h)
+            if (longest > MAX_BACKDROP_EDGE && w > 0 && h > 0) {
+                val scale = MAX_BACKDROP_EDGE.toFloat() / longest.toFloat()
+                decoder.setTargetSize(
+                    (w * scale).toInt().coerceAtLeast(1),
+                    (h * scale).toInt().coerceAtLeast(1),
+                )
+            }
+        }
+    } else {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (longest / (sample * 2) >= MAX_BACKDROP_EDGE) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+    }
+}.getOrNull()

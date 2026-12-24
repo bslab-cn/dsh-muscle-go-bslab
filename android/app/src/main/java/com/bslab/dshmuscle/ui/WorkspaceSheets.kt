@@ -58,13 +58,24 @@ fun NewSessionSheet(
     workspaces: List<Workspace>,
     initialWorkspace: String?,
     presets: List<Preset>,
-    onCreate: (workspaceId: String, preset: String?) -> Unit,
+    defaultFullAccess: Boolean = false,
+    onCreate: (workspaceId: String, preset: String?, sandboxMode: String) -> Unit,
     onAddWorkspace: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val p = LocalPalette.current
     var ws by remember { mutableStateOf(workspaces.firstOrNull { it.id == initialWorkspace }?.id ?: workspaces.firstOrNull()?.id) }
     var preset by remember { mutableStateOf(presets.firstOrNull { it.isDefault }?.id) }
+    var sandboxMode by remember(defaultFullAccess) {
+        mutableStateOf(if (defaultFullAccess) "danger-full-access" else "workspace-write")
+    }
+    val sandboxOptions = remember {
+        listOf(
+            Triple("workspace-write", "工作区可写", "仅限当前工作区读写，跨文件夹访问会受限"),
+            Triple("danger-full-access", "完全访问", "不限于当前工作区，支持跨文件夹检索与读写"),
+            Triple("read-only", "只读沙箱", "仅允许读取文件，禁止修改"),
+        )
+    }
     var wsQuery by remember { mutableStateOf("") }
     val filteredWs = remember(workspaces, wsQuery) {
         if (wsQuery.isBlank()) workspaces
@@ -77,7 +88,7 @@ fun NewSessionSheet(
             Spacer(Modifier.height(6.dp))
         }
         Label("工作区")
-        LazyColumn(Modifier.heightIn(max = 280.dp)) {
+        LazyColumn(Modifier.heightIn(max = 210.dp)) {
             items(filteredWs, key = { it.id }) { w ->
                 OptionRow(w.title, shortPath(w.path), w.id == ws) { ws = w.id }
             }
@@ -113,9 +124,29 @@ fun NewSessionSheet(
                 )
             }
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(8.dp))
+        Label("权限模式")
+        FlowRow(
+            Modifier.padding(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            sandboxOptions.forEach { (mode, label, _) ->
+                Chip(label, sandboxMode == mode, { sandboxMode = mode })
+            }
+        }
+        val selectedSandboxDesc = sandboxOptions.firstOrNull { it.first == sandboxMode }?.third
+        if (!selectedSandboxDesc.isNullOrBlank()) {
+            Text(
+                selectedSandboxDesc,
+                style = MaterialTheme.typography.labelMedium,
+                color = p.muted,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+            )
+        }
+        Spacer(Modifier.height(14.dp))
         PrimaryButton("开始会话", enabled = ws != null) {
-            ws?.let { onCreate(it, preset) }
+            ws?.let { onCreate(it, preset, sandboxMode) }
             onDismiss()
         }
     }

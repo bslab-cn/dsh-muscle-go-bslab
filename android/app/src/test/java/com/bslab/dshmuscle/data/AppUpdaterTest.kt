@@ -30,6 +30,8 @@ class AppUpdaterTest {
         assertEquals(0, AppUpdater.compareSemVer("1.2", "1.2.0"))
         assertEquals(0, AppUpdater.compareSemVer("1.2.8+build.1", "1.2.8+build.2"))
 
+        assertTrue(AppUpdater.isNewerVersion("v1.2.20", "1.2.19"))
+        assertFalse(AppUpdater.isNewerVersion("v1.2.20", "1.2.20"))
         assertTrue(AppUpdater.isNewerVersion("v1.2.10", "1.2.9"))
         assertTrue(AppUpdater.isNewerVersion("1.2.8", "1.2.8-rc1"))
         assertFalse(AppUpdater.isNewerVersion("v1.2.7", "1.2.7"))

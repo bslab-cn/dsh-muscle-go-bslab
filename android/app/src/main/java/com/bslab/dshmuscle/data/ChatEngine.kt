@@ -50,6 +50,14 @@ sealed interface ChatItem {
 
     data class Outcome(override val key: String, val text: String, val error: Boolean) : ChatItem
 
+    data class Command(
+        override val key: String,
+        val commandLine: String,
+        val output: String? = null,
+        val running: Boolean = false,
+        val failed: Boolean = false,
+    ) : ChatItem
+
     data class Deliverable(override val key: String, val title: String, val path: String) : ChatItem
 }
 
@@ -118,6 +126,37 @@ class ChatEngine {
     fun dropPending(localKey: String) {
         pending.entries.removeAll { it.value == localKey }
         items.removeAll { it.key == localKey }
+    }
+
+    fun addLocalCommand(localKey: String, line: String) {
+        items += ChatItem.Command(key = localKey, commandLine = line.trim(), running = true)
+    }
+
+    fun finishLocalCommand(localKey: String, line: String, output: String?, failed: Boolean) {
+        val cleanOutput = output?.trim()?.takeIf { it.isNotEmpty() }
+        val idx = items.indexOfFirst { it.key == localKey }
+        if (idx >= 0) {
+            val cur = items[idx] as? ChatItem.Command ?: return
+            items[idx] = cur.copy(
+                output = cleanOutput ?: cur.output,
+                running = false,
+                failed = failed,
+            )
+            return
+        }
+        // If command/run already replaced the optimistic row with a durable `cmd:...` key, update it if still running or missing output.
+        val normalized = line.trim()
+        val remoteIdx = items.indexOfLast { it is ChatItem.Command && it.key.startsWith("cmd:") && it.commandLine == normalized }
+        if (remoteIdx >= 0) {
+            val cur = items[remoteIdx] as ChatItem.Command
+            if (cur.running || (cur.output.isNullOrBlank() && cleanOutput != null)) {
+                items[remoteIdx] = cur.copy(
+                    output = cur.output ?: cleanOutput,
+                    running = false,
+                    failed = cur.failed || failed,
+                )
+            }
+        }
     }
 
     private fun sameUserMessage(local: ChatItem.User, remote: ChatItem.User): Boolean {
@@ -355,6 +394,43 @@ class ChatEngine {
                 val err = data.optJSONObject("error")
                 val text = Text.of(msg?.optJSONArray("content")).ifBlank { err.str("reason") ?: err.str("code") ?: "" }
                 target[i] = (target[i] as ChatItem.Tool).copy(result = text, failed = err != null || msg?.optBoolean("isError") == true)
+            }
+            "command/run" -> {
+                if (!trackLive) return
+                val cmdId = data.str("commandId") ?: key
+                val name = data.str("name")?.trim().orEmpty()
+                if (name.isEmpty()) return
+                val args = data.str("args")?.trim()?.takeIf { it.isNotEmpty() }
+                val prefix = if (name.startsWith("/")) name else "/$name"
+                val line = if (args != null) "$prefix $args" else prefix
+                val durableKey = "cmd:$cmdId"
+                if (target.any { it.key == durableKey }) return
+                // Only adopt an explicit local slash command submitted by the user in this chat;
+                // never inject background/automatic polling commands (e.g. /agy, /omni, /quota, /dsh-host) into chat.
+                val localIdx = target.indexOfLast {
+                    it is ChatItem.Command &&
+                        it.key.startsWith("lcmd:") &&
+                        (it.commandLine == line || it.commandLine.substringBefore(' ').equals(prefix, ignoreCase = true))
+                }
+                if (localIdx >= 0) {
+                    val prev = target[localIdx] as ChatItem.Command
+                    target[localIdx] = prev.copy(key = durableKey)
+                }
+            }
+            "command/done" -> {
+                val cmdId = data.str("commandId") ?: return
+                val durableKey = "cmd:$cmdId"
+                val i = target.indexOfFirst { it.key == durableKey }
+                if (i < 0) return
+                val cur = target[i] as? ChatItem.Command ?: return
+                val kind = data.str("kind")?.lowercase()
+                val text = data.str("text")?.trim()?.takeIf { it.isNotEmpty() }
+                val localized = TextLocalization.localizeCommandOutput(text, cur.commandLine)
+                target[i] = cur.copy(
+                    output = localized ?: cur.output,
+                    running = false,
+                    failed = kind == "error",
+                )
             }
         }
     }

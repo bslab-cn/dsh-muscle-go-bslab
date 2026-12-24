@@ -371,13 +371,13 @@ class WorkspaceDownloadTest {
 
     @Test
     fun lanTicketAndResponseValidationRejectMismatchAndPartialResponses() {
-        val zeroTicket = LanTicket.parse("""{"ok":true,"size":0,"urls":["http://192.168.1.2:8080/a"]}""")
+        val zeroTicket = LanTicket.parse("""{"ok":true,"size":0,"urls":["http://192.168.1.10:8080/a"]}""")
         assertNotNull(zeroTicket)
         assertEquals(0L, zeroTicket!!.expectedSize)
 
-        assertNull(LanTicket.parse("""{"ok":true,"size":-1,"urls":["http://192.168.1.2:8080/a"]}"""))
-        assertNull(LanTicket.parse("""{"ok":true,"size":"bad","urls":["http://192.168.1.2:8080/a"]}"""))
-        assertNull(LanTicket.parse("""{"ok":false,"size":10,"urls":["http://192.168.1.2:8080/a"]}"""))
+        assertNull(LanTicket.parse("""{"ok":true,"size":-1,"urls":["http://192.168.1.10:8080/a"]}"""))
+        assertNull(LanTicket.parse("""{"ok":true,"size":"bad","urls":["http://192.168.1.10:8080/a"]}"""))
+        assertNull(LanTicket.parse("""{"ok":false,"size":10,"urls":["http://192.168.1.10:8080/a"]}"""))
 
         assertFalse(LanDownloadValidator.validateResponse(206, 100L, 50L, null).accepted)
         assertFalse(LanDownloadValidator.validateResponse(200, 100L, 100L, "gzip").accepted)
@@ -563,5 +563,86 @@ class WorkspaceDownloadTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `lan ticket detailed parser and download route formatter surface relay fallback reasons clearly`() {
+        val ok = LanTicket.parseDetailed("""{"ok":true,"urls":["http://192.168.1.10:50123/file?token=abc"],"size":1024}""")
+        assertTrue(ok is LanTicketParseResult.Ok)
+        assertEquals(1024L, (ok as LanTicketParseResult.Ok).ticket.expectedSize)
+
+        val errJson = LanTicket.parseDetailed("""{"ok":false,"error":"仅支持绝对路径文件"}""")
+        assertTrue(errJson is LanTicketParseResult.Rejected)
+        assertEquals("仅支持绝对路径文件", (errJson as LanTicketParseResult.Rejected).reason)
+
+        val unknownCmd = LanTicket.parseDetailed("unknown command: dsh-host")
+        assertTrue(unknownCmd is LanTicketParseResult.Rejected)
+        assertEquals("未检测到电脑端直连插件", (unknownCmd as LanTicketParseResult.Rejected).reason)
+
+        assertEquals(
+            "未检测到电脑端直连插件",
+            DownloadRouteFormatter.classifyTicketError(IllegalStateException("unknown command /dsh-host")),
+        )
+        assertEquals(
+            "局域网取票超时",
+            DownloadRouteFormatter.classifyTicketError(IllegalStateException("RPC timeout")),
+        )
+
+        val probingLine = DownloadRouteFormatter.formatStatsLine(
+            route = DownloadRoute.Probing,
+            fallbackReason = null,
+            lanDirect = false,
+            reusedBytes = 0L,
+            received = 0L,
+            total = null,
+            bytesPerSec = 0L,
+        )
+        assertEquals("正在探测局域网直连…", probingLine)
+
+        val lanHttpLine = DownloadRouteFormatter.formatStatsLine(
+            route = DownloadRoute.LanHttp,
+            fallbackReason = null,
+            lanDirect = true,
+            reusedBytes = 0L,
+            received = 1024L * 1024L,
+            total = 2L * 1024L * 1024L,
+            bytesPerSec = 20L * 1024L * 1024L,
+        )
+        assertTrue(lanHttpLine.startsWith("⚡ 局域网直连 · "))
+
+        val lanRpcLine = DownloadRouteFormatter.formatStatsLine(
+            route = DownloadRoute.LanRpc,
+            fallbackReason = null,
+            lanDirect = true,
+            reusedBytes = 0L,
+            received = 512L * 1024L,
+            total = 1024L * 1024L,
+            bytesPerSec = 8L * 1024L * 1024L,
+        )
+        assertTrue(lanRpcLine.startsWith("⚡ 局域网通道 · "))
+
+        val relayLine = DownloadRouteFormatter.formatStatsLine(
+            route = DownloadRoute.Relay,
+            fallbackReason = "未检测到电脑端直连插件",
+            lanDirect = false,
+            reusedBytes = 0L,
+            received = 1024L * 1024L,
+            total = 10L * 1024L * 1024L,
+            bytesPerSec = 573L * 1024L,
+        )
+        assertTrue(relayLine.startsWith("☁ 公网中继（未检测到电脑端直连插件） · "))
+
+        // App updater downloads (route == null, lanDirect == false) keep a clean stats line without relay labels.
+        val updaterLine = DownloadRouteFormatter.formatStatsLine(
+            route = null,
+            fallbackReason = null,
+            lanDirect = false,
+            reusedBytes = 0L,
+            received = 1024L * 1024L,
+            total = 6L * 1024L * 1024L,
+            bytesPerSec = 2L * 1024L * 1024L,
+        )
+        assertFalse(updaterLine.contains("公网中继"))
+        assertFalse(updaterLine.contains("局域网"))
     }
 }

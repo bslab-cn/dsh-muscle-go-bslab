@@ -3,6 +3,12 @@
 package com.bslab.dshmuscle.ui
 
 import android.net.Uri
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.runtime.collectAsState
+import com.bslab.dshmuscle.phone.PhoneControlBridge
+import com.bslab.dshmuscle.phone.PhoneControlStatus
+import com.bslab.dshmuscle.phone.PhoneControlAuditOutcome
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.AlertDialog
@@ -334,6 +340,39 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     HorizontalDivider(color = p.stroke)
 
+                    // Default permission for newly created sessions
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("新建会话默认完全访问", style = MaterialTheme.typography.bodyMedium, color = p.text)
+                            Text(
+                                "开启后新建会话自动不限于当前工作区，可跨文件夹检索与操作",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.muted,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(
+                            checked = state.defaultFullAccess,
+                            onCheckedChange = { enabled ->
+                                vm.setDefaultFullAccess(enabled)
+                                haptics?.tick()
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = p.ink,
+                                checkedTrackColor = p.accent,
+                                uncheckedThumbColor = p.muted,
+                                uncheckedTrackColor = p.cardHigh,
+                                uncheckedBorderColor = p.stroke,
+                            ),
+                        )
+                    }
+
+                    HorizontalDivider(color = p.stroke)
+
                     // Glass translucency slider
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
@@ -639,6 +678,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         Text("退出登录", color = p.danger, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
+
+                // AI remote phone control (experimental)
+                PhoneControlSection(p)
 
                 // About & open-source compliance
                 SectionHeader("关于")
@@ -1091,6 +1133,210 @@ private fun SettingActionRow(
                     .clickable(onClick = onAction)
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun PhoneControlSection(p: Palette) {
+    val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var resumeTick by remember { mutableStateOf(0) }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+            if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                resumeTick++
+                PhoneControlBridge.syncOverlayService()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    val ui by PhoneControlBridge.ui.collectAsState()
+    val a11yOn = remember(resumeTick, ui.serviceConnected) {
+        ui.serviceConnected || PhoneControlBridge.isAccessibilityEnabledInSettings(context)
+    }
+    SectionHeader("AI 远程操作手机（实验）")
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(p.card.copy(alpha = 0.9f))
+            .border(1.dp, p.stroke, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("允许电脑端 AI 控制本机", style = MaterialTheme.typography.bodyMedium, color = p.text)
+                Text(
+                    when (ui.status) {
+                        PhoneControlStatus.OFF -> "状态：未开启"
+                        PhoneControlStatus.STANDBY -> "状态：待命"
+                        PhoneControlStatus.RUNNING -> "状态：正在执行"
+                        PhoneControlStatus.STOPPED -> "状态：已急停（重新打开开关可恢复）"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.muted,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Switch(
+                checked = ui.enabled,
+                onCheckedChange = { PhoneControlBridge.setEnabled(it) },
+                colors = SwitchDefaults.colors(checkedThumbColor = p.ink, checkedTrackColor = p.accent),
+            )
+        }
+        HorizontalDivider(color = p.stroke)
+        PhoneOverlayToggleRow(p, ui.overlayEnabled)
+        HorizontalDivider(color = p.stroke)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (a11yOn) "无障碍服务：已连接" else "无障碍服务：未开启",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (a11yOn) p.text else p.muted,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(onClick = {
+                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }) { Text("前往开启无障碍") }
+        }
+        OutlinedButton(
+            onClick = { PhoneControlBridge.emergencyStop("user") },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("急停") }
+        HorizontalDivider(color = p.stroke)
+        PhoneControlSelfCheck(p, a11yOn, ui.status, resumeTick)
+        HorizontalDivider(color = p.stroke)
+        PhoneControlAuditList(p)
+        Text(
+            "支付、转账、删除、卸载与系统权限操作需要你在手机上手动确认（30 秒未确认自动拒绝）；微信与企微、钉钉、飞书、QQ、WPS 里的普通「发送」已放行，但微信转账、红包、支付仍会拦截。密码输入框内容不会上传。",
+            style = MaterialTheme.typography.labelMedium,
+            color = p.muted,
+        )
+    }
+}
+
+private fun openOverlayPermissionSettings(context: android.content.Context) {
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
+}
+
+@Composable
+private fun PhoneOverlayToggleRow(p: Palette, enabled: Boolean) {
+    val context = LocalContext.current
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("全局悬浮语音球（按住说话松手直发）", style = MaterialTheme.typography.bodyMedium, color = p.text)
+            Text("在任意应用上按住圆球说话，松手自动识别并发给电脑端 AI", style = MaterialTheme.typography.labelMedium, color = p.muted)
+        }
+        Spacer(Modifier.width(10.dp))
+        Switch(
+            checked = enabled,
+            onCheckedChange = {
+                PhoneControlBridge.setOverlayEnabled(it)
+                if (it && !Settings.canDrawOverlays(context)) openOverlayPermissionSettings(context)
+            },
+            colors = SwitchDefaults.colors(checkedThumbColor = p.ink, checkedTrackColor = p.accent),
+        )
+    }
+}
+
+@Composable
+private fun SelfCheckLamp(p: Palette, ok: Boolean, label: String, state: String, onClick: (() -> Unit)? = null) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
+            .padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(10.dp).clip(CircleShape).background(if (ok) p.mint else p.amber))
+        Spacer(Modifier.width(8.dp))
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = p.text, modifier = Modifier.weight(1f))
+        Text(state, style = MaterialTheme.typography.labelMedium, color = if (ok) p.muted else p.amber)
+    }
+}
+
+@Composable
+private fun PhoneControlSelfCheck(p: Palette, a11yOn: Boolean, status: PhoneControlStatus, resumeTick: Int) {
+    val context = LocalContext.current
+    val pm = context.getSystemService(android.os.PowerManager::class.java)
+    val batteryOk = remember(resumeTick) { pm?.isIgnoringBatteryOptimizations(context.packageName) == true }
+    val notifOk = remember(resumeTick) { androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled() }
+    val overlayOk = remember(resumeTick) { Settings.canDrawOverlays(context) }
+    val switchOk = status == PhoneControlStatus.STANDBY || status == PhoneControlStatus.RUNNING
+    Column(Modifier.fillMaxWidth()) {
+        Text("五灯自检", style = MaterialTheme.typography.labelMedium, color = p.muted)
+        SelfCheckLamp(p, a11yOn, "无障碍服务", if (a11yOn) "已开启" else "未开启") {
+            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        SelfCheckLamp(p, batteryOk, "电池保活", if (batteryOk) "已忽略电池优化" else "建议加白名单（点击设置）") {
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+        SelfCheckLamp(p, notifOk, "通知权限", if (notifOk) "已开启" else "未开启")
+        SelfCheckLamp(p, overlayOk, "悬浮窗权限", if (overlayOk) "已开启" else "未开启（点击设置）") {
+            openOverlayPermissionSettings(context)
+        }
+        SelfCheckLamp(
+            p, switchOk, "控机开关",
+            when (status) {
+                PhoneControlStatus.STANDBY -> "待命"
+                PhoneControlStatus.RUNNING -> "运行中"
+                PhoneControlStatus.STOPPED -> "已急停"
+                PhoneControlStatus.OFF -> "未开启"
+            },
+        )
+    }
+}
+
+@Composable
+private fun PhoneControlAuditList(p: Palette) {
+    val entries by PhoneControlBridge.auditEntries.collectAsState()
+    var expanded by remember { mutableStateOf(false) }
+    val fmt = remember { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }, verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "最近操作记录（最多 20 条）${if (entries.isEmpty()) "" else " · ${entries.size}"}",
+                style = MaterialTheme.typography.bodyMedium, color = p.text, modifier = Modifier.weight(1f),
+            )
+            Text(if (expanded) "收起" else "展开", style = MaterialTheme.typography.labelMedium, color = p.muted)
+        }
+        if (expanded) {
+            if (entries.isEmpty()) {
+                Text("暂无控机记录", style = MaterialTheme.typography.labelMedium, color = p.muted)
+            } else {
+                entries.forEach { e ->
+                    val (label, color) = when (e.outcome) {
+                        PhoneControlAuditOutcome.ALLOWED -> "放行" to p.mint
+                        PhoneControlAuditOutcome.CONFIRMED -> "已确认" to p.accent
+                        PhoneControlAuditOutcome.DENIED -> "已拒绝" to p.danger
+                        PhoneControlAuditOutcome.FAILED -> "失败" to p.amber
+                    }
+                    val target = listOf(e.packageName, e.targetSummary).filter { it.isNotBlank() }.joinToString(" · ")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(fmt.format(java.util.Date(e.timestampMs)), style = MaterialTheme.typography.labelMedium, color = p.muted)
+                        Spacer(Modifier.width(6.dp))
+                        Text(e.action, style = MaterialTheme.typography.labelMedium, color = p.text)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            target, style = MaterialTheme.typography.labelMedium, color = p.muted,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        )
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = color)
+                    }
+                }
+            }
+            if (entries.isNotEmpty()) {
+                TextButton(onClick = { PhoneControlBridge.clearAuditLog() }) { Text("清空记录") }
+            }
         }
     }
 }

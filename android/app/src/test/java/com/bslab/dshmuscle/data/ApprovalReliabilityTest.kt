@@ -147,6 +147,19 @@ class ApprovalReliabilityTest {
             ApprovalRpcOutcome.EXPLICIT_FAILED,
             ApprovalReceiptParser.parse(JSONObject().put("kind", "rejected").put("message", "gone")).outcome,
         )
+        // `$events/result` returns `{ ok: true, value: undefined }` which unwraps to null after gateway ok check.
+        assertEquals(
+            ApprovalRpcOutcome.EXPLICIT_CONFIRMED,
+            ApprovalReceiptParser.parse(HostApi.normalizeEventsResultReceipt(null)).outcome,
+        )
+        assertEquals(
+            ApprovalRpcOutcome.EXPLICIT_CONFIRMED,
+            ApprovalReceiptParser.parse(HostApi.normalizeEventsResultReceipt(JSONObject.NULL)).outcome,
+        )
+        assertEquals(
+            ApprovalRpcOutcome.EXPLICIT_FAILED,
+            ApprovalReceiptParser.parse(HostApi.normalizeEventsResultReceipt(JSONObject().put("status", "stale"))).outcome,
+        )
     }
 
     @Test

@@ -1,0 +1,453 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { createBridge } from "./bridge-core.mjs";
+import { startBridgeServer, handlePhoneAction, apply } from "./index.js";
+import { createVoiceAgent, resolveFastRoute, compactObservation } from "./voice-agent.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dev = { model: "Pixel", sdk: 34, accessibilityEnabled: true, controlEnabled: true, emergencyStopped: false, currentPackage: "com.demo" };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test("poll returns queued command immediately", async () => {
+  const b = createBridge();
+  const p = b.enqueueCommand("act", { action: "home" }, 5000);
+  const cmd = await b.handlePoll(dev, 1000);
+  assert.equal(cmd.type, "act");
+  assert.deepEqual(cmd.payload, { action: "home" });
+  b.handleResult(cmd.id, true, { done: 1 });
+  assert.deepEqual(await p, { done: 1 });
+  b.dispose();
+});
+
+test("waiting poll is woken instantly by a new command", async () => {
+  const b = createBridge();
+  const started = Date.now();
+  const polling = b.handlePoll(dev, 15000);
+  await sleep(50);
+  const p = b.enqueueCommand("observe", {}, 5000);
+  const cmd = await polling;
+  assert.ok(Date.now() - started < 1000);
+  assert.equal(cmd.type, "observe");
+  b.handleResult(cmd.id, true, "ok");
+  await p;
+  b.dispose();
+});
+
+test("poll times out with null and records device state", async () => {
+  const b = createBridge();
+  assert.equal(b.getStatus().online, false);
+  const cmd = await b.handlePoll(dev, 80);
+  assert.equal(cmd, null);
+  const st = b.getStatus();
+  assert.equal(st.online, true);
+  assert.equal(st.device.model, "Pixel");
+  assert.equal(st.device.currentPackage, "com.demo");
+  assert.equal(st.ready, true);
+});
+
+test("poll wait is capped at 15000ms", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const b = createBridge();
+  let done = false;
+  const p = b.handlePoll(dev, 60000).then((v) => ((done = true), v));
+  t.mock.timers.tick(14999);
+  await Promise.resolve();
+  assert.equal(done, false);
+  t.mock.timers.tick(1);
+  assert.equal(await p, null);
+});
+
+test("result failure rejects, unknown id is ignored, command timeout rejects", async () => {
+  const b = createBridge();
+  const p = b.enqueueCommand("act", {}, 5000);
+  const cmd = await b.handlePoll(dev, 100);
+  assert.equal(b.handleResult("nope", true), false);
+  b.handleResult(cmd.id, false, undefined, "user denied");
+  await assert.rejects(p, /user denied/);
+  await assert.rejects(b.enqueueCommand("act", {}, 30), (e) => e.code === "timeout");
+});
+
+test("emergency stop clears queue, rejects waiters and refuses new commands", async () => {
+  const b = createBridge();
+  const p1 = b.enqueueCommand("act", { n: 1 }, 5000);
+  const p2 = b.enqueueCommand("act", { n: 2 }, 5000);
+  const first = await b.handlePoll(dev, 100); // p1 in flight, p2 queued
+  const r1 = assert.rejects(p1, (e) => e.code === "emergency_stop" || e.code === "emergency_stopped");
+  const r2 = assert.rejects(p2, /emergency stop/);
+  b.handleEmergencyStop("test");
+  await r1;
+  await r2;
+  assert.equal(b.getStatus().emergencyStopped, true);
+  assert.equal(b.getStatus().queued, 0);
+  assert.equal(b.getStatus().pending, 0);
+  await assert.rejects(b.enqueueCommand("act", {}, 100), (e) => e.code === "emergency_stopped");
+  // phone receives a stop notice on next poll, then nothing
+  const notice = await b.handlePoll(dev, 50);
+  assert.equal(notice.type, "emergency_stop");
+  assert.equal(await b.handlePoll(dev, 30), null);
+  assert.ok(first);
+  b.resume();
+  const p3 = b.enqueueCommand("act", {}, 1000);
+  const c3 = await b.handlePoll(dev, 50);
+  b.handleResult(c3.id, true, 1);
+  await p3;
+});
+
+test("phone actions via handlePhoneAction", async () => {
+  const b = createBridge();
+  const p = b.enqueueCommand("act", {}, 2000);
+  const polled = await handlePhoneAction(b, { action: "poll", device: dev, timeoutMs: 100 });
+  assert.equal(polled.ok, true);
+  assert.equal(polled.command.type, "act");
+  assert.deepEqual(await handlePhoneAction(b, { action: "result", id: polled.command.id, ok: true, data: 7 }), { ok: true });
+  assert.equal(await p, 7);
+  const st = await handlePhoneAction(b, { action: "status" });
+  assert.equal(st.online, true);
+  assert.deepEqual(await handlePhoneAction(b, { action: "emergency_stop", reason: "x" }), { ok: true });
+  assert.equal(b.getStatus().emergencyStopped, true);
+  assert.equal((await handlePhoneAction(b, { action: "bogus" })).ok, false);
+});
+
+function tmpSock() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pb-"));
+  return { dir, sock: path.join(dir, "b.sock") };
+}
+
+function httpReq(sock, method, route, body) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    const req = http.request({ socketPath: sock, path: route, method, headers: data ? { "content-type": "application/json" } : {} }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString()) }));
+    });
+    req.on("error", reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+test("unix socket HTTP end to end", async () => {
+  const { dir, sock } = tmpSock();
+  const bridge = createBridge();
+  const h = await startBridgeServer(bridge, sock);
+  try {
+    assert.equal(fs.statSync(sock).mode & 0o777, 0o600);
+    const s0 = await httpReq(sock, "GET", "/status");
+    assert.equal(s0.body.online, false);
+    const phone = (async () => {
+      const r = await handlePhoneAction(bridge, { action: "poll", device: dev, timeoutMs: 5000 });
+      await handlePhoneAction(bridge, { action: "result", id: r.command.id, ok: true, data: { clicked: true } });
+    })();
+    await sleep(30);
+    const r = await httpReq(sock, "POST", "/command", { type: "act", payload: { action: "click", x: 1, y: 2 }, timeoutMs: 3000 });
+    assert.deepEqual(r.body, { ok: true, data: { clicked: true } });
+    await phone;
+    assert.equal((await httpReq(sock, "GET", "/status")).body.device.model, "Pixel");
+    assert.equal((await httpReq(sock, "GET", "/nope")).status, 404);
+    const pending = httpReq(sock, "POST", "/command", { type: "act", payload: {}, timeoutMs: 5000 });
+    await sleep(30);
+    assert.equal((await httpReq(sock, "POST", "/emergency-stop", {})).body.ok, true);
+    const rej = await pending;
+    assert.equal(rej.body.ok, false);
+    assert.equal((await httpReq(sock, "GET", "/status")).body.emergencyStopped, true);
+  } finally {
+    bridge.dispose();
+    await h.close();
+    assert.equal(fs.existsSync(sock), false);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("plugin apply registers /phone-bridge and cleans up socket", async () => {
+  const { dir, sock } = tmpSock();
+  process.env.DSH_PHONE_BRIDGE_SOCK = sock;
+  let def;
+  let cleanup;
+  let disposed = false;
+  apply({
+    commands: { register: (d) => ((def = d), () => (disposed = true)) },
+    effect: (fn) => (cleanup = fn())
+  });
+  try {
+    assert.equal(def.name, "phone-bridge");
+    for (let i = 0; i < 50 && !fs.existsSync(sock); i++) await sleep(20);
+    assert.ok(fs.existsSync(sock));
+    const out = await def.handler({ rawInput: JSON.stringify({ action: "status" }) });
+    assert.equal(out.kind, "success");
+    assert.equal(JSON.parse(out.text).online, false);
+    const bad = await def.handler({ rawInput: "{oops" });
+    assert.equal(bad.kind, "error");
+  } finally {
+    cleanup();
+    await sleep(100);
+    assert.equal(disposed, true);
+    assert.equal(fs.existsSync(sock), false);
+    delete process.env.DSH_PHONE_BRIDGE_SOCK;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+class McpClient {
+  constructor(sock) {
+    this.proc = spawn(process.execPath, [path.join(here, "mcp-server.mjs")], {
+      env: { ...process.env, DSH_PHONE_BRIDGE_SOCK: sock },
+      stdio: ["pipe", "pipe", "inherit"]
+    });
+    this.buf = "";
+    this.waiters = new Map();
+    this.nextId = 1;
+    this.proc.stdout.on("data", (d) => {
+      this.buf += d;
+      let i;
+      while ((i = this.buf.indexOf("\n")) >= 0) {
+        const line = this.buf.slice(0, i);
+        this.buf = this.buf.slice(i + 1);
+        if (!line.trim()) continue;
+        const m = JSON.parse(line);
+        this.waiters.get(m.id)?.(m);
+        this.waiters.delete(m.id);
+      }
+    });
+  }
+  request(method, params) {
+    const id = this.nextId++;
+    return new Promise((resolve) => {
+      this.waiters.set(id, resolve);
+      this.proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+  }
+  notify(method) {
+    this.proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", method }) + "\n");
+  }
+  close() {
+    this.proc.stdin.end();
+    return new Promise((r) => this.proc.once("exit", r));
+  }
+}
+
+test("MCP server process: initialize, tools/list, tools/call", async () => {
+  const { dir, sock } = tmpSock();
+  const bridge = createBridge();
+  const h = await startBridgeServer(bridge, sock);
+  const mcp = new McpClient(sock);
+  // Fake phone: answers observe/act until stopped.
+  let running = true;
+  const seen = [];
+  const phone = (async () => {
+    while (running) {
+      const r = await handlePhoneAction(bridge, { action: "poll", device: dev, timeoutMs: 200 });
+      const c = r.command;
+      if (!c) continue;
+      seen.push(c);
+      if (c.type === "observe") {
+        await handlePhoneAction(bridge, { action: "result", id: c.id, ok: true, data: { package: "com.demo", nodes: [{ id: "n1", text: "OK" }], screenshotBase64: "/9j/AAAA" } });
+      } else if (c.type === "act" && c.payload.action === "launch_app") {
+        await handlePhoneAction(bridge, { action: "result", id: c.id, ok: false, error: "user rejected high-risk confirmation" });
+      } else if (c.type === "act") {
+        await handlePhoneAction(bridge, { action: "result", id: c.id, ok: true, data: { performed: c.payload.action } });
+      }
+    }
+  })();
+  try {
+    const init = await mcp.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+    assert.equal(init.result.serverInfo.name, "dsh-phone-bridge");
+    assert.ok(init.result.capabilities.tools);
+    mcp.notify("notifications/initialized");
+    assert.deepEqual((await mcp.request("ping")).result, {});
+
+    const list = await mcp.request("tools/list");
+    assert.deepEqual(list.result.tools.map((t) => t.name).sort(), ["phone_act", "phone_emergency_stop", "phone_observe", "phone_status"]);
+
+    await sleep(300);
+    const st = await mcp.request("tools/call", { name: "phone_status", arguments: {} });
+    const stData = JSON.parse(st.result.content[0].text);
+    assert.equal(stData.online, true);
+    assert.equal(stData.device.currentPackage, "com.demo");
+
+    const obs = await mcp.request("tools/call", { name: "phone_observe", arguments: { includeScreenshot: true, maxNodes: 50 } });
+    assert.equal(obs.result.content[0].type, "text");
+    assert.equal(JSON.parse(obs.result.content[0].text).nodes[0].id, "n1");
+    assert.equal(obs.result.content[1].type, "image");
+    assert.equal(obs.result.content[1].mimeType, "image/jpeg");
+    assert.equal(obs.result.content[1].data, "/9j/AAAA");
+    assert.equal(seen.find((c) => c.type === "observe").payload.maxNodes, 50);
+
+    const noShot = await mcp.request("tools/call", { name: "phone_observe", arguments: {} });
+    assert.equal(noShot.result.content.length, 1);
+
+    const act = await mcp.request("tools/call", { name: "phone_act", arguments: { action: "click", x: 10, y: 20 } });
+    assert.equal(act.result.isError, undefined);
+    assert.equal(JSON.parse(act.result.content[0].text).result.performed, "click");
+    const lastClick = seen.filter((c) => c.type === "act" && c.payload.action === "click").at(-1);
+    assert.equal(lastClick.payload.observeAfter, true);
+
+    const actNoObs = await mcp.request("tools/call", { name: "phone_act", arguments: { action: "back", observeAfter: false, observeDelayMs: 100, maxNodes: 60 } });
+    assert.equal(actNoObs.result.isError, undefined);
+    const lastBack = seen.filter((c) => c.type === "act" && c.payload.action === "back").at(-1);
+    assert.equal(lastBack.payload.observeAfter, false);
+    assert.equal(lastBack.payload.observeDelayMs, 100);
+    assert.equal(lastBack.payload.maxNodes, 60);
+
+    const denied = await mcp.request("tools/call", { name: "phone_act", arguments: { action: "launch_app", appName: "Pay" } });
+    assert.equal(denied.result.isError, true);
+    assert.match(denied.result.content[0].text, /user rejected/);
+
+    const unknown = await mcp.request("tools/call", { name: "nope", arguments: {} });
+    assert.ok(unknown.error);
+
+    const stop = await mcp.request("tools/call", { name: "phone_emergency_stop", arguments: {} });
+    assert.notEqual(stop.result.isError, true);
+    const after = await mcp.request("tools/call", { name: "phone_act", arguments: { action: "home" } });
+    assert.equal(after.result.isError, true);
+    assert.match(after.result.content[0].text, /emergency stop/);
+    const st2 = JSON.parse((await mcp.request("tools/call", { name: "phone_status", arguments: {} })).result.content[0].text);
+    assert.equal(st2.emergencyStopped, true);
+  } finally {
+    running = false;
+    await mcp.close();
+    await phone;
+    bridge.dispose();
+    await h.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("MCP reports a clear error when the plugin socket is missing", async () => {
+  const { dir, sock } = tmpSock();
+  const mcp = new McpClient(sock);
+  try {
+    const r = await mcp.request("tools/call", { name: "phone_status", arguments: {} });
+    assert.equal(r.result.isError, true);
+    assert.match(r.result.content[0].text, /not running/);
+  } finally {
+    await mcp.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveFastRoute strictly prefers deepseek-flash over heavier models", async () => {
+  const fakeLlm = {
+    async listProviders() {
+      return [{ id: "agy" }, { id: "deepseek" }];
+    },
+    async listModels(pid) {
+      if (pid === "agy") return [{ id: "gemini-4-neon" }, { id: "gemini-4-helium" }];
+      if (pid === "deepseek") return [{ id: "deepseek-chat" }, { id: "deepseek-flash" }];
+      return [];
+    }
+  };
+  const route = await resolveFastRoute(fakeLlm);
+  assert.deepEqual(route, { provider: "deepseek", model: "deepseek-flash" });
+});
+
+test("voice_task runs direct DeepSeek Flash loop: open Alipay then close_app without workspace session", async () => {
+  const bridge = createBridge();
+  const executed = [];
+  let stepCall = 0;
+
+  const fakeLlm = {
+    async listProviders() {
+      return [{ id: "deepseek" }];
+    },
+    async listModels() {
+      return [{ id: "deepseek-flash" }];
+    },
+    async *stream(opts) {
+      stepCall++;
+      assert.equal(opts.provider, "deepseek");
+      assert.equal(opts.model, "deepseek-flash");
+      assert.equal(opts.reasoningEffort, undefined);
+      if (stepCall === 1) {
+        yield { type: "block-start", index: 0, blockType: "tool-call" };
+        yield {
+          type: "tool-call-delta",
+          index: 0,
+          id: "tc-1",
+          name: "phone_act",
+          argumentsDelta: JSON.stringify({ action: "launch_app", appName: "支付宝" })
+        };
+        yield { type: "finish", reason: { kind: "tool-use" } };
+      } else if (stepCall === 2) {
+        yield {
+          type: "block-end",
+          index: 0,
+          block: { type: "tool-call", id: "tc-2", name: "phone_act", arguments: JSON.stringify({ action: "close_app", observeAfter: false }) }
+        };
+        yield { type: "finish", reason: { kind: "tool-use" } };
+      } else {
+        yield {
+          type: "block-end",
+          index: 0,
+          block: { type: "tool-call", id: "tc-3", name: "phone_done", arguments: JSON.stringify({ summary: "已打开并关闭支付宝" }) }
+        };
+        yield { type: "finish", reason: { kind: "tool-use" } };
+      }
+    }
+  };
+
+  const agent = createVoiceAgent({ bridge, getLlm: () => fakeLlm });
+
+  // Fake phone polling loop
+  const notified = [];
+  let running = true;
+  const phone = (async () => {
+    while (running) {
+      const polled = await handlePhoneAction(bridge, { action: "poll", device: dev, timeoutMs: 100 }, agent);
+      const c = polled.command;
+      if (!c) continue;
+      if (c.type === "notify") {
+        notified.push(c.payload);
+        await handlePhoneAction(bridge, { action: "result", id: c.id, ok: true, data: { shown: true } }, agent);
+        continue;
+      }
+      executed.push(c.payload);
+      if (c.payload.action === "launch_app") {
+        await handlePhoneAction(bridge, {
+          action: "result",
+          id: c.id,
+          ok: true,
+          data: {
+            action: "launch_app",
+            package: "com.eg.android.AlipayGphone",
+            done: true,
+            observation: { package: "com.eg.android.AlipayGphone", nodes: [{ id: "n1", text: "扫一扫", clickable: true, bounds: [0, 0, 100, 100] }] }
+          }
+        }, agent);
+      } else {
+        await handlePhoneAction(bridge, { action: "result", id: c.id, ok: true, data: { action: c.payload.action, done: true } }, agent);
+      }
+    }
+  })();
+
+  try {
+    const start = await handlePhoneAction(bridge, { action: "voice_task", text: "打开支付宝再关上", currentPackage: "com.bbk.launcher2" }, agent);
+    assert.equal(start.ok, true);
+    assert.equal(start.status, "started");
+    assert.deepEqual(start.route, { provider: "deepseek", model: "deepseek-flash" });
+
+    const finished = await agent.waitActive();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(finished.status, "done");
+    assert.equal(finished.reply, "已打开并关闭支付宝");
+    assert.equal(executed.length, 2);
+    assert.equal(executed[0].action, "launch_app");
+    assert.equal(executed[0].appName, "支付宝");
+    assert.equal(executed[0].observeDelayMs, 1500);
+    assert.equal(executed[0].maxNodes, 100);
+    assert.equal(executed[1].action, "close_app");
+    assert.equal(notified.length, 1);
+    assert.equal(notified[0].text, "已打开并关闭支付宝");
+    assert.equal(compactObservation({ package: "p", nodes: [{ id: "n1", text: "hi", clickable: true, bounds: [1, 2, 3, 4] }] }).nodes[0].f, "c");
+  } finally {
+    running = false;
+    await phone;
+    bridge.dispose();
+  }
+});

@@ -89,7 +89,7 @@ class HostApi(private val repo: PocketRepository) {
     suspend fun execute(id: String, line: String): String? {
         val value = repo.call("commands/execute", obj("agentId" to id, "line" to line, "submittedAttachments" to JSONArray())) as? JSONObject
         val result = value?.optJSONObject("result")
-        val text = result.str("text")
+        val text = result.str("text") ?: result.str("message") ?: value.str("text")
         if (result?.optString("kind") == "error") throw IllegalStateException(text ?: "命令执行失败")
         return text
     }
@@ -328,19 +328,43 @@ class HostApi(private val repo: PocketRepository) {
     }
 
     suspend fun renderOfficeToPdf(sessionId: String, path: String): ByteArray? {
-        val raw = repo.call(
-            "officeToPdf/render",
-            obj("agentId" to sessionId, "workspaceFileScopeId" to sessionId, "path" to path),
-        )
-        val b64 = when (raw) {
-            is String -> raw.takeIf { it.isNotBlank() }
-            is JSONObject -> raw.str("pdfBase64") ?: raw.str("base64") ?: raw.str("data")
+        val raw = runCatching {
+            repo.call(
+                "officeKit/render",
+                obj(
+                    "workspaceFileScopeId" to sessionId,
+                    "path" to path,
+                    "priority" to "foreground",
+                ),
+            )
+        }.getOrElse {
+            repo.call(
+                "officeToPdf/render",
+                obj("agentId" to sessionId, "workspaceFileScopeId" to sessionId, "path" to path),
+            )
+        }
+        return decodePdfBytes(raw)
+    }
+
+    private fun decodePdfBytes(raw: Any?): ByteArray? {
+        val field: Any? = when (raw) {
+            is String -> raw
+            is JSONObject -> raw.opt("data")?.takeUnless { it === JSONObject.NULL }
+                ?: raw.opt("pdfBase64")?.takeUnless { it === JSONObject.NULL }
+                ?: raw.opt("base64")?.takeUnless { it === JSONObject.NULL }
             else -> null
-        } ?: return null
-        return runCatching {
-            val clean = b64.substringAfter("base64,", b64).trim()
-            android.util.Base64.decode(clean, android.util.Base64.DEFAULT)
-        }.getOrNull()?.takeIf { it.isNotEmpty() }
+        }
+        return when (field) {
+            is String -> runCatching {
+                val clean = field.substringAfter("base64,", field).trim()
+                if (clean.isEmpty()) null else android.util.Base64.decode(clean, android.util.Base64.DEFAULT)
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
+            is org.json.JSONArray -> runCatching {
+                if (field.length() == 0) return null
+                ByteArray(field.length()) { idx -> field.getInt(idx).toByte() }
+            }.getOrNull()
+            else -> null
+        }
     }
 
     suspend fun killJob(sessionId: String, jobId: String) =
@@ -427,8 +451,10 @@ class HostApi(private val repo: PocketRepository) {
         return repo.call("settings/mutate", args) as? JSONObject
     }
 
-    suspend fun respond(clientId: String, eventId: String, outcome: JSONObject) =
-        repo.call("\$events/result", obj("clientId" to clientId, "eventId" to eventId, "outcome" to outcome))
+    suspend fun respond(clientId: String, eventId: String, outcome: JSONObject): Any {
+        val raw = repo.call("\$events/result", obj("clientId" to clientId, "eventId" to eventId, "outcome" to outcome))
+        return normalizeEventsResultReceipt(raw)
+    }
 
     fun approve(allow: Boolean) = if (allow) obj("kind" to "result", "value" to "allowed-once") else obj("kind" to "result", "value" to "rejected")
 
@@ -440,4 +466,16 @@ class HostApi(private val repo: PocketRepository) {
     )
 
     fun declineQuestion() = obj("kind" to "rejected", "error" to obj("name" to "UserQuestionError", "message" to "declined"))
+
+    companion object {
+        /**
+         * Rust `unwrap_gateway()` only returns normally when the DSH gateway envelope has
+         * `ok: true` (any `ok: false` or malformed envelope throws). For `$events/result`,
+         * DSH returns `{ ok: true, value: undefined }`, which unwraps to `null`.
+         * Restore `{ ok: true }` so downstream receipt parsing reflects the gateway's explicit confirmation,
+         * while passing any non-null payload through unchanged for strict inspection.
+         */
+        internal fun normalizeEventsResultReceipt(raw: Any?): Any =
+            if (raw == null || raw === JSONObject.NULL) JSONObject().put("ok", true) else raw
+    }
 }

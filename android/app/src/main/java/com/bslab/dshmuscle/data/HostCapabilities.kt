@@ -40,7 +40,6 @@ object HostCapabilityProber {
     private val omniCommands = setOf("omni", "omni-pool", "omni_pool")
     private val agyCommands = setOf("agy", "agy-pool", "agy_pool")
     private val speechCommands = setOf("speech", "transcribe", "asr", "stt", "voice")
-    private val officeCommands = setOf("office", "doc", "docx", "xlsx", "pdf", "preview")
 
     suspend fun probe(
         commands: List<SlashCommand>,
@@ -74,7 +73,8 @@ object HostCapabilityProber {
         val hasOmni = if (hasCommands) names.any { it in omniCommands } else true
         val hasAgy = if (hasCommands) names.any { it in agyCommands } else true
         val hasSpeech = if (hasCommands) names.any { it in speechCommands } else true
-        val hasOffice = if (hasCommands) names.any { it in officeCommands } else true
+        // officeKit/render is a built-in desktop RPC rather than a slash command.
+        val hasOffice = true
 
         return HostCapabilities(
             probed = hasCommands || freefallStatusProbe != null,

@@ -36,9 +36,12 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bslab.dshmuscle.ui.AppUpdateDialog
+import com.bslab.dshmuscle.data.isMarkdownPath
+import com.bslab.dshmuscle.ui.AudioPreviewOverlay
 import com.bslab.dshmuscle.ui.Backdrop
 import com.bslab.dshmuscle.ui.DiagnosticsSheet
 import com.bslab.dshmuscle.ui.DownloadProgressBanner
+import com.bslab.dshmuscle.ui.FileActionOverlay
 import com.bslab.dshmuscle.ui.Haptics
 import com.bslab.dshmuscle.ui.HostOpsSheet
 import com.bslab.dshmuscle.ui.HostsScreen
@@ -46,6 +49,7 @@ import com.bslab.dshmuscle.ui.ImagePreviewOverlay
 import com.bslab.dshmuscle.ui.LinkageHubSheet
 import com.bslab.dshmuscle.ui.LocalHaptics
 import com.bslab.dshmuscle.ui.LocalPalette
+import com.bslab.dshmuscle.ui.LocalPdfPreviewOverlay
 import com.bslab.dshmuscle.ui.LoginScreen
 import com.bslab.dshmuscle.ui.OfficePdfPreviewOverlay
 import com.bslab.dshmuscle.ui.PocketTheme
@@ -53,9 +57,11 @@ import com.bslab.dshmuscle.ui.QuotaUsageSheet
 import com.bslab.dshmuscle.ui.RemoteScreenOverlay
 import com.bslab.dshmuscle.ui.SettingsScreen
 import com.bslab.dshmuscle.ui.TerminalSheet
+import com.bslab.dshmuscle.ui.TextPreviewOverlay
 import com.bslab.dshmuscle.ui.TrustDialog
 import com.bslab.dshmuscle.ui.VideoPreviewOverlay
 import com.bslab.dshmuscle.ui.WorkspaceShell
+import com.bslab.dshmuscle.data.SharedIntentToken
 import com.bslab.dshmuscle.widget.MuscleWidgetProvider
 import kotlinx.coroutines.delay
 
@@ -63,11 +69,15 @@ class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
     private val notifyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
+    /** Identifies the last share handed to the view model, so a re-created activity does not deliver it again. */
+    private var handledShareToken: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handledShareToken = savedInstanceState?.getString(KEY_SHARE_TOKEN)
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 33) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        handleIncomingIntent(intent)
+        handleIncomingIntent(intent, recreated = savedInstanceState != null)
         setContent {
             val s by vm.state.collectAsStateWithLifecycle()
             val view = LocalView.current
@@ -97,9 +107,16 @@ class MainActivity : ComponentActivity() {
                                     state = s,
                                     onLogin = vm::login,
                                     initialPairing = s.pendingPairing,
-                                    onPinFingerprint = vm::rememberPairingFingerprint,
+                                    onImportPairing = vm::importPairingFromUi,
+                                    onPairingConsumed = vm::consumePendingPairing,
                                 )
-                                Screen.Hosts -> HostsScreen(s, { vm.refreshHosts() }, { vm.chooseHost(it) }, { vm.openSettings() })
+                                Screen.Hosts -> HostsScreen(
+                                    s,
+                                    { vm.refreshHosts() },
+                                    { vm.chooseHost(it) },
+                                    { vm.openSettings() },
+                                    onCancelPairingPin = vm::clearPairingExpectation,
+                                )
                                 Screen.Workspace -> WorkspaceShell(s, vm)
                             }
                         }
@@ -150,6 +167,8 @@ class MainActivity : ComponentActivity() {
                             preview = img,
                             onSaveGallery = { vm.saveImageToGallery(img.file) },
                             onOpenExternal = { vm.openLocalFile(img.file) },
+                            onShareWeChat = { vm.shareLocalFileToWeChat(img.file) },
+                            onShareQQ = { vm.shareLocalFileToQQ(img.file) },
                             onShare = { vm.shareLocalFile(img.file) },
                             onClose = vm::closeImagePreview,
                         )
@@ -160,8 +179,44 @@ class MainActivity : ComponentActivity() {
                             preview = vid,
                             onSaveGallery = { vm.saveVideoToGallery(vid.file) },
                             onOpenExternal = { vm.openLocalFile(vid.file) },
+                            onShareWeChat = { vm.shareLocalFileToWeChat(vid.file) },
+                            onShareQQ = { vm.shareLocalFileToQQ(vid.file) },
                             onShare = { vm.shareLocalFile(vid.file) },
                             onClose = vm::closeVideoPreview,
+                        )
+                    }
+                    s.audioPreview?.let { aud ->
+                        BackHandler { vm.closeAudioPreview() }
+                        AudioPreviewOverlay(
+                            preview = aud,
+                            onOpenExternal = { vm.openLocalFile(aud.file) },
+                            onShareWeChat = { vm.shareLocalFileToWeChat(aud.file) },
+                            onShareQQ = { vm.shareLocalFileToQQ(aud.file) },
+                            onShare = { vm.shareLocalFile(aud.file) },
+                            onClose = vm::closeAudioPreview,
+                        )
+                    }
+                    s.pdfPreview?.let { pdf ->
+                        BackHandler { vm.closePdfPreview() }
+                        LocalPdfPreviewOverlay(
+                            preview = pdf,
+                            onShareWeChat = { vm.shareLocalFileToWeChat(pdf.file) },
+                            onShareQQ = { vm.shareLocalFileToQQ(pdf.file) },
+                            onShare = { vm.shareLocalFile(pdf.file) },
+                            onOpenExternal = { vm.openLocalFile(pdf.file) },
+                            onClose = vm::closePdfPreview,
+                        )
+                    }
+                    s.fileActionPreview?.let { item ->
+                        BackHandler { vm.closeFileActionPreview() }
+                        FileActionOverlay(
+                            preview = item,
+                            onShareWeChat = { vm.shareLocalFileToWeChat(item.file) },
+                            onShareQQ = { vm.shareLocalFileToQQ(item.file) },
+                            onShare = { vm.shareLocalFile(item.file) },
+                            onOpenExternal = { vm.openLocalFile(item.file) },
+                            onOpenReader = if (isMarkdownPath(item.name)) ({ vm.openMarkdownReader(item) }) else null,
+                            onClose = vm::closeFileActionPreview,
                         )
                     }
                     s.officePreview?.let { (name, path) ->
@@ -170,7 +225,28 @@ class MainActivity : ComponentActivity() {
                             name = name,
                             path = path,
                             onRenderOfficePdf = vm::renderOfficePdf,
+                            onShareWeChat = { vm.downloadAndOpen(path, postAction = DownloadPostAction.WeChat) },
+                            onShareQQ = { vm.downloadAndOpen(path, postAction = DownloadPostAction.QQ) },
+                            onShare = { vm.downloadAndOpen(path, postAction = DownloadPostAction.Share) },
+                            onOpenExternal = { vm.downloadAndOpen(path, external = true) },
                             onClose = vm::closeOfficePreview,
+                        )
+                    }
+                    s.textPreview?.let { preview ->
+                        BackHandler { vm.closeTextPreview() }
+                        TextPreviewOverlay(
+                            file = preview.page,
+                            onLoadMore = vm::loadMoreTextPreview,
+                            onShareWeChat = { vm.shareLocalFileToWeChat(preview.file) },
+                            onShareQQ = { vm.shareLocalFileToQQ(preview.file) },
+                            onShare = { vm.shareLocalFile(preview.file) },
+                            onOpenExternal = { vm.openLocalFile(preview.file) },
+                            onCite = { snippet ->
+                                vm.insertIntoComposer(snippet)
+                                vm.closeWorkspaceFiles()
+                            },
+                            onCopied = { vm.notifyCopied("已复制文件内容") },
+                            onDismiss = vm::closeTextPreview,
                         )
                     }
                     s.download?.let { dl ->
@@ -224,7 +300,28 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingIntent(intent)
+        handleIncomingIntent(intent, recreated = false)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_SHARE_TOKEN, handledShareToken)
+    }
+
+    /** Marks a share as taken so rotation or another configuration change cannot insert it twice. */
+    private fun consumeShareExtras(intent: Intent) {
+        intent.action = Intent.ACTION_MAIN
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        intent.removeExtra(Intent.EXTRA_STREAM)
+    }
+
+    private fun deliverShare(intent: Intent, text: String?, uris: List<Uri>, recreated: Boolean) {
+        val token = SharedIntentToken.of(intent.action, text, uris.map { it.toString() })
+        val duplicate = recreated && token == handledShareToken
+        handledShareToken = token
+        consumeShareExtras(intent)
+        if (duplicate) return
+        vm.handleSharedContent(text, uris)
     }
 
     private fun consumeNotificationExtras(intent: Intent) {
@@ -237,7 +334,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun handleIncomingIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?, recreated: Boolean) {
         if (intent == null) return
         // MainActivity is exported; never execute approve/deny/always/interrupt actions from it.
         // Action execution is restricted to non-exported NotificationActionReceiver (API 31+)
@@ -261,6 +358,8 @@ class MainActivity : ComponentActivity() {
         }
         intent.data?.takeIf { it.scheme.equals("dshmuscle", ignoreCase = true) && it.host.equals("pair", ignoreCase = true) }?.let { uri ->
             vm.handlePairingUri(uri.toString())
+            // Taken once: a re-created activity must not import the same link again.
+            intent.data = null
         }
         intent.getStringExtra(Notifier.EXTRA_SESSION_ID)?.takeIf { it.isNotBlank() }?.let { sid ->
             val hostId = intent.getStringExtra(Notifier.EXTRA_HOST_ID)
@@ -272,22 +371,22 @@ class MainActivity : ComponentActivity() {
         }
         when (intent.action) {
             Intent.ACTION_SEND -> {
-                val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
                 val uri = if (Build.VERSION.SDK_INT >= 33) {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 } else {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
-                vm.handleSharedContent(text, listOfNotNull(uri))
+                deliverShare(intent, text, listOfNotNull(uri), recreated)
             }
             Intent.ACTION_SEND_MULTIPLE -> {
-                val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
                 val uris = if (Build.VERSION.SDK_INT >= 33) {
                     intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
                 } else {
                     intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
                 }
-                vm.handleSharedContent(text, uris)
+                deliverShare(intent, text, uris, recreated)
             }
         }
     }
@@ -300,6 +399,10 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         vm.setForeground(false)
+    }
+
+    private companion object {
+        const val KEY_SHARE_TOKEN = "dsh.handled.share.token"
     }
 }
 

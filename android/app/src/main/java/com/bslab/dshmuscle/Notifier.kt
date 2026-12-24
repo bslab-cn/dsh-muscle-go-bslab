@@ -34,6 +34,7 @@ import com.bslab.dshmuscle.data.LiveTaskUpdateOutcome
 import com.bslab.dshmuscle.data.NotificationAction
 import com.bslab.dshmuscle.data.NotificationActionDispatcher
 import com.bslab.dshmuscle.data.NotificationAlertKind
+import com.bslab.dshmuscle.data.NotificationFormatter
 import com.bslab.dshmuscle.data.NotificationPrivacyPolicy
 import com.bslab.dshmuscle.data.QuickApprovalFeedState
 import com.bslab.dshmuscle.data.QuickApprovalHandler
@@ -1149,26 +1150,33 @@ object Notifier {
             .build()
     }
 
+    private const val BRAND_NOTIFICATION_COLOR = 0xFF5B73F2.toInt()
+
     private fun applyMessageStyle(
         builder: Notification.Builder,
         senderName: String,
         messageText: String,
         replyEcho: String? = null,
+        subTag: String? = null,
     ) {
-        if (Build.VERSION.SDK_INT >= 28) {
-            val me = Person.Builder().setName("我").build()
-            val sender = Person.Builder().setName(senderName.ifBlank { "DSH 助手" }).build()
-            val now = System.currentTimeMillis()
-            val style = Notification.MessagingStyle(me)
-                .addMessage(messageText, now - if (replyEcho != null) 500L else 0L, sender)
-            if (!replyEcho.isNullOrBlank()) {
-                style.addMessage(replyEcho, now, me)
-            }
-            builder.setStyle(style)
-        } else {
-            val combined = if (!replyEcho.isNullOrBlank()) "$messageText\n我：$replyEcho" else messageText
-            builder.setStyle(Notification.BigTextStyle().bigText(combined))
+        builder.setColor(BRAND_NOTIFICATION_COLOR)
+        if (!subTag.isNullOrBlank()) {
+            builder.setSubText(subTag)
         }
+        val cleanMsg = NotificationFormatter.cleanMarkdown(messageText, maxChars = 140)
+            .ifBlank { messageText.trim().take(140) }
+        val combined = if (!replyEcho.isNullOrBlank()) {
+            "$cleanMsg\n已回复：${replyEcho.trim().take(80)}"
+        } else {
+            cleanMsg
+        }
+        builder.setContentTitle(senderName.ifBlank { "DSH 助手" })
+        builder.setContentText(cleanMsg)
+        builder.setStyle(
+            Notification.BigTextStyle()
+                .bigText(combined)
+                .setBigContentTitle(senderName.ifBlank { "DSH 助手" }),
+        )
     }
 
     private fun buildQuickPhraseAction(
@@ -1351,11 +1359,18 @@ object Notifier {
     ) {
         if (!canPost(context)) return
         val safe = NotificationPrivacyPolicy.publicSummary(kind)
-        val displayTitle = title.trim().replace(Regex("\\s+"), " ").take(48).ifBlank { safe.title }
-        val displayBody = text.trim().replace(Regex("\\s+"), " ").take(160).ifBlank { safe.body }
+        val defaultTag = when (kind) {
+            NotificationAlertKind.REPLY -> "回复完成"
+            NotificationAlertKind.APPROVAL -> "需要确认"
+            else -> "DSH"
+        }
+        val (displayTitle, subTag) = NotificationFormatter.splitTitleAndTag(title, safe.title, defaultTag)
+        val displayBody = NotificationFormatter.cleanMarkdown(text, maxChars = 140).ifBlank { safe.body }
         val id = nextId.getAndIncrement()
         val builder = Notification.Builder(context, CH_ALERT)
             .setSmallIcon(R.drawable.ic_stat)
+            .setColor(BRAND_NOTIFICATION_COLOR)
+            .setSubText(subTag)
             .setContentTitle(displayTitle)
             .setContentText(displayBody)
             .setContentIntent(
@@ -1404,6 +1419,7 @@ object Notifier {
             builder = builder,
             senderName = displayTitle,
             messageText = displayBody,
+            subTag = subTag,
         )
         runCatching {
             context.getSystemService(NotificationManager::class.java).notify(id, builder.build())

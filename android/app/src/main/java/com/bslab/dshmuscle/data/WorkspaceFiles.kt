@@ -160,6 +160,39 @@ fun isVideoPath(path: String): Boolean {
     return lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm") || lower.endsWith(".mkv") || lower.endsWith(".m4v")
 }
 
+fun isAudioPath(path: String): Boolean {
+    val lower = path.lowercase()
+    return lower.endsWith(".m4a") || lower.endsWith(".mp3") || lower.endsWith(".wav") ||
+        lower.endsWith(".aac") || lower.endsWith(".ogg") || lower.endsWith(".opus") ||
+        lower.endsWith(".flac") || lower.endsWith(".amr") || lower.endsWith(".3gp")
+}
+
+fun isPdfPath(path: String): Boolean = path.lowercase().endsWith(".pdf")
+
+private val OfficeExtensionSet = setOf("docx", "doc", "xlsx", "xls", "pptx", "ppt")
+
+fun isOfficePath(path: String): Boolean =
+    path.substringAfterLast('/').substringAfterLast('.', "").lowercase() in OfficeExtensionSet
+
+fun isMarkdownPath(path: String): Boolean {
+    val lower = path.lowercase()
+    return lower.endsWith(".md") || lower.endsWith(".markdown")
+}
+
+/** Preview family of a file; every family except [Other] gets WeChat / QQ / system-share actions. */
+enum class FileKind { Image, Video, Audio, Pdf, Office, Markdown, Text, Other }
+
+fun fileKindOf(path: String): FileKind = when {
+    isImagePath(path) || isSvgPath(path) -> FileKind.Image
+    isVideoPath(path) -> FileKind.Video
+    isAudioPath(path) -> FileKind.Audio
+    isPdfPath(path) -> FileKind.Pdf
+    isOfficePath(path) -> FileKind.Office
+    isMarkdownPath(path) -> FileKind.Markdown
+    isLikelyTextPath(path) -> FileKind.Text
+    else -> FileKind.Other
+}
+
 fun isLikelyTextPath(path: String): Boolean {
     val lower = path.lowercase()
     val exts = listOf(
@@ -173,11 +206,13 @@ fun isLikelyTextPath(path: String): Boolean {
 const val INLINE_TEXT_MAX_BYTES = 2L * 1024 * 1024
 const val INLINE_TEXT_PAGE_LINES = 400
 
-/** Downloaded files that open in the built-in reader. HTML and CSV stay with external apps. */
+/** Downloaded files that open in the built-in reader. Markdown, HTML, CSV and SVG stay out of auto-open. */
 fun opensInTextReader(path: String, bytes: Long): Boolean {
     val name = path.substringAfterLast('/').lowercase()
     if (bytes > INLINE_TEXT_MAX_BYTES || !name.contains('.')) return false
-    if (name.endsWith(".html") || name.endsWith(".csv") || name.endsWith(".svg")) return false
+    if (name.endsWith(".html") || name.endsWith(".csv") || name.endsWith(".svg") ||
+        name.endsWith(".md") || name.endsWith(".markdown")
+    ) return false
     return isLikelyTextPath(name)
 }
 
@@ -219,8 +254,11 @@ fun guessMimeType(name: String): String {
         lower.endsWith(".gif") -> "image/gif"
         lower.endsWith(".svg") -> "image/svg+xml"
         lower.endsWith(".zip") -> "application/zip"
+        lower.endsWith(".doc") -> "application/msword"
         lower.endsWith(".docx") -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        lower.endsWith(".xls") -> "application/vnd.ms-excel"
         lower.endsWith(".xlsx") -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        lower.endsWith(".ppt") -> "application/vnd.ms-powerpoint"
         lower.endsWith(".pptx") -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
         lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".log") -> "text/plain"
         else -> "*/*"

@@ -1,0 +1,99 @@
+package com.bslab.dshmuscle.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CommandCenterModelTest {
+    private fun row(id: String, title: String, updated: Long, running: Boolean = false) =
+        SessionRow(id, title, updated, running, null, null)
+
+    private val choiceText = "怎么推进？\n\n- [1] (推荐) 先做方案A\n- [2] 做方案B\n- [3] 暂缓\n"
+
+    @Test
+    fun emptyInputGivesEmptySnapshot() {
+        val snap = CommandCenterModel.build(emptyList(), emptyList(), emptyMap())
+        assertTrue(snap.isEmpty)
+        assertEquals(0, snap.pendingActionCount)
+    }
+
+    @Test
+    fun collectsThreeKindsAndCountsOnlyPendingActions() {
+        val sessions = listOf(
+            row("a", "审批线程", 10, running = true),
+            row("b", "拍板线程", 20),
+            row("c", "运行线程", 30, running = true),
+        )
+        val requests = listOf<HostRequest>(HostRequest.Approval("e1", "a", "Bash", "运行 ls"))
+        val snap = CommandCenterModel.build(requests, sessions, mapOf("b" to choiceText))
+        assertEquals(1, snap.approvals.size)
+        assertEquals("审批线程", snap.approvals[0].threadTitle)
+        assertEquals("Bash", snap.approvals[0].tool)
+        assertEquals("运行 ls", snap.approvals[0].reason)
+        assertEquals(1, snap.choices.size)
+        assertEquals("拍板线程", snap.choices[0].threadTitle)
+        assertEquals(3, snap.choices[0].optionCount)
+        assertTrue(snap.choices[0].options.first().startsWith("[1]"))
+        assertEquals(listOf("c"), snap.running.map { it.sessionId })
+        assertEquals(2, snap.pendingActionCount)
+    }
+
+    @Test
+    fun runningThreadIsNotOfferedAsChoiceAndNoDuplicates() {
+        val sessions = listOf(row("a", "A", 1, running = true), row("b", "B", 2))
+        val snap = CommandCenterModel.build(
+            requests = listOf(HostRequest.Approval("e1", "b", "Edit", "改文件")),
+            sessions = sessions,
+            latestReplies = mapOf("a" to choiceText, "b" to choiceText),
+        )
+        assertTrue(snap.choices.isEmpty())
+        assertEquals(listOf("b"), snap.approvals.map { it.sessionId })
+        assertEquals(listOf("a"), snap.running.map { it.sessionId })
+    }
+
+    @Test
+    fun repliesWithoutChoicesAreIgnored() {
+        val snap = CommandCenterModel.build(emptyList(), listOf(row("a", "A", 1)), mapOf("a" to "已完成，没有选项。"))
+        assertTrue(snap.choices.isEmpty())
+        assertEquals(0, snap.pendingActionCount)
+    }
+
+    @Test
+    fun choicesAndRunningAreNewestFirst() {
+        val sessions = listOf(
+            row("old", "旧", 1), row("new", "新", 9),
+            row("r1", "跑1", 5, running = true), row("r2", "跑2", 8, running = true),
+        )
+        val snap = CommandCenterModel.build(
+            emptyList(), sessions, mapOf("old" to choiceText, "new" to choiceText),
+        )
+        assertEquals(listOf("new", "old"), snap.choices.map { it.sessionId })
+        assertEquals(listOf("r2", "r1"), snap.running.map { it.sessionId })
+    }
+
+    @Test
+    fun currentChatUsesLiveTitleAndRunningFlag() {
+        val snap = CommandCenterModel.build(
+            requests = emptyList(),
+            sessions = emptyList(),
+            latestReplies = emptyMap(),
+            currentSessionId = "cur",
+            currentTitle = "当前会话",
+            currentRunning = true,
+        )
+        assertEquals(listOf("当前会话"), snap.running.map { it.threadTitle })
+        assertEquals(0, snap.pendingActionCount)
+    }
+
+    @Test
+    fun approvalsKeepRequestOrder() {
+        val requests = listOf<HostRequest>(
+            HostRequest.Approval("e1", "a", "T1", "r1"),
+            HostRequest.Ask("q", "a", emptyList()),
+            HostRequest.Approval("e2", "b", "T2", "r2"),
+        )
+        val snap = CommandCenterModel.build(requests, emptyList(), emptyMap())
+        assertEquals(listOf("e1", "e2"), snap.approvals.map { it.request.eventId })
+        assertEquals(2, snap.pendingActionCount)
+    }
+}

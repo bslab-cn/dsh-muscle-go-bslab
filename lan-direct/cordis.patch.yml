@@ -1,0 +1,6 @@
+# dsh-lan-direct bundle patch
+- insert:
+    - id: lan-direct
+      name: "dsh-lan-direct"
+      config:
+        enabled: true

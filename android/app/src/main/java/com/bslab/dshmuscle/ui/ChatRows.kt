@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -58,6 +59,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bslab.dshmuscle.data.ChatItem
+import com.bslab.dshmuscle.data.ChatHtmlRefs
+import com.bslab.dshmuscle.data.ChatImageRefs
 import com.bslab.dshmuscle.data.HostRequest
 import com.bslab.dshmuscle.data.NumberedChoicesParser
 import com.bslab.dshmuscle.data.TodoItem
@@ -82,6 +85,8 @@ fun ChatRow(
     speakingKey: String? = null,
     onCopied: () -> Unit = {},
     onQuote: (String) -> Unit = {},
+    onQuoteSelection: (String) -> Unit = {},
+    onSelectionHold: (Boolean) -> Unit = {},
     onOpenFile: (String) -> Unit = {},
     onToggleSpeak: (String, String) -> Unit = { _, _ -> },
     onExportCard: (String) -> Unit = {},
@@ -98,6 +103,8 @@ fun ChatRow(
             telemetry = if (conciseMode) null else item.telemetry,
             onCopied = onCopied,
             onQuote = onQuote,
+            onQuoteSelection = onQuoteSelection,
+            onSelectionHold = onSelectionHold,
             onOpenFile = onOpenFile,
             onToggleSpeak = { onToggleSpeak(item.key, item.text) },
             onExportCard = { onExportCard(item.text) },
@@ -112,12 +119,23 @@ fun ChatRow(
             streamFirstTokenAtMs = item.firstTokenAtMs,
             streamEstTokens = item.estimatedOutputTokens,
             onCopied = onCopied,
+            onQuoteSelection = onQuoteSelection,
+            onSelectionHold = onSelectionHold,
             onOpenFile = onOpenFile,
             onTranslateReasoning = onTranslateReasoning,
         )
         is ChatItem.Tool -> ToolCard(item)
         is ChatItem.Outcome -> OutcomeNote(item)
-        is ChatItem.Deliverable -> DeliverableCard(item, onOpenFile)
+        is ChatItem.Command -> CommandCard(item, onCopied = onCopied, onOpenFile = onOpenFile)
+        is ChatItem.Deliverable -> {
+            val htmlRef = if (LocalChatHtml.current != null) ChatHtmlRefs.deliverableRef(item) else null
+            val imageRef = if (LocalChatImages.current != null) ChatImageRefs.imageDeliverableRef(item) else null
+            when {
+                htmlRef != null -> ChatHtmlCard(htmlRef.path, htmlRef.label, item.key) { onOpenFile(item.path) }
+                imageRef != null -> ChatImageBubble(listOf(imageRef))
+                else -> DeliverableCard(item, onOpenFile)
+            }
+        }
     }
 }
 
@@ -237,6 +255,8 @@ private fun AssistantBubble(
     streamEstTokens: Int = 0,
     onCopied: () -> Unit = {},
     onQuote: (String) -> Unit = {},
+    onQuoteSelection: (String) -> Unit = {},
+    onSelectionHold: (Boolean) -> Unit = {},
     onOpenFile: (String) -> Unit = {},
     onToggleSpeak: () -> Unit = {},
     onExportCard: () -> Unit = {},
@@ -246,6 +266,10 @@ private fun AssistantBubble(
     val glass = LocalGlassStyle.current
     val haptics = LocalHaptics.current
     val clipboard = LocalClipboardManager.current
+    // 选字期间固定流式正文快照，避免文本增长/重排让选区错位；结束后恢复最新文本。
+    val latestText by rememberUpdatedState(text)
+    var frozenText by remember { mutableStateOf<String?>(null) }
+    val shownText = if (streaming) frozenText ?: text else text
     // Pure reasoning block (streaming or completed): render directly as a clean single scrolling box without double borders.
     if (text.isBlank() && reasoning.isNotBlank() && !interrupted) {
         ReasoningBox(
@@ -267,19 +291,6 @@ private fun AssistantBubble(
                 if (streaming) it.border(1.dp, p.accent.copy(alpha = 0.35f), BubbleBot)
                 else it.border(1.dp, glass.glassBorderBrush(p), BubbleBot)
             }
-            .let {
-                if (!streaming && text.isNotBlank()) {
-                    it.combinedClickable(
-                        onClick = {},
-                        onLongClick = {
-                            haptics?.click()
-                            onQuote(text)
-                        },
-                    )
-                } else {
-                    it
-                }
-            }
             .animateContentSize()
             .padding(11.dp),
     ) {
@@ -294,8 +305,26 @@ private fun AssistantBubble(
             )
             if (text.isNotEmpty()) Spacer(Modifier.height(10.dp))
         }
-        if (text.isNotEmpty()) Markdown(text, p.text, onCopied = onCopied, onOpenFile = onOpenFile)
-        if (streaming) {
+        if (shownText.isNotEmpty()) {
+            ReplySelectionHost(
+                onCopied = onCopied,
+                onQuoteSelection = onQuoteSelection,
+                onHoldChange = { holding ->
+                    frozenText = if (holding && streaming) latestText else null
+                    onSelectionHold(holding)
+                },
+            ) {
+                Markdown(shownText, p.text, onCopied = onCopied, onOpenFile = onOpenFile, imagePreviews = !streaming)
+            }
+        }
+        if (streaming && frozenText != null) {
+            Text(
+                "选字中，结束选字后显示最新内容",
+                style = MaterialTheme.typography.labelMedium,
+                color = p.muted,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        } else if (streaming) {
             val liveLabel = rememberLiveStreamLabel(
                 active = true,
                 startedAtMs = streamStartedAtMs,
@@ -1272,6 +1301,121 @@ private fun OutcomeNote(item: ChatItem.Outcome) {
             color = color,
             modifier = Modifier.clip(CircleShape).background(color.copy(alpha = 0.12f)).padding(horizontal = 12.dp, vertical = 5.dp),
         )
+    }
+}
+
+@Composable
+private fun CommandCard(
+    item: ChatItem.Command,
+    onCopied: () -> Unit,
+    onOpenFile: (String) -> Unit,
+) {
+    val p = LocalPalette.current
+    val clipboard = LocalClipboardManager.current
+    val statusColor = when {
+        item.running -> p.accent
+        item.failed -> p.danger
+        else -> p.mint
+    }
+    val statusText = when {
+        item.running -> "执行中…"
+        item.failed -> "执行失败"
+        else -> "已完成"
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.card)
+            .border(1.dp, statusColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.terminal, null, tint = statusColor, modifier = Modifier.size(16.dp))
+            Text(
+                item.commandLine,
+                style = MaterialTheme.typography.labelLarge.copy(fontFamily = Mono),
+                color = p.text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (item.running) {
+                CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.8.dp, color = statusColor)
+            }
+            Text(
+                statusText,
+                style = MaterialTheme.typography.labelSmall,
+                color = statusColor,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(statusColor.copy(alpha = 0.14f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            )
+            if (!item.output.isNullOrBlank()) {
+                Icon(
+                    Icons.copy,
+                    contentDescription = "复制指令结果",
+                    tint = p.muted,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clickable {
+                            clipboard.setText(AnnotatedString(item.output))
+                            onCopied()
+                        },
+                )
+            }
+        }
+        when {
+            !item.output.isNullOrBlank() -> {
+                val lines = remember(item.output) { item.output.lines() }
+                val collapsible = lines.size > 8 || item.output.length > 420
+                var expanded by remember(item.key) { mutableStateOf(false) }
+                val shownText = if (collapsible && !expanded) {
+                    lines.take(8).joinToString("\n").take(420) + "\n…"
+                } else {
+                    item.output
+                }
+                Markdown(
+                    text = shownText,
+                    color = if (item.failed) p.danger else p.text,
+                    onCopied = onCopied,
+                    onOpenFile = onOpenFile,
+                )
+                if (collapsible) {
+                    Text(
+                        if (expanded) "收起" else "展开全部（共 ${lines.size} 行）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(p.accent.copy(alpha = 0.12f))
+                            .clickable { expanded = !expanded }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            item.running -> Text(
+                "正在执行斜杠指令，等待电脑返回结果…",
+                style = MaterialTheme.typography.bodySmall,
+                color = p.muted,
+            )
+            item.failed -> Text(
+                "命令执行失败，未返回详细原因",
+                style = MaterialTheme.typography.bodySmall,
+                color = p.danger,
+            )
+            else -> Text(
+                "指令已执行完成",
+                style = MaterialTheme.typography.bodySmall,
+                color = p.muted,
+            )
+        }
     }
 }
 

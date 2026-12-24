@@ -192,9 +192,23 @@ fun effortLabel(id: String, fallback: String = id) = when (id.lowercase()) {
     else -> fallback
 }
 
+fun compactModelName(raw: String): String {
+    val trimmed = raw.trim()
+    val orch = Regex("^Orchestrator\\s*\\(([^)]+)\\)$", RegexOption.IGNORE_CASE).matchEntire(trimmed)
+    if (orch != null) return "编排·${orch.groupValues[1].trim()}"
+    val stripped = trimmed
+        .removePrefix("Gemini ")
+        .removePrefix("Claude ")
+        .removePrefix("OpenAI ")
+        .removePrefix("DeepSeek ")
+        .trim()
+    return stripped.ifBlank { trimmed }
+}
+
 fun modelLabel(catalog: ModelCatalog?, choice: ModelChoice?): String {
     if (choice == null) return "选择模型"
-    val name = catalog?.find(choice)?.name ?: choice.model
+    val fullName = catalog?.find(choice)?.name ?: choice.model
+    val name = compactModelName(fullName)
     return choice.effort?.let { "$name · ${effortLabel(it)}" } ?: name
 }
 
@@ -222,36 +236,31 @@ fun PermissionSheet(
             onDismiss()
         }
         HorizontalDivider(color = p.stroke, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+        val effectiveCurrent = sandboxMode?.takeIf { it.isNotBlank() } ?: current
         Text(
-            "沙箱隔离级别",
+            "权限与沙箱级别",
             style = MaterialTheme.typography.labelMedium,
             color = p.muted,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
         )
-        listOf(
-            Triple("read-only", "只读沙箱", "仅允许查看文件，禁止写入或改动"),
-            Triple("workspace-write", "工作区可写", "仅允许修改当前工作区内的文件"),
-            Triple("danger-full-access", "完全访问", "解除沙箱限制，可访问本机任意路径"),
-        ).forEach { (value, name, desc) ->
-            OptionRow(name, desc, sandboxMode == value || (sandboxMode == null && current == value)) {
-                onPickSandbox(value)
-                onDismiss()
-            }
-        }
         if (presets.isNotEmpty()) {
-            HorizontalDivider(color = p.stroke, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
-            Text(
-                "权限预设",
-                style = MaterialTheme.typography.labelMedium,
-                color = p.muted,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-            )
             presets.forEach { preset ->
                 val (label, desc) = com.bslab.dshmuscle.data.TextLocalization.localizePermissionPreset(
                     preset.value, preset.name, preset.description,
                 )
-                OptionRow(label, desc, preset.value == current) {
+                OptionRow(label, desc, preset.value == effectiveCurrent) {
                     onPick(preset)
+                    onDismiss()
+                }
+            }
+        } else {
+            listOf(
+                Triple("read-only", "只读沙箱", "仅允许查看文件，禁止写入或改动"),
+                Triple("workspace-write", "工作区可写", "仅允许修改当前工作区内的文件"),
+                Triple("danger-full-access", "完全访问", "解除沙箱限制，可访问本机任意路径"),
+            ).forEach { (value, name, desc) ->
+                OptionRow(name, desc, effectiveCurrent == value) {
+                    onPickSandbox(value)
                     onDismiss()
                 }
             }

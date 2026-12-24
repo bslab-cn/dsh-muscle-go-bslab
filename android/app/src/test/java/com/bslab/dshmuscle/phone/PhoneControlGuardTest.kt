@@ -1,0 +1,78 @@
+package com.bslab.dshmuscle.phone
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PhoneControlGuardTest {
+    private fun click(pkg: String, target: String, screen: List<String> = emptyList()) =
+        PhoneControlGuard.evaluate(GuardInput("click", pkg, target, screen))
+
+    @Test fun alipayAlwaysBlocked() {
+        assertTrue(click("com.eg.android.AlipayGphone", "查看").needsConfirm)
+    }
+
+    @Test fun bankPackageBlocked() {
+        assertTrue(click("com.icbc.bank.mobile", "查询").needsConfirm)
+        assertTrue(click("com.unionpay", "扫一扫").needsConfirm)
+    }
+
+    @Test fun payTransferDeleteButtonsBlocked() {
+        for (t in listOf("确认支付", "立即付款", "确认转账", "删除", "清空", "卸载", "格式化", "恢复出厂", "允许所有权限")) {
+            assertTrue("应拦截 $t", click("com.example.app", t).needsConfirm)
+        }
+    }
+
+    @Test fun cashierScreenBlocksAnyClick() {
+        assertTrue(click("com.example.shop", "确定", listOf("收银台")).needsConfirm)
+    }
+
+    @Test fun ordinaryClickAllowed() {
+        assertEquals(GuardRisk.ALLOW, click("com.example.app", "设置").risk)
+    }
+
+    @Test fun wechatPlainSendAllowed() {
+        assertFalse(click("com.tencent.mm", "发送", listOf("你好", "文件传输助手")).needsConfirm)
+    }
+
+    @Test fun officeAppsSendAllowed() {
+        for (p in listOf("com.tencent.wework", "com.alibaba.android.rimet", "com.ss.android.lark", "com.tencent.mobileqq", "cn.wps.moffice_eng")) {
+            assertFalse("应放行 $p", click(p, "发送").needsConfirm)
+        }
+    }
+
+    @Test fun wechatTransferRedPacketBlocked() {
+        assertTrue(click("com.tencent.mm", "转账").needsConfirm)
+        assertTrue(click("com.tencent.mm", "发红包").needsConfirm)
+        assertTrue(click("com.tencent.mm", "确认支付").needsConfirm)
+        assertTrue(click("com.tencent.mm", "删除聊天").needsConfirm)
+        assertTrue(click("com.tencent.mm", "发送", listOf("转账给张三")).needsConfirm)
+    }
+
+    @Test fun wechatChatHistoryMentioningTransferStillAllowsSend() {
+        val screen = listOf("昨天那笔转账收到没", "支付宝那边也看下", "付款记录")
+        assertEquals(GuardRisk.ALLOW, click("com.tencent.mm", "发送", screen).risk)
+    }
+
+    @Test fun wechatStrongScreenSignalsBlocked() {
+        for (s in listOf("请输入支付密码", "微信支付收银台", "使用零钱支付", "塞钱进红包", "确认收款")) {
+            assertEquals("应拦截 $s", GuardRisk.HIGH_RISK_CONFIRM_REQUIRED, click("com.tencent.mm", "发送", listOf(s)).risk)
+        }
+    }
+
+    @Test fun wechatRiskTargetsBlocked() {
+        for (t in listOf("发红包", "删除聊天", "删除", "确认转账")) {
+            assertEquals("应拦截 $t", GuardRisk.HIGH_RISK_CONFIRM_REQUIRED, click("com.tencent.mm", t, listOf("你好")).risk)
+        }
+    }
+
+    @Test fun observeAndGlobalActionsNeverBlocked() {
+        assertFalse(PhoneControlGuard.evaluate(GuardInput("back", "com.eg.android.AlipayGphone")).needsConfirm)
+        assertFalse(PhoneControlGuard.evaluate(GuardInput("home", "com.icbc.bank")).needsConfirm)
+    }
+
+    @Test fun permissionDialogBlocked() {
+        assertTrue(click("com.google.android.permissioncontroller", "允许").needsConfirm)
+    }
+}

@@ -209,6 +209,9 @@ data class Projections(
     val cacheWriteTokens: Long = 0,
     val inputTokens: Long = uncachedInputTokens + cacheReadTokens + cacheWriteTokens,
 ) {
+    val effectivePermission: String?
+        get() = sandboxMode?.takeIf { it.isNotBlank() } ?: permission?.takeIf { it.isNotBlank() }
+
     val cacheHitPercent: Int?
         get() = if (inputTokens > 0 && (cacheReadTokens > 0 || cacheWriteTokens > 0)) {
             ((cacheReadTokens * 100.0) / inputTokens).roundToInt().coerceIn(0, 100)

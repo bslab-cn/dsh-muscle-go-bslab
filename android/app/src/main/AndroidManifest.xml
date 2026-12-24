@@ -12,6 +12,20 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
+    <queries>
+        <package android:name="com.tencent.mm" />
+        <package android:name="com.tencent.mobileqq" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <application
         android:name=".MuscleApplication"
@@ -47,6 +61,13 @@
                 <data android:scheme="dshmuscle" android:host="pair" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".PairingCaptureActivity"
+            android:exported="false"
+            android:screenOrientation="fullSensor"
+            android:stateNotNeeded="true"
+            android:theme="@style/zxing_CaptureTheme"
+            android:windowSoftInputMode="stateAlwaysHidden" />
         <service
             android:name=".LinkService"
             android:exported="false"
@@ -54,6 +75,14 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the end-to-end encrypted tunnel to the user's own computer open" />
+        </service>
+        <service
+            android:name=".phone.PhoneVoiceOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps phone-control bridge alive and shows the user-enabled floating voice control orb" />
         </service>
         <service
             android:name=".UpdateCheckJobService"
@@ -70,6 +99,34 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:windowSoftInputMode="adjustResize" />
+        <service
+            android:name=".phone.PhoneControlAccessibilityService"
+            android:exported="false"
+            android:label="@string/phone_control_accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/phone_control_accessibility_config" />
+        </service>
+        <receiver
+            android:name=".phone.PhoneControlReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.bslab.dshmuscle.phone.EMERGENCY_STOP" />
+                <action android:name="com.bslab.dshmuscle.phone.CONFIRM_ALLOW" />
+                <action android:name="com.bslab.dshmuscle.phone.CONFIRM_DENY" />
+            </intent-filter>
+        </receiver>
+        <activity
+            android:name=".phone.PhoneControlConfirmActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <receiver
             android:name=".widget.MuscleWidgetProvider"
             android:exported="false"

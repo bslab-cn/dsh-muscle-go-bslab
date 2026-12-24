@@ -44,6 +44,7 @@ fun HostsScreen(
     onRefresh: () -> Unit,
     onPick: (FfiHostSummary) -> Unit,
     onSettings: () -> Unit,
+    onCancelPairingPin: () -> Unit = {},
 ) {
     val p = LocalPalette.current
     val onlineCount = state.hosts.count { it.online }
@@ -86,6 +87,33 @@ fun HostsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.navigationBarsPadding(),
         ) {
+            state.pairingExpectation?.let { pin ->
+                item(key = "pairing-pin") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(p.accent.copy(alpha = 0.12f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "配对指纹校验已开启",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = p.text,
+                            )
+                            Text(
+                                "首次信任只接受指纹为 ${pin.fingerprint} 的电脑，匹配后仍需你手动确认。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = p.muted,
+                            )
+                        }
+                        TextButton(onClick = onCancelPairingPin) { Text("取消校验", color = p.muted) }
+                    }
+                }
+            }
             item(key = "overview") {
                 OverviewBar(
                     onlineCount = onlineCount,

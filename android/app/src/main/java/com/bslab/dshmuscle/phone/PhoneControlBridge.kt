@@ -1,0 +1,598 @@
+package com.bslab.dshmuscle.phone
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import com.bslab.dshmuscle.R
+import com.bslab.dshmuscle.data.TextLocalization
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+
+enum class PhoneControlStatus { OFF, STANDBY, RUNNING, STOPPED }
+
+data class PhoneControlUi(
+    val enabled: Boolean = false,
+    val serviceConnected: Boolean = false,
+    val status: PhoneControlStatus = PhoneControlStatus.OFF,
+    val overlayEnabled: Boolean = false,
+    val currentAction: String = "",
+    val voiceOrbPhase: VoiceOrbPhase = VoiceOrbPhase.IDLE,
+    val voiceStatusHint: String = "",
+)
+
+/** AI 控机桥接轮询控制器：仅在总开关开启、无障碍已连接、未急停时轮询 /phone-bridge。 */
+object PhoneControlBridge {
+    private const val PREFS = "phone_control"
+    private const val KEY_ENABLED = "enabled"
+    private const val KEY_OVERLAY_ENABLED = "overlay_enabled"
+    private const val CH_ID = "phone_control"
+    private const val NOTIF_ID = 7_410
+    private const val CONFIRM_NOTIF_ID = 7_411
+    private const val VOICE_RESET_MS = 2_200L
+    const val ACTION_EMERGENCY_STOP = "com.bslab.dshmuscle.phone.EMERGENCY_STOP"
+    const val ACTION_CONFIRM_ALLOW = "com.bslab.dshmuscle.phone.CONFIRM_ALLOW"
+    const val ACTION_CONFIRM_DENY = "com.bslab.dshmuscle.phone.CONFIRM_DENY"
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var appContext: Context? = null
+    private var sessionProvider: () -> String? = { null }
+    private var executor: suspend (String, String) -> String? = { _, _ -> null }
+    private var transcribeAudio: suspend (ByteArray) -> String = { "" }
+    private var dispatchVoicePrompt: suspend (String) -> Result<Unit> =
+        { Result.failure(IllegalStateException("未连接到电脑端会话")) }
+    private var voiceJob: Job? = null
+
+    private var loopJob: Job? = null
+    @Volatile private var emergencyStopped = false
+    @Volatile private var busy = false
+    @Volatile private var pendingConfirm: CompletableDeferred<Boolean>? = null
+    @Volatile var pendingConfirmReason: String = ""
+        private set
+
+    private val auditLog = PhoneControlAuditLog()
+    val auditEntries: StateFlow<List<PhoneControlAuditEntry>> = auditLog.entries
+
+    fun clearAuditLog() = auditLog.clear()
+
+    private val _ui = MutableStateFlow(PhoneControlUi())
+    val ui: StateFlow<PhoneControlUi> = _ui.asStateFlow()
+
+    fun attach(
+        context: Context,
+        session: () -> String?,
+        exec: suspend (String, String) -> String?,
+        transcribeAudio: suspend (ByteArray) -> String = { "" },
+        dispatchVoicePrompt: suspend (String) -> Result<Unit> = { Result.failure(IllegalStateException("未连接到电脑端会话")) },
+    ) {
+        appContext = context.applicationContext
+        sessionProvider = session
+        executor = exec
+        this.transcribeAudio = transcribeAudio
+        this.dispatchVoicePrompt = dispatchVoicePrompt
+        val enabled = prefs()?.getBoolean(KEY_ENABLED, false) == true
+        val overlay = prefs()?.getBoolean(KEY_OVERLAY_ENABLED, false) == true
+        _ui.update {
+            it.copy(
+                enabled = enabled,
+                overlayEnabled = overlay,
+                serviceConnected = PhoneControlAccessibilityService.instance != null,
+            )
+        }
+        refreshStatus()
+        if (enabled) ensureLoop()
+    }
+
+    private fun prefs() = appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun isAccessibilityEnabledInSettings(context: Context): Boolean {
+        val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+        return enabled.contains(context.packageName + "/" + PhoneControlAccessibilityService::class.java.name) ||
+            enabled.contains(context.packageName + "/." + "phone.PhoneControlAccessibilityService")
+    }
+
+    fun isOverlayPermissionGranted(context: Context): Boolean = Settings.canDrawOverlays(context)
+
+    fun setOverlayEnabled(enabled: Boolean) {
+        prefs()?.edit()?.putBoolean(KEY_OVERLAY_ENABLED, enabled)?.apply()
+        _ui.update { it.copy(overlayEnabled = enabled) }
+        syncOverlayService()
+    }
+
+    /** 控机待命（后台保活）或悬浮球开启且已授权时，保证前台服务在跑；否则停掉。 */
+    fun syncOverlayService() {
+        val ctx = appContext ?: return
+        val s = _ui.value
+        val keepAlive = s.enabled && s.serviceConnected && !emergencyStopped
+        val orb = s.overlayEnabled && Settings.canDrawOverlays(ctx)
+        val intent = Intent(ctx, PhoneVoiceOverlayService::class.java)
+        if (keepAlive || orb) {
+            runCatching { ctx.startForegroundService(intent) }
+        } else {
+            runCatching { ctx.stopService(intent) }
+        }
+    }
+
+    fun setEnabled(enabled: Boolean) {
+        prefs()?.edit()?.putBoolean(KEY_ENABLED, enabled)?.apply()
+        if (enabled) emergencyStopped = false
+        _ui.update { it.copy(enabled = enabled) }
+        refreshStatus()
+        if (enabled) ensureLoop() else stopLoop()
+    }
+
+    fun onServiceConnectionChanged(connected: Boolean) {
+        _ui.update { it.copy(serviceConnected = connected) }
+        refreshStatus()
+        if (connected && _ui.value.enabled) ensureLoop()
+    }
+
+    private fun refreshStatus() {
+        _ui.update {
+            val st = when {
+                emergencyStopped -> PhoneControlStatus.STOPPED
+                !it.enabled -> PhoneControlStatus.OFF
+                busy -> PhoneControlStatus.RUNNING
+                else -> PhoneControlStatus.STANDBY
+            }
+            it.copy(status = st)
+        }
+        syncOverlayService()
+        val s = _ui.value
+        if (s.enabled && s.serviceConnected && !emergencyStopped) {
+            showNotification(if (busy) "AI 控机执行中" else "AI 控机运行中")
+        } else {
+            appContext?.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
+        }
+    }
+
+    private fun shouldPoll(): Boolean {
+        val s = _ui.value
+        return s.enabled && s.serviceConnected && !emergencyStopped && PhoneControlAccessibilityService.instance != null
+    }
+
+    private fun ensureLoop() {
+        if (loopJob?.isActive == true) return
+        loopJob = scope.launch { pollLoop() }
+    }
+
+    private fun stopLoop() {
+        loopJob?.cancel()
+        loopJob = null
+        busy = false
+        pendingConfirm?.complete(false)
+        refreshStatus()
+    }
+
+    private suspend fun pollLoop() {
+        while (scope.isActive && _ui.value.enabled && !emergencyStopped) {
+            val sid = sessionProvider()
+            val svc = PhoneControlAccessibilityService.instance
+            if (sid == null || svc == null || !shouldPoll()) {
+                delay(1500)
+                continue
+            }
+            val line = PhoneControlProtocol.buildPoll(deviceInfo(svc))
+            val raw = try {
+                executor(sid, line)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                delay(3000)
+                continue
+            }
+            when (val r = PhoneControlProtocol.parsePollResponse(raw)) {
+                is PollResponse.Idle -> delay(400)
+                is PollResponse.Failure -> delay(2500)
+                is PollResponse.Command -> runCommand(sid, svc, r.command)
+            }
+        }
+    }
+
+    private fun deviceInfo(svc: PhoneControlAccessibilityService) = PhoneDeviceInfo(
+        model = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+        sdk = Build.VERSION.SDK_INT,
+        accessibilityEnabled = true,
+        controlEnabled = _ui.value.enabled,
+        emergencyStopped = emergencyStopped,
+        currentPackage = svc.currentPackage(),
+    )
+
+    private suspend fun runCommand(sid: String, svc: PhoneControlAccessibilityService, cmd: PhoneCommand) {
+        busy = true
+        _ui.update { it.copy(currentAction = actionLabel(cmd)) }
+        refreshStatus()
+        var ok = false
+        var data: JSONObject? = null
+        var error: String? = null
+        try {
+            data = handle(svc, cmd)
+            ok = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message ?: e.javaClass.simpleName
+        } finally {
+            busy = false
+            _ui.update { it.copy(currentAction = "") }
+        }
+        if (emergencyStopped) return
+        refreshStatus()
+        try {
+            executor(sid, PhoneControlProtocol.buildSafeResult(cmd.id, ok, data, error))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 若完整回执被远程网关拒收，立即降级重发极简回执，避免电脑端干等超时
+            val minimal = if (ok && data != null) {
+                JSONObject().apply {
+                    for (k in listOf("action", "done", "package", "closedPackage", "skipped", "stopped")) {
+                        if (data.has(k)) put(k, data.opt(k))
+                    }
+                }
+            } else null
+            runCatching {
+                executor(sid, PhoneControlProtocol.buildSafeResult(cmd.id, ok, minimal, error, maxBytes = 2_000))
+            }
+        }
+    }
+
+    private fun actionLabel(cmd: PhoneCommand): String = when (cmd.type) {
+        "observe", "status" -> "看屏中…"
+        "act" -> when (cmd.payload.optString("action").ifBlank { cmd.payload.optString("type") }) {
+            "tap", "click", "long_press", "long_click" -> "点击中…"
+            "swipe", "scroll", "drag" -> "滑动中…"
+            "input", "type", "set_text", "input_text" -> "输入文字…"
+            "open_app", "launch", "launch_app" -> "打开应用中…"
+            "close_app" -> "关闭应用中…"
+            "back", "home", "recents" -> "导航中…"
+            else -> "操作中…"
+        }
+        else -> "处理中…"
+    }
+
+    // ---- 悬浮语音球 ----
+
+    private fun setVoice(phase: VoiceOrbPhase, hint: String = "") {
+        _ui.update { it.copy(voiceOrbPhase = phase, voiceStatusHint = hint) }
+    }
+
+    fun setRecordingPhase(cancelReady: Boolean) {
+        setVoice(if (cancelReady) VoiceOrbPhase.CANCEL_READY else VoiceOrbPhase.RECORDING)
+    }
+
+    fun resetVoicePhase() = setVoice(VoiceOrbPhase.IDLE)
+
+    fun showVoiceError(hint: String) {
+        setVoice(VoiceOrbPhase.ERROR, hint)
+        voiceJob?.cancel()
+        voiceJob = scope.launch {
+            delay(VOICE_RESET_MS)
+            setVoice(VoiceOrbPhase.IDLE)
+        }
+    }
+
+    fun showVoiceResult(summary: String, durationMs: Long = 6_500L) {
+        val clean = PhoneControlProtocol.sanitizeUtf16(summary).trim().take(72)
+        if (clean.isEmpty()) return
+        setVoice(VoiceOrbPhase.RESULT, clean)
+        voiceJob?.cancel()
+        voiceJob = scope.launch {
+            delay(durationMs.coerceIn(2_000L, 12_000L))
+            setVoice(VoiceOrbPhase.IDLE)
+        }
+    }
+
+    fun submitVoiceRecording(wavBytes: ByteArray) {
+        voiceJob?.cancel()
+        voiceJob = scope.launch {
+            setVoice(VoiceOrbPhase.TRANSCRIBING)
+            val text = try {
+                transcribeAudio(wavBytes).trim()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                setVoice(VoiceOrbPhase.ERROR, TextLocalization.localizeThrowable(e, "识别失败").take(30))
+                delay(VOICE_RESET_MS)
+                setVoice(VoiceOrbPhase.IDLE)
+                return@launch
+            }
+            if (text.isBlank()) {
+                setVoice(VoiceOrbPhase.ERROR, "未识别到清晰语音")
+            } else {
+                val svc = PhoneControlAccessibilityService.instance
+                val localAction = PhoneLocalVoiceRouter.match(text, svc?.currentPackage())
+                if (localAction != null && svc != null) {
+                    handleLocalVoiceAction(svc, text, localAction)
+                    delay(VOICE_RESET_MS)
+                    setVoice(VoiceOrbPhase.IDLE)
+                    return@launch
+                }
+                val sid = sessionProvider()
+                val result = if (sid.isNullOrBlank()) {
+                    Result.failure(IllegalStateException("请先连接电脑端并保持在线"))
+                } else {
+                    try {
+                        val raw = executor(sid, PhoneControlProtocol.buildVoiceTask(text, svc?.currentPackage()))
+                        PhoneControlProtocol.parseVoiceTaskResponse(raw).map { Unit }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+                result.fold(
+                    onSuccess = { setVoice(VoiceOrbPhase.DISPATCHED, "极速执行：${text.take(12)}") },
+                    onFailure = { setVoice(VoiceOrbPhase.ERROR, TextLocalization.localizeThrowable(it, "派发失败").take(30)) },
+                )
+            }
+            delay(VOICE_RESET_MS)
+            setVoice(VoiceOrbPhase.IDLE)
+        }
+    }
+
+    private suspend fun handleLocalVoiceAction(
+        svc: PhoneControlAccessibilityService,
+        spokenText: String,
+        action: LocalVoiceAction,
+    ) {
+        when (action) {
+            LocalVoiceAction.EmergencyStop -> {
+                emergencyStop("voice")
+                setVoice(VoiceOrbPhase.DISPATCHED, "已急停")
+            }
+            LocalVoiceAction.Back -> execLocalNav(svc, "back", spokenText)
+            LocalVoiceAction.Home -> execLocalNav(svc, "home", spokenText)
+            LocalVoiceAction.Recents -> execLocalNav(svc, "recents", spokenText)
+            LocalVoiceAction.CloseApp -> execLocalNav(svc, "close_app", spokenText)
+            is LocalVoiceAction.LaunchApp -> {
+                val params = JSONObject().apply {
+                    if (!action.packageName.isNullOrBlank()) put("packageName", action.packageName)
+                    put("appName", action.appName)
+                }
+                runCatching { svc.act("launch_app", params) }.fold(
+                    onSuccess = { setVoice(VoiceOrbPhase.DISPATCHED, "已打开：${action.appName}") },
+                    onFailure = { setVoice(VoiceOrbPhase.ERROR, TextLocalization.localizeThrowable(it, "打开失败").take(30)) },
+                )
+            }
+            is LocalVoiceAction.DualInstancePick -> {
+                val targetKey = if (action.side == "left") ":id/main" else ":id/clone"
+                val sideLabel = if (action.side == "left") "左边" else "右边"
+                val result = runCatching {
+                    val obs = svc.observe(false, 20)
+                    val nodes = obs.optJSONArray("nodes")
+                    var targetNodeId: String? = null
+                    if (nodes != null) {
+                        for (i in 0 until nodes.length()) {
+                            val node = nodes.optJSONObject(i) ?: continue
+                            if (node.optString("viewId").contains(targetKey)) {
+                                targetNodeId = node.optString("id").takeIf { it.isNotBlank() }
+                                break
+                            }
+                        }
+                    }
+                    val nodeId = targetNodeId ?: error("未找到${sideLabel}选项")
+                    svc.act("click", JSONObject().put("nodeId", nodeId))
+                }
+                result.fold(
+                    onSuccess = { setVoice(VoiceOrbPhase.DISPATCHED, "已打开$sideLabel") },
+                    onFailure = { setVoice(VoiceOrbPhase.ERROR, TextLocalization.localizeThrowable(it, "操作失败").take(30)) },
+                )
+            }
+        }
+    }
+
+    private suspend fun execLocalNav(svc: PhoneControlAccessibilityService, navAction: String, spokenText: String) {
+        runCatching { svc.act(navAction, JSONObject()) }.fold(
+            onSuccess = { setVoice(VoiceOrbPhase.DISPATCHED, "已执行：${spokenText.take(12)}") },
+            onFailure = { setVoice(VoiceOrbPhase.ERROR, TextLocalization.localizeThrowable(it, "执行失败").take(30)) },
+        )
+    }
+
+    private suspend fun handle(svc: PhoneControlAccessibilityService, cmd: PhoneCommand): JSONObject = when (cmd.type) {
+        "status" -> JSONObject().put("device", JSONObject().apply {
+            val d = deviceInfo(svc)
+            put("model", d.model).put("sdk", d.sdk).put("currentPackage", d.currentPackage ?: JSONObject.NULL)
+        })
+        "observe" -> svc.observe(
+            cmd.payload.optBoolean("includeScreenshot", false),
+            cmd.payload.optInt("maxNodes", PhoneControlProtocol.DEFAULT_MAX_NODES),
+        )
+        "act" -> {
+            val action = cmd.payload.optString("action").ifBlank { cmd.payload.optString("type") }
+            val params = cmd.payload.optJSONObject("params") ?: cmd.payload
+            val input = svc.guardInput(action, params)
+            val summary = input.targetText.orEmpty().ifBlank { input.inputText.orEmpty() }.take(40)
+            var outcome = PhoneControlAuditOutcome.ALLOWED
+            var detail = ""
+            try {
+                val decision = PhoneControlGuard.evaluate(input)
+                if (decision.needsConfirm) {
+                    detail = decision.reason
+                    if (!requestConfirmation(action, decision.reason)) {
+                        outcome = PhoneControlAuditOutcome.DENIED
+                        if (emergencyStopped) throw CancellationException("emergency stop")
+                        throw IllegalStateException(PhoneControlGuard.DENY_ERROR)
+                    }
+                    outcome = PhoneControlAuditOutcome.CONFIRMED
+                }
+                val actResult = svc.act(action, params)
+                val observeAfter = cmd.payload.optBoolean("observeAfter", false)
+                if (observeAfter && !emergencyStopped) {
+                    val delayMs = cmd.payload.optInt("observeDelayMs", 350).coerceIn(0, 2000).toLong()
+                    if (delayMs > 0) delay(delayMs)
+                    val maxNodes = cmd.payload.optInt("maxNodes", 120).coerceIn(1, PhoneControlProtocol.HARD_MAX_NODES)
+                    runCatching { svc.observe(false, maxNodes) }.getOrNull()?.let { actResult.put("observation", it) }
+                }
+                actResult
+            } catch (e: CancellationException) {
+                if (outcome == PhoneControlAuditOutcome.ALLOWED) outcome = PhoneControlAuditOutcome.FAILED
+                if (detail.isBlank()) detail = e.message.orEmpty()
+                throw e
+            } catch (e: Exception) {
+                if (outcome != PhoneControlAuditOutcome.DENIED) outcome = PhoneControlAuditOutcome.FAILED
+                detail = e.message ?: e.javaClass.simpleName
+                throw e
+            } finally {
+                auditLog.record(action, input.packageName.orEmpty(), summary, outcome, detail)
+            }
+        }
+        "notify" -> {
+            val text = cmd.payload.optString("text").trim()
+            val durationMs = cmd.payload.optLong("durationMs", 6_500L)
+            if (text.isNotEmpty()) showVoiceResult(text, durationMs)
+            JSONObject().put("shown", text.isNotEmpty())
+        }
+        "emergency_stop" -> {
+            val reason = cmd.payload.optString("reason").ifBlank { "remote" }
+            emergencyStop(reason, notifyHost = false)
+            auditLog.record("emergency_stop", "", "", PhoneControlAuditOutcome.ALLOWED, reason)
+            JSONObject().put("stopped", true)
+        }
+        else -> throw IllegalArgumentException("不支持的指令类型：${cmd.type}")
+    }
+
+    // ---- 高危确认 ----
+
+    private suspend fun requestConfirmation(action: String, reason: String): Boolean {
+        val ctx = appContext ?: return false
+        val deferred = CompletableDeferred<Boolean>()
+        pendingConfirm = deferred
+        pendingConfirmReason = "AI 想执行「$action」：$reason"
+        postConfirmNotification(ctx, pendingConfirmReason)
+        runCatching {
+            ctx.startActivity(
+                Intent(ctx, PhoneControlConfirmActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+            )
+        }
+        val allowed = withTimeoutOrNull(PhoneControlGuard.CONFIRM_TIMEOUT_MS) { deferred.await() } ?: false
+        pendingConfirm = null
+        ctx.getSystemService(NotificationManager::class.java)?.cancel(CONFIRM_NOTIF_ID)
+        ctx.sendBroadcast(Intent(ACTION_CONFIRM_DENY + ".close").setPackage(ctx.packageName))
+        return allowed
+    }
+
+    fun resolveConfirmation(allow: Boolean) {
+        val d = pendingConfirm ?: return
+        d.complete(allow)
+        if (!allow) emergencyStop("user_denied")
+    }
+
+    fun hasPendingConfirmation(): Boolean = pendingConfirm?.isActive == true
+
+    private fun postConfirmNotification(ctx: Context, text: String) {
+        ensureChannel(ctx)
+        val allow = broadcast(ctx, ACTION_CONFIRM_ALLOW, 2)
+        val deny = broadcast(ctx, ACTION_CONFIRM_DENY, 3)
+        val open = PendingIntent.getActivity(
+            ctx, 4, Intent(ctx, PhoneControlConfirmActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = NotificationCompat.Builder(ctx, CH_ID)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("AI 请求高危操作，需要你确认")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setContentIntent(open)
+            .setFullScreenIntent(open, true)
+            .setTimeoutAfter(PhoneControlGuard.CONFIRM_TIMEOUT_MS)
+            .addAction(0, "允许本次", allow)
+            .addAction(0, "拒绝并急停", deny)
+            .build()
+        runCatching { ctx.getSystemService(NotificationManager::class.java).notify(CONFIRM_NOTIF_ID, n) }
+    }
+
+    // ---- 急停 ----
+
+    fun emergencyStop(reason: String = "user", notifyHost: Boolean = true) {
+        emergencyStopped = true
+        busy = false
+        prefs()?.edit()?.putBoolean(KEY_ENABLED, false)?.apply()
+        _ui.update { it.copy(enabled = false) }
+        loopJob?.cancel()
+        loopJob = null
+        pendingConfirm?.complete(false)
+        refreshStatus()
+        val sid = sessionProvider()
+        if (notifyHost && sid != null) {
+            scope.launch {
+                runCatching { executor(sid, PhoneControlProtocol.buildEmergencyStop(reason)) }
+            }
+        }
+    }
+
+    // ---- 通知 ----
+
+    fun postStatus(text: String) {
+        if (_ui.value.enabled && !emergencyStopped) showNotification(text)
+    }
+
+    private fun ensureChannel(ctx: Context) {
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(CH_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(CH_ID, "AI 控机", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "AI 远程操作手机的运行状态、高危确认与紧急停止"
+                    setSound(null, null)
+                    enableVibration(false)
+                },
+            )
+        }
+    }
+
+    private fun broadcast(ctx: Context, action: String, code: Int): PendingIntent =
+        PendingIntent.getBroadcast(
+            ctx, code, Intent(action).setPackage(ctx.packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    private fun showNotification(text: String) {
+        val ctx = appContext ?: return
+        ensureChannel(ctx)
+        val n = NotificationCompat.Builder(ctx, CH_ID)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("AI 控机运行中")
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .addAction(0, "紧急停止", broadcast(ctx, ACTION_EMERGENCY_STOP, 1))
+            .build()
+        runCatching { ctx.getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n) }
+    }
+}
+
+/** 通知按钮：紧急停止 / 允许本次 / 拒绝并急停。 */
+class PhoneControlReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            PhoneControlBridge.ACTION_EMERGENCY_STOP -> PhoneControlBridge.emergencyStop("user")
+            PhoneControlBridge.ACTION_CONFIRM_ALLOW -> PhoneControlBridge.resolveConfirmation(true)
+            PhoneControlBridge.ACTION_CONFIRM_DENY -> PhoneControlBridge.resolveConfirmation(false)
+        }
+    }
+}

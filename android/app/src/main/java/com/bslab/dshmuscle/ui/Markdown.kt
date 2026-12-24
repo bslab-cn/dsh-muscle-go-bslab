@@ -9,17 +9,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +54,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bslab.dshmuscle.data.ChatHtmlRefs
+import com.bslab.dshmuscle.data.ChatImageRefs
 import com.bslab.dshmuscle.data.isImagePath
 
 private enum class TableAlign { Start, Center, End }
@@ -146,27 +152,130 @@ private fun blocks(src: String): List<Block> {
     return out
 }
 
-private data class FileLink(val label: String, val path: String)
+/** Splits large prose blocks by blank lines / headings so LazyColumn only measures visible chunks. */
+private fun chunkBlocksForLazy(src: String): List<Block> {
+    val raw = blocks(src)
+    val out = ArrayList<Block>(raw.size * 2)
+    for (block in raw) {
+        if (block !is Block.Prose) {
+            out += block
+            continue
+        }
+        val buf = StringBuilder()
+        var lineCount = 0
+        for (line in block.text.lines()) {
+            val isHeading = HEADING_REGEX.containsMatchIn(line)
+            if (buf.isNotEmpty() && (line.isBlank() || (isHeading && lineCount >= 1) || lineCount >= 18)) {
+                val piece = buf.toString().trim('\n')
+                if (piece.isNotBlank()) out += Block.Prose(piece)
+                buf.clear()
+                lineCount = 0
+            }
+            if (line.isNotBlank() || buf.isNotEmpty()) {
+                buf.appendLine(line)
+                lineCount++
+            }
+        }
+        val tail = buf.toString().trim('\n')
+        if (tail.isNotBlank()) out += Block.Prose(tail)
+    }
+    return out
+}
+
+/**
+ * Lazy-scrolling Markdown renderer for full-document readers (.md files).
+ * Avoids measuring hundreds of lines at once and eliminates nested-scroll freezes.
+ */
+@Composable
+fun LazyMarkdown(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(12.dp),
+    onCopied: () -> Unit = {},
+    onOpenFile: (String) -> Unit = {},
+    footer: (@Composable () -> Unit)? = null,
+) {
+    val p = LocalPalette.current
+    val clipboard = LocalClipboardManager.current
+    val uriHandler = LocalUriHandler.current
+    val openUrl: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
+    val parsed = remember(text) { chunkBlocksForLazy(text) }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        itemsIndexed(parsed, key = { idx, _ -> idx }) { _, block ->
+            when (block) {
+                is Block.Prose -> {
+                    val styled = remember(block.text, color, p.code, p.accent) {
+                        inline(block.text, color, p.code, p.accent, onOpenFile, openUrl)
+                    }
+                    Text(
+                        styled,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = color,
+                    )
+                }
+                is Block.Table -> MarkdownTable(
+                    headers = block.headers,
+                    aligns = block.aligns,
+                    rows = block.rows,
+                    textColor = color,
+                    onOpenFile = onOpenFile,
+                    onOpenUrl = openUrl,
+                )
+                is Block.Code -> Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.code).padding(12.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            block.lang.ifEmpty { "代码" },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.muted,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    clipboard.setText(AnnotatedString(block.text))
+                                    onCopied()
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.copy, "复制代码", tint = p.muted, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("复制", style = MaterialTheme.typography.labelMedium, color = p.muted)
+                        }
+                    }
+                    Text(
+                        block.text,
+                        fontFamily = Mono,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = p.text,
+                        softWrap = false,
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    )
+                }
+            }
+        }
+        if (footer != null) {
+            item(key = "footer") { footer() }
+        }
+    }
+}
 
 private val FILE_LINK_REGEX = Regex("""!?\[([^\]]+)]\((?:<([^>]+)>|([^)\s]+))\)""")
 private val HEADING_REGEX = Regex("^#{1,6}\\s+")
 private val BULLET_REGEX = Regex("^(\\s*)[-*+]\\s+")
-
-private fun extractFileLinks(src: String): List<FileLink> {
-    val seen = LinkedHashSet<String>()
-    val out = mutableListOf<FileLink>()
-    for (m in FILE_LINK_REGEX.findAll(src)) {
-        val label = m.groupValues[1].trim()
-        val rawTarget = (m.groupValues[2].ifEmpty { m.groupValues[3] }).trim()
-        if (rawTarget.startsWith("file://") || rawTarget.startsWith("/")) {
-            val clean = rawTarget.removePrefix("file://").substringBefore('#')
-            if (clean.isNotBlank() && seen.add(clean)) {
-                out += FileLink(label.ifBlank { clean.substringAfterLast('/') }, clean)
-            }
-        }
-    }
-    return out
-}
 
 /** Enough Markdown for agent replies: fenced code, headings, lists, **bold**, `code`, tappable file links. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -176,18 +285,32 @@ fun Markdown(
     color: Color,
     onCopied: () -> Unit = {},
     onOpenFile: (String) -> Unit = {},
+    imagePreviews: Boolean = false,
 ) {
     val p = LocalPalette.current
     val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
     val openUrl: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
-    val parsed = remember(text) { blocks(text) }
-    val fileLinks = remember(text) { extractFileLinks(text) }
+    // 正文内联链接：长按选字或已有选区时不触发打开；普通短按照常打开。
+    val linkGuard = LocalReplyLinkGuard.current
+    val inlineOpenUrl: (String) -> Unit = { url -> if (linkGuard?.blocked() != true) openUrl(url) }
+    val inlineOpenFile: (String) -> Unit = { path -> if (linkGuard?.blocked() != true) onOpenFile(path) }
+    val imageSource = LocalChatImages.current
+    val previewsOn = imagePreviews && imageSource != null
+    val imageRefs = remember(text, previewsOn) { if (previewsOn) ChatImageRefs.extract(text) else emptyList() }
+    val shownImages = remember(imageRefs) { imageRefs.mapTo(HashSet()) { it.path } }
+    val htmlCards = LocalChatHtml.current != null
+    val shownText = remember(text, htmlCards, imagePreviews) {
+        if (htmlCards) ChatHtmlRefs.stripEmbeds(text, linkRemaining = imagePreviews) else text
+    }
+    val body = remember(shownText, shownImages) { if (shownImages.isEmpty()) shownText else ChatImageRefs.removePreviewedLinks(shownText, shownImages) }
+    val parsed = remember(body) { blocks(body) }
+    val fileLinks = remember(shownText, shownImages) { ChatImageRefs.fileLinks(shownText, shownImages) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (parsed.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             for (block in parsed) when (block) {
                     is Block.Prose -> Text(
-                        inline(block.text, color, p.code, p.accent, onOpenFile, openUrl),
+                        inline(block.text, color, p.code, p.accent, inlineOpenFile, inlineOpenUrl),
                         style = MaterialTheme.typography.bodyLarge,
                         color = color,
                     )
@@ -196,35 +319,37 @@ fun Markdown(
                         aligns = block.aligns,
                         rows = block.rows,
                         textColor = color,
-                        onOpenFile = onOpenFile,
-                        onOpenUrl = openUrl,
+                        onOpenFile = inlineOpenFile,
+                        onOpenUrl = inlineOpenUrl,
                     )
                     is Block.Code -> Column(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.code).padding(12.dp),
                     ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                block.lang.ifEmpty { "代码" },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = p.muted,
-                                modifier = Modifier.weight(1f),
-                            )
+                        DisableSelection {
                             Row(
-                                Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        clipboard.setText(AnnotatedString(block.text))
-                                        onCopied()
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                Modifier.fillMaxWidth().padding(bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Icons.copy, "复制代码", tint = p.muted, modifier = Modifier.size(13.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("复制", style = MaterialTheme.typography.labelMedium, color = p.muted)
+                                Text(
+                                    block.lang.ifEmpty { "代码" },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = p.muted,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            clipboard.setText(AnnotatedString(block.text))
+                                            onCopied()
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.copy, "复制代码", tint = p.muted, modifier = Modifier.size(13.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("复制", style = MaterialTheme.typography.labelMedium, color = p.muted)
+                                }
                             }
                         }
                         Text(
@@ -240,7 +365,9 @@ fun Markdown(
             }
         }
 
-        if (fileLinks.isNotEmpty()) {
+        if (imageRefs.isNotEmpty()) DisableSelection { ChatImageGrid(imageRefs) }
+
+        if (fileLinks.isNotEmpty()) DisableSelection {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -248,10 +375,11 @@ fun Markdown(
                 fileLinks.forEach { link ->
                     val lower = link.path.lowercase()
                     val isVideo = lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm") || lower.endsWith(".mkv") || lower.endsWith(".m4v")
+                    val isAudio = com.bslab.dshmuscle.data.isAudioPath(lower)
                     val actionText = when {
                         isImagePath(lower) -> "查看"
                         lower.endsWith(".apk") -> "下载安装"
-                        isVideo -> "播放"
+                        isVideo || isAudio -> "播放"
                         else -> "打开"
                     }
                     val icon = when {
@@ -264,7 +392,7 @@ fun Markdown(
                             .clip(RoundedCornerShape(10.dp))
                             .background(p.cardHigh)
                             .border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                            .clickable { onOpenFile(link.path) }
+                            .clickable { onOpenFile(ChatImageRefs.openTarget(link.path)) }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -317,26 +445,28 @@ private fun MarkdownTable(
     var cardMode by remember(headers, rows.size) { mutableStateOf(true) }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                "共 ${rows.size} 项",
-                style = MaterialTheme.typography.labelSmall,
-                color = p.muted,
-            )
-            Text(
-                if (cardMode) "切为表格" else "切为卡片",
-                style = MaterialTheme.typography.labelSmall,
-                color = p.accent,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(p.accent.copy(alpha = 0.12f))
-                    .clickable { cardMode = !cardMode }
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-            )
+        DisableSelection {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "共 ${rows.size} 项",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = p.muted,
+                )
+                Text(
+                    if (cardMode) "切为表格" else "切为卡片",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = p.accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(p.accent.copy(alpha = 0.12f))
+                        .clickable { cardMode = !cardMode }
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
         }
 
         if (cardMode) {
