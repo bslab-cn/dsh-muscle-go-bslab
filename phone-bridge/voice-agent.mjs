@@ -433,7 +433,8 @@ export function createVoiceAgent({
         }
 
         if (assembled.finish?.kind === "error") {
-          throw new Error(assembled.finish.message || "llm stream error");
+          const detail = assembled.finish.message || assembled.finish.error?.message || JSON.stringify(assembled.finish);
+          throw new Error(`llm stream error: ${detail}`);
         }
 
         if (assembled.blocks.length > 0) {
@@ -467,15 +468,10 @@ export function createVoiceAgent({
           }
           messages.push({
             id: randomUUID(),
-            role: "user",
-            content: [
-              {
-                type: "tool-result",
-                toolCallId: call.id,
-                content: [{ type: "text", text: JSON.stringify(outcome.result) }],
-                ...(outcome.isError ? { isError: true } : {})
-              }
-            ],
+            role: "tool",
+            toolCallId: call.id,
+            content: [{ type: "text", text: JSON.stringify(outcome.result) }],
+            isError: Boolean(outcome.isError),
             source: { kind: "tool", callId: call.id }
           });
           if (outcome.done) {

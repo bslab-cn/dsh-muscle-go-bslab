@@ -375,6 +375,11 @@ test("voice_task runs direct DeepSeek Flash loop: open Alipay then close_app wit
         };
         yield { type: "finish", reason: { kind: "tool-use" } };
       } else if (stepCall === 2) {
+        const lastMsg = opts.messages[opts.messages.length - 1];
+        assert.equal(lastMsg.role, "tool");
+        assert.equal(lastMsg.toolCallId, "tc-1");
+        assert.equal(lastMsg.content[0].type, "text");
+        assert.equal(lastMsg.isError, false);
         yield {
           type: "block-end",
           index: 0,
