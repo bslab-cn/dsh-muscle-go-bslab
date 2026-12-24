@@ -3,17 +3,32 @@
 import { randomUUID } from "node:crypto";
 
 export const VOICE_AGENT_SYSTEM_PROMPT = [
-  "你是安卓手机极速控机助手（支持视觉看屏）。收到用户语音指令后，直接调用工具完成多步操作，不要输出多余解释。",
-  "规则：",
-  "1. 打开应用调 phone_act(action='launch_app', appName='应用名')；用户口述的可能是简称、外号、功能描述（如「炒股软件」「订外卖的」「看视频的」）或语音错别字：若不确定准确应用名，或 launch_app 返回未找到（错误里已带手机真实已装应用清单），直接调 phone_list_apps 或从清单中选出最匹配的应用，用其精确 packageName 调 launch_app(packageName=...) 打开！关闭当前应用调 phone_act(action='close_app')。",
-  "2. 平时优先直接用控件树（最快）。phone_act 默认返回操作后的最新屏幕控件树（含 screen:[宽,高] 与 nodes）。列表中可点击条目常已把子文本聚合成单条节点（如 '10086 | 话费通知 | 14:20' 或 '贵州茅台 | 600519 | 1520.00'）。点击第一条/第一只直接 click 对应 nodeId；若点击 nodeId 无效，改用坐标点击。",
-  "3. 按需开眼看屏：若遇到 ① 控件树节点稀疏或看不清目标（如 B 站视频封面卡片、同花顺自绘行情列表、图形广告关闭叉号）；② 点了一次没反应；③ 用户要求看画面/图片/图表/视频内容——立刻调用 phone_observe(includeScreenshot=true) 获取真实手机截图！看懂截图后优先使用千分比坐标 phone_act(action='click', rx=0..1000, ry=0..1000) 精准点击（0=最左/最顶，1000=最右/最底，不受分辨率和缩放影响）。",
-  "4. 若刚 launch_app 后界面是开屏广告或弹窗，先点「跳过/关闭/稍后/我知道了」（找不到文字就开眼看图点叉号）；若页面仍在加载或列表为空，调 phone_wait(ms=1500, observeAfter=true) 再看。",
-  "5. 若屏幕出现双开选择弹窗（com.vivo.doubleinstance），按用户意图或默认点主应用（vid 含 main 或左边）；若出现系统应用跳转确认弹窗（如 com.vivo.appfilter 提示是否允许打开应用），直接点「允许/打开/始终允许」。",
-  "6. 若目标不在当前页（如同花顺首页需先点底部「自选」或「行情」Tab，或列表在下方），主动切换 Tab 或用 swipe（可用 rx1=500, ry1=750, rx2=500, ry2=300）查找。",
+  "你是安卓手机极速控机助手（具备视觉看屏能力）。收到用户语音指令后，直接调用工具完成多步操作，不要输出多余解释。",
+  "核心规则：",
+  "1. 打开应用调 phone_act(action='launch_app', appName='应用名')；用户口述可能是简称、外号、泛称（如「炒股软件」「看视频的」）或错别字：若不确定或返回未找到（错误里带手机已装应用清单），调 phone_list_apps 或从清单选出最匹配的精确 packageName 打开。关闭当前应用调 close_app。",
+  "2. 读懂屏幕控件树：nodes 已按真实屏幕「从上到下、从左到右」视觉顺序排好，并剔除了离屏元素；每个节点自带归一化千分比中心坐标 p:[rx,ry] 与范围 b:[rx1,ry1,rx2,ry2]（0=最左/最顶，1000=最右/最底）。若同时附带了真实手机截图，务必对照截图确认位置后再点！点击优先使用 nodeId 或目标文字/行中心的千分比坐标 rx/ry。",
+  "3. 常见复杂界面精准识别：",
+  "   - 双开选择弹窗（com.vivo.doubleinstance）：只点 vid 含 main（主应用/左边，默认首选）或 clone（分身/右边，仅用户明确要求分身/右边/第二个时）的节点；绝不要点弹窗标题或外层容器！",
+  "   - 微信（com.tencent.mm）聊天列表：顶部标题栏（「微信(N)」「搜索」「+」）和「Windows/Mac 微信已登录」横幅不是聊天；真正的「第一个聊天」是紧贴顶部栏/搜索框下方第一条真实会话行（ry 通常在 130–260，包含联系人/群名与最近消息时间）。结合截图与节点位置，直接点该聊天行的 nodeId 或其行中心坐标 rx/ry！",
+  "   - 同花顺（com.hexin.plat.android）自选股/行情：页面上方的大盘指数（上证指数/深证成指/创业板指）、分类 Tab（全部/沪深/港美/板块）和列标题（名称/最新/涨幅/涨跌）都不是自选股票！真正的第一只自选股票在列标题行的正下方。务必对照截图分辨每只股票所在行，点击对应股票名称区域（通常 rx 在 100–350，ry 为该股票行中心）！",
+  "4. 善用视觉看屏：若页面还没截图且控件树看不清（如自绘行情、视频封面、图形广告叉号、列表分不清哪一条），立刻调 phone_observe(includeScreenshot=true) 看真实截图；若提示「上次点击后页面未变化」，绝不要重复点同一位置，结合截图改点准确坐标 rx/ry。",
+  "5. 开屏广告/系统弹窗：遇到开屏广告先点「跳过/关闭/我知道了」（找不到文字就看截图点叉号）；遇到系统跳转确认弹窗（com.vivo.appfilter 等）直接点「允许/打开/始终允许」；页面加载中或列表为空时调 phone_wait(ms=1500, observeAfter=true)。",
+  "6. 目标不在当前页时主动切换底部 Tab（如同花顺「自选」/「行情」、微信「微信」Tab）或用 swipe(rx1=500, ry1=750, rx2=500, ry2=300) 滚动查找。",
   "7. 严禁替用户确认支付、转账、下单、删除、卸载等高危操作。",
-  "8. 全部完成后立刻调用 phone_done(summary='结果')；若用户要求「看看是什么/读一下」，summary 必须写出实际看到的关键内容（不超过 64 字），引擎会自动展示在手机悬浮球上。"
+  "8. 全部完成后立刻调 phone_done(summary='结果')；若用户要求「看看是什么/读一下」，summary 必须写出实际看到的关键内容（不超过 64 字），会自动显示在手机悬浮球上。"
 ].join("\n");
+
+/** 列表结构复杂或强依赖视觉排版的常见应用：落地或翻页时可自动附带截图，免去盲猜。 */
+const AUTO_VISION_PACKAGES = new Set([
+  "com.tencent.mm",
+  "com.hexin.plat.android",
+  "com.eastmoney.android.berlin",
+  "tv.danmaku.bili",
+  "com.xingin.xhs",
+  "com.ss.android.ugc.aweme",
+  "com.taobao.taobao",
+  "com.sankuai.meituan"
+]);
 
 export const VOICE_AGENT_ACTIONS = [
   "click",
@@ -76,6 +91,7 @@ export const FAST_PHONE_TOOLS = [
         packageName: { type: "string" },
         appName: { type: "string", description: "launch_app 要打开的应用名称，如 微信、短信、同花顺、支付宝。" },
         observeAfter: { type: "boolean", description: "操作后是否自动回传新屏幕，默认 true。" },
+        includeScreenshot: { type: "boolean", description: "操作后回屏时是否顺带附带真实截图，默认按需自动触发；遇到复杂视觉页面可显式设为 true。" },
         observeDelayMs: { type: "integer", minimum: 0, maximum: 3000, description: "操作后等待回屏毫秒数，默认 launch_app 1500，其余 450。" }
       },
       required: ["action"],
@@ -310,34 +326,106 @@ export async function assembleLlmStream(stream, signal) {
   return { blocks, toolCalls, text: texts.join("").trim(), finish, replayState };
 }
 
-/** Compact observation payload to minimize tokens and latency for fast models. */
+function normalizeBounds(bounds, screen) {
+  if (!Array.isArray(bounds) || bounds.length !== 4) return null;
+  const [l, t, r, b] = bounds.map(Number);
+  if (![l, t, r, b].every(Number.isFinite)) return null;
+  if (!Array.isArray(screen) || screen.length !== 2) return null;
+  const sw = Number(screen[0]);
+  const sh = Number(screen[1]);
+  if (!Number.isFinite(sw) || !Number.isFinite(sh) || sw <= 0 || sh <= 0) return null;
+  // Already normalized? (Phone sends pixel coords >= screen size, screen >= 200)
+  const clamp = (v) => Math.max(0, Math.min(1000, Math.round(v)));
+  const rx1 = clamp((l / sw) * 1000);
+  const ry1 = clamp((t / sh) * 1000);
+  const rx2 = clamp((r / sw) * 1000);
+  const ry2 = clamp((b / sh) * 1000);
+  const cx = clamp(((l + r) / 2 / sw) * 1000);
+  const cy = clamp(((t + b) / 2 / sh) * 1000);
+  return { p: [cx, cy], nb: [rx1, ry1, rx2, ry2], offscreen: r <= 0 || l >= sw || b <= 0 || t >= sh || r <= l || b <= t };
+}
+
+/**
+ * Compact & visually sort observation payload:
+ * - filters out offscreen nodes (e.g. adjacent ViewPager tabs in WeChat/Tonghuashun)
+ * - attaches normalized 0..1000 center `p:[rx,ry]` and bounds `b:[rx1,ry1,rx2,ry2]`
+ * - sorts top-to-bottom by visual row band, then left-to-right so split-column tables
+ *   (like Tonghuashun watchlist name + price columns) align in reading order!
+ */
 export function compactObservation(obs, maxNodes = 100) {
   if (!obs || typeof obs !== "object") return obs;
   const out = {};
   if (obs.package !== undefined) out.package = obs.package;
-  if (Array.isArray(obs.screen) && obs.screen.length === 2) out.screen = obs.screen;
+  const screen = Array.isArray(obs.screen) && obs.screen.length === 2 ? obs.screen : null;
+  if (screen) out.screen = screen;
   if (obs.error) out.error = obs.error;
   if (Array.isArray(obs.nodes)) {
-    const sliced = obs.nodes.slice(0, maxNodes).map((n) => {
-      if (n && typeof n === "object" && (n.t !== undefined || n.d !== undefined || n.f !== undefined || n.b !== undefined)) {
-        return n;
+    const mapped = [];
+    for (let idx = 0; idx < obs.nodes.length; idx++) {
+      const n = obs.nodes[idx];
+      if (!n || typeof n !== "object") continue;
+      const isAlreadyCompact = n.t !== undefined || n.d !== undefined || n.f !== undefined || n.b !== undefined;
+      const isAlreadyNormalized = Array.isArray(n.p) && n.p.length === 2;
+      const rawBounds = isAlreadyCompact ? n.b : n.bounds;
+      const norm = isAlreadyNormalized ? { p: n.p, nb: Array.isArray(n.b) && n.b.length === 4 ? n.b : [n.p[0], n.p[1], n.p[0], n.p[1]], offscreen: false } : normalizeBounds(rawBounds, screen);
+      if (norm?.offscreen) continue;
+      let item;
+      if (isAlreadyCompact) {
+        item = { ...n };
+        if (norm) {
+          item.p = norm.p;
+          item.b = norm.nb;
+        }
+      } else {
+        item = { id: n.id };
+        if (n.text) item.t = String(n.text).slice(0, 88);
+        if (n.contentDescription) item.d = String(n.contentDescription).slice(0, 60);
+        if (n.viewId) item.vid = String(n.viewId).split("/").pop();
+        const flags = [];
+        if (n.clickable) flags.push("c");
+        if (n.editable) flags.push("e");
+        if (n.scrollable) flags.push("s");
+        if (flags.length) item.f = flags.join("");
+        if (norm) {
+          item.p = norm.p;
+          item.b = norm.nb;
+        } else if (Array.isArray(rawBounds) && rawBounds.length === 4) {
+          item.b = rawBounds;
+        }
       }
-      const item = { id: n.id };
-      if (n.text) item.t = String(n.text).slice(0, 88);
-      if (n.contentDescription) item.d = String(n.contentDescription).slice(0, 60);
-      if (n.viewId) item.vid = String(n.viewId).split("/").pop();
-      const flags = [];
-      if (n.clickable) flags.push("c");
-      if (n.editable) flags.push("e");
-      if (n.scrollable) flags.push("s");
-      if (flags.length) item.f = flags.join("");
-      if (Array.isArray(n.bounds) && n.bounds.length === 4) item.b = n.bounds;
-      return item;
-    });
-    out.nodes = sliced;
-    if (obs.truncated || obs.nodes.length > maxNodes) out.truncated = true;
+      const sortY = norm ? Math.floor(norm.p[1] / 22) : 9999;
+      const sortX = norm ? norm.nb[0] : 9999;
+      mapped.push({ item, sortY, sortX, origIdx: idx });
+    }
+    if (screen) {
+      mapped.sort((a, b) => a.sortY - b.sortY || a.sortX - b.sortX || a.origIdx - b.origIdx);
+    }
+    out.nodes = mapped.slice(0, maxNodes).map((m) => m.item);
+    if (obs.truncated || mapped.length > maxNodes) out.truncated = true;
   }
   return out;
+}
+
+function screenSignature(obs) {
+  if (!obs || typeof obs !== "object") return "";
+  const pkg = obs.package || "";
+  const nodes = Array.isArray(obs.nodes) ? obs.nodes : [];
+  const head = nodes.slice(0, 12).map((n) => `${n.t || n.text || ""}:${n.d || n.contentDescription || ""}:${Array.isArray(n.p) ? n.p.join(",") : ""}`).join("|");
+  return `${pkg}::${nodes.length}::${head}`;
+}
+
+function shouldAutoAttachScreenshot(obs, action, stuck) {
+  if (!obs || typeof obs !== "object") return false;
+  const pkg = String(obs.package || "");
+  if (!pkg || pkg === "com.vivo.doubleinstance" || pkg === "com.vivo.appfilter" || isLauncherOrSelfPkg(pkg)) {
+    return Boolean(stuck);
+  }
+  if (stuck) return true;
+  if (AUTO_VISION_PACKAGES.has(pkg)) return true;
+  const count = Array.isArray(obs.nodes) ? obs.nodes.length : 0;
+  if (count <= 5 && action !== "back" && action !== "home") return true;
+  if (obs.truncated === true) return true;
+  return false;
 }
 
 function compactActResult(data) {
@@ -466,6 +554,23 @@ export function createVoiceAgent({
     }
   }
 
+  async function attachScreenshotFromPayload(rawObs, targetResult, visionState) {
+    if (!visionState.enabled) return null;
+    if (rawObs?.screenshotBase64) {
+      const saved = await saveScreenshotAttachment(rawObs.screenshotBase64, rawObs.screenshotMime);
+      if (saved.ref) {
+        targetResult.screenshotAttached = true;
+        return saved.ref;
+      }
+      if (saved.note) targetResult.screenshotNote = saved.note;
+      return null;
+    }
+    if (rawObs?.screenshotError) {
+      targetResult.screenshotNote = rawObs.screenshotError;
+    }
+    return null;
+  }
+
   async function executeTool(call, signal, visionState) {
     const name = call.name;
     const args = call.arguments || {};
@@ -480,23 +585,15 @@ export function createVoiceAgent({
       case "phone_observe": {
         const maxNodes = Number.isFinite(args.maxNodes) ? Math.min(160, Math.max(1, args.maxNodes)) : 100;
         const wantShot = args.includeScreenshot === true && visionState.enabled;
-        const data = await bridge.enqueueCommand("observe", { includeScreenshot: wantShot, maxNodes }, 20000);
+        const data = await bridge.enqueueCommand("observe", { includeScreenshot: wantShot, maxNodes }, wantShot ? 25000 : 18000);
         const result = compactObservation(data, maxNodes);
+        visionState.lastSig = screenSignature(result);
+        if (result?.package) visionState.lastPkg = result.package;
         let imageRef = null;
         if (wantShot) {
-          if (data?.screenshotBase64) {
-            const saved = await saveScreenshotAttachment(data.screenshotBase64, data.screenshotMime);
-            imageRef = saved.ref;
-            if (imageRef) {
-              result.screenshotAttached = true;
-            } else if (saved.note) {
-              result.screenshotNote = saved.note;
-            }
-          } else if (data?.screenshotError) {
-            result.screenshotNote = data.screenshotError;
-          }
+          imageRef = await attachScreenshotFromPayload(data, result, visionState);
         } else if (args.includeScreenshot === true && !visionState.enabled) {
-          result.screenshotNote = "当前模型不支持图像输入，请依据控件树操作";
+          result.screenshotNote = "当前模型或桌面附件服务不支持图像输入，请依据控件树操作";
         }
         return { done: false, result, imageRef };
       }
@@ -505,12 +602,22 @@ export function createVoiceAgent({
         if (!VOICE_AGENT_ACTIONS.includes(action)) {
           return { done: false, isError: true, result: { error: `unsupported action: ${action}` } };
         }
-        const { observeAfter, observeDelayMs, ...rest } = args;
+        const { observeAfter, observeDelayMs, includeScreenshot, ...rest } = args;
         const shouldObserve = observeAfter !== false;
+        const explicitShot = includeScreenshot === true && visionState.enabled;
+        const inlineAutoShot = Boolean(
+          visionState.enabled &&
+          shouldObserve &&
+          includeScreenshot !== false &&
+          (action === "click" || action === "long_click" || action === "swipe") &&
+          AUTO_VISION_PACKAGES.has(visionState.lastPkg || "")
+        );
+        const prevSig = visionState.lastSig || "";
         const payload = {
           ...rest,
           action,
           observeAfter: shouldObserve,
+          observeScreenshot: explicitShot || inlineAutoShot,
           observeDelayMs: Number.isFinite(observeDelayMs) ? observeDelayMs : action === "launch_app" ? 1500 : 450,
           maxNodes: 100
         };
@@ -526,19 +633,57 @@ export function createVoiceAgent({
           if (stillLoading) {
             await sleep(launchRetryWaitMs, signal);
             try {
-              const refreshed = await bridge.enqueueCommand("observe", { includeScreenshot: false, maxNodes: 100 }, 15000);
+              const autoShot = visionState.enabled && (explicitShot || AUTO_VISION_PACKAGES.has(launchedPkg));
+              const refreshed = await bridge.enqueueCommand("observe", { includeScreenshot: autoShot, maxNodes: 100 }, autoShot ? 25000 : 18000);
               data = { ...data, observation: refreshed };
             } catch {}
           }
         }
-        return { done: false, result: compactActResult(data) };
+        const rawObs = data?.observation ?? null;
+        const compacted = compactActResult(data);
+        const curSig = compacted.observation ? screenSignature(compacted.observation) : "";
+        const stuck = Boolean(
+          shouldObserve &&
+          (action === "click" || action === "long_click") &&
+          prevSig &&
+          curSig &&
+          prevSig === curSig
+        );
+        if (curSig) visionState.lastSig = curSig;
+        if (compacted.observation?.package) visionState.lastPkg = compacted.observation.package;
+        if (stuck) {
+          compacted.stuckHint = "上次点击后屏幕内容几乎无变化，请勿重复点击同一位置；请结合截图改用目标文字/行中心的 rx/ry 坐标精准点击";
+        }
+        let imageRef = null;
+        if (visionState.enabled && shouldObserve) {
+          if (rawObs?.screenshotBase64 || rawObs?.screenshotError) {
+            imageRef = await attachScreenshotFromPayload(rawObs, compacted, visionState);
+          } else if (
+            !signal.aborted &&
+            includeScreenshot !== false &&
+            shouldAutoAttachScreenshot(compacted.observation, action, stuck)
+          ) {
+            try {
+              const shotObs = await bridge.enqueueCommand("observe", { includeScreenshot: true, maxNodes: 100 }, 25000);
+              if (shotObs) {
+                compacted.observation = compactObservation(shotObs, 100);
+                visionState.lastSig = screenSignature(compacted.observation);
+                if (compacted.observation?.package) visionState.lastPkg = compacted.observation.package;
+                imageRef = await attachScreenshotFromPayload(shotObs, compacted, visionState);
+              }
+            } catch {}
+          }
+        }
+        return { done: false, result: compacted, imageRef };
       }
       case "phone_wait": {
         const ms = Number.isFinite(args.ms) ? Math.min(10000, Math.max(100, args.ms)) : 700;
         await sleep(ms, signal);
         if (args.observeAfter === true) {
-          const data = await bridge.enqueueCommand("observe", { includeScreenshot: false, maxNodes: 100 }, 15000);
-          return { done: false, result: compactObservation(data, 100) };
+          const data = await bridge.enqueueCommand("observe", { includeScreenshot: false, maxNodes: 100 }, 18000);
+          const result = compactObservation(data, 100);
+          visionState.lastSig = screenSignature(result);
+          return { done: false, result };
         }
         return { done: false, result: { ok: true, waitedMs: ms } };
       }
@@ -563,8 +708,11 @@ export function createVoiceAgent({
       ? `用户语音指令：${task.text}\n当前手机前台应用：${task.currentPackage}`
       : `用户语音指令：${task.text}`;
     const visionState = {
-      enabled: Boolean(route.supportsImage && typeof getAttachments === "function" && getAttachments())
+      enabled: Boolean(route.supportsImage && typeof getAttachments === "function" && getAttachments()),
+      lastSig: "",
+      lastPkg: task.currentPackage || ""
     };
+    task.visionEnabled = visionState.enabled;
     const messages = [
       {
         id: randomUUID(),
@@ -680,6 +828,8 @@ export function createVoiceAgent({
             obsPkg: obs?.package ?? null,
             obsNodes: Array.isArray(obs?.nodes) ? obs.nodes.length : null,
             screenshot: Boolean(outcome.imageRef),
+            ...(outcome.result?.screenshotNote ? { screenshotNote: outcome.result.screenshotNote } : {}),
+            ...(outcome.result?.stuckHint ? { stuck: true } : {}),
             ...(outcome.isError ? { error: outcome.result?.error } : {})
           });
           const toolContent = [{ type: "text", text: JSON.stringify(outcome.result) }];

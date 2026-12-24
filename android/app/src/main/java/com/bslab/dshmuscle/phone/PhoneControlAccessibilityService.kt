@@ -8,6 +8,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Base64
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
@@ -65,22 +66,114 @@ class PhoneControlAccessibilityService : AccessibilityService() {
     // ---- observe ----
 
     private fun activeRoot(): AccessibilityNodeInfo? {
-        rootInActiveWindow?.let { return it }
-        return runCatching {
-            windows?.lastOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root != null }?.root
-        }.getOrNull()
+        val active = rootInActiveWindow
+        if (active != null && active.childCount > 0 && active.packageName?.toString() != null) {
+            val activeType = runCatching { active.window?.type }.getOrNull()
+            val isOwnOverlay = active.packageName?.toString() == packageName &&
+                activeType != null && activeType != AccessibilityWindowInfo.TYPE_APPLICATION
+            val isA11yOverlay = activeType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+            if (!isOwnOverlay && !isA11yOverlay) {
+                return active
+            }
+        }
+        val appRoots = runCatching {
+            windows.orEmpty()
+                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root != null }
+                .mapNotNull { it.root }
+        }.getOrDefault(emptyList())
+        appRoots.lastOrNull { it.childCount > 0 }?.let { return it }
+        return active ?: appRoots.lastOrNull()
+    }
+
+    private fun isListContainerClass(className: CharSequence?): Boolean {
+        val name = className?.toString().orEmpty()
+        return name.contains("RecyclerView", ignoreCase = true) ||
+            name.contains("ListView", ignoreCase = true) ||
+            name.contains("GridView", ignoreCase = true) ||
+            name.contains("AbsListView", ignoreCase = true)
+    }
+
+    private fun isCompletelyOffscreen(r: Rect, screenW: Int, screenH: Int): Boolean =
+        r.width() > 0 && r.height() > 0 && (r.right <= 0 || r.left >= screenW || r.bottom <= 0 || r.top >= screenH)
+
+    private fun isVisibleOnScreen(r: Rect, screenW: Int, screenH: Int): Boolean =
+        r.width() > 0 && r.height() > 0 && r.right > 0 && r.left < screenW && r.bottom > 0 && r.top < screenH
+
+    /** 统计子树中拥有独立点击意图的可交互子节点数（预算受控，避免把双开弹窗/底栏误聚成单个节点）。 */
+    private fun countDistinctInteractiveDescendants(
+        n: AccessibilityNodeInfo,
+        screenW: Int,
+        screenH: Int,
+        depth: Int,
+        budget: IntArray,
+    ): Int {
+        if (depth >= 4 || budget[0] <= 0) return 0
+        var count = 0
+        val cc = n.childCount
+        for (i in 0 until cc) {
+            if (budget[0] <= 0 || count >= 2) break
+            val c = n.getChild(i) ?: continue
+            budget[0]--
+            if (!c.isVisibleToUser) continue
+            val cr = Rect().also { c.getBoundsInScreen(it) }
+            if (isCompletelyOffscreen(cr, screenW, screenH)) continue
+            if (c.isEditable || c.isScrollable) {
+                count += 2
+                break
+            }
+            if (c.isClickable) {
+                val hasOwnLabel = !c.text.isNullOrBlank() || !c.contentDescription.isNullOrBlank() ||
+                    PhoneControlProtocol.isMeaningfulViewId(c.viewIdResourceName)
+                if (hasOwnLabel || c.childCount > 0) {
+                    count++
+                    if (count >= 2) break
+                }
+            } else {
+                count += countDistinctInteractiveDescendants(c, screenW, screenH, depth + 1, budget)
+            }
+        }
+        return count
+    }
+
+    private fun collectSubtreeLabelsOrdered(
+        n: AccessibilityNodeInfo,
+        screenW: Int,
+        screenH: Int,
+        out: MutableList<Triple<Int, Int, String>>,
+        depth: Int,
+        budget: IntArray,
+    ) {
+        if (out.size >= 10 || depth > 5 || budget[0] <= 0) return
+        if (!n.isVisibleToUser) return
+        val r = Rect().also { n.getBoundsInScreen(it) }
+        if (isCompletelyOffscreen(r, screenW, screenH)) return
+        if (n.isPassword) {
+            out.add(Triple(r.top, r.left, PhoneControlProtocol.PASSWORD_PLACEHOLDER))
+            return
+        }
+        n.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out.add(Triple(r.top, r.left, it)) }
+        n.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out.add(Triple(r.top, r.left, it)) }
+        val cc = n.childCount
+        for (i in 0 until cc) {
+            if (out.size >= 10 || budget[0] <= 0) break
+            val c = n.getChild(i) ?: continue
+            budget[0]--
+            collectSubtreeLabelsOrdered(c, screenW, screenH, out, depth + 1, budget)
+        }
     }
 
     suspend fun observe(includeScreenshot: Boolean, maxNodes: Int): JSONObject {
         val limit = PhoneControlProtocol.clampMaxNodes(maxNodes)
         val dm = resources.displayMetrics
+        val screenW = dm.widthPixels.coerceAtLeast(1)
+        val screenH = dm.heightPixels.coerceAtLeast(1)
         var root = activeRoot()
         if (root == null) {
             delay(250)
             root = activeRoot()
         }
         val out = JSONObject()
-        out.put("screen", JSONArray().put(dm.widthPixels).put(dm.heightPixels))
+        out.put("screen", JSONArray().put(screenW).put(screenH))
         val nodes = JSONArray()
         var truncated = false
         clearNodeCache()
@@ -88,39 +181,58 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             out.put("package", lastPackage ?: JSONObject.NULL)
             out.put("nodes", nodes).put("truncated", false).put("error", "当前窗口不可读取")
         } else {
-            val screenArea = dm.widthPixels.toLong().coerceAtLeast(1L) * dm.heightPixels.toLong().coerceAtLeast(1L)
+            val screenArea = screenW.toLong() * screenH.toLong()
+            val maxCardArea = (screenArea * 35L) / 100L
+            val maxCardHeight = (screenH * 32) / 100
             var counter = 0
-            fun walk(n: AccessibilityNodeInfo, depth: Int) {
-                if (truncated || depth > 60) return
-                if (n.isVisibleToUser) {
+            var visited = 0
+            val deadlineMs = SystemClock.elapsedRealtime() + OBSERVE_BUDGET_MS
+
+            fun walk(n: AccessibilityNodeInfo, depth: Int, parentIsList: Boolean) {
+                if (truncated || depth > 48) return
+                visited++
+                if (visited > MAX_OBSERVE_VISITED || (visited and 31 == 0 && SystemClock.elapsedRealtime() > deadlineMs)) {
+                    truncated = true
+                    return
+                }
+                val r = Rect().also { n.getBoundsInScreen(it) }
+                // 离屏容器（如微信/同花顺 ViewPager 左右未显示标签页）整棵子树直接剪枝
+                if (isCompletelyOffscreen(r, screenW, screenH)) return
+
+                var emittedThisNode = false
+                if (n.isVisibleToUser && isVisibleOnScreen(r, screenW, screenH)) {
                     val pw = n.isPassword
-                    val r = Rect().also { n.getBoundsInScreen(it) }
-                    val area = r.width().toLong().coerceAtLeast(0L) * r.height().toLong().coerceAtLeast(0L)
-                    // 复合可点击卡片（如短信条目、股票行）：外层 clickable，文字在子节点里，直接聚合为单个可点节点
-                    if (!pw && n.isClickable && !n.isEditable && !n.isScrollable &&
-                        n.childCount > 0 && area > 0L && area < screenArea / 2L
+                    val area = r.width().toLong() * r.height().toLong()
+                    val isListItemCandidate = parentIsList && r.width() >= (screenW * 22) / 100 && r.height() >= (screenH * 2) / 100
+                    // 复合可点击卡片或 ListView/RecyclerView 列表项（如微信聊天行、同花顺股票行、短信条目）
+                    if (!pw && (n.isClickable || isListItemCandidate) && !n.isEditable && !n.isScrollable &&
+                        n.childCount > 0 && area in 1L..maxCardArea && r.height() <= maxCardHeight
                     ) {
-                        val hasInnerInteractive = hasInteractiveDescendant(n, 0)
-                        val parts = ArrayList<String>(8)
-                        collectSubtreeLabels(n, parts, 0)
-                        val merged = PhoneControlProtocol.aggregateCardLabels(parts, maxLen = 96)
-                        if (merged.isNotEmpty() || (!hasInnerInteractive && !n.viewIdResourceName.isNullOrBlank())) {
-                            if (counter >= limit) {
-                                truncated = true
+                        val interactiveCount = countDistinctInteractiveDescendants(n, screenW, screenH, 0, intArrayOf(18))
+                        if (interactiveCount <= 1) {
+                            val collected = ArrayList<Triple<Int, Int, String>>(8)
+                            collectSubtreeLabelsOrdered(n, screenW, screenH, collected, 0, intArrayOf(28))
+                            collected.sortWith(compareBy<Triple<Int, Int, String>> { it.first / 28 }.thenBy { it.second })
+                            val merged = PhoneControlProtocol.aggregateCardLabels(collected.map { it.third }, maxLen = 96)
+                            if (merged.isNotEmpty() || (!n.viewIdResourceName.isNullOrBlank() && PhoneControlProtocol.isMeaningfulViewId(n.viewIdResourceName))) {
+                                if (counter >= limit) {
+                                    truncated = true
+                                    return
+                                }
+                                counter++
+                                val json = PhoneControlProtocol.buildNode(
+                                    counter, n.className, merged.ifEmpty { n.text }, n.contentDescription, n.viewIdResourceName,
+                                    true, false, false, n.isEnabled, false,
+                                    r.left.coerceIn(0, screenW), r.top.coerceIn(0, screenH),
+                                    r.right.coerceIn(0, screenW), r.bottom.coerceIn(0, screenH),
+                                )
+                                nodes.put(json)
+                                synchronized(nodeCache) { nodeCache["n$counter"] = AccessibilityNodeInfo.obtain(n) }
                                 return
                             }
-                            counter++
-                            val json = PhoneControlProtocol.buildNode(
-                                counter, n.className, merged.ifEmpty { n.text }, n.contentDescription, n.viewIdResourceName,
-                                true, false, false, n.isEnabled, false,
-                                r.left, r.top, r.right, r.bottom,
-                            )
-                            nodes.put(json)
-                            synchronized(nodeCache) { nodeCache["n$counter"] = AccessibilityNodeInfo.obtain(n) }
-                            if (!hasInnerInteractive) return
                         }
                     }
-                    if (PhoneControlProtocol.shouldKeepNode(n.text, n.contentDescription, n.isClickable, n.isEditable, n.isScrollable, pw)) {
+                    if (!emittedThisNode && PhoneControlProtocol.shouldKeepNode(n.text, n.contentDescription, n.isClickable, n.isEditable, n.isScrollable, pw)) {
                         val hasLabel = !n.text.isNullOrBlank() || !n.contentDescription.isNullOrBlank()
                         val meaningfulId = PhoneControlProtocol.isMeaningfulViewId(n.viewIdResourceName)
                         val skipEmptyShell = !hasLabel && !pw && !n.isEditable && !n.isScrollable && !meaningfulId
@@ -133,19 +245,24 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                             val json = PhoneControlProtocol.buildNode(
                                 counter, n.className, n.text, n.contentDescription, n.viewIdResourceName,
                                 n.isClickable, n.isEditable, n.isScrollable, n.isEnabled, pw,
-                                r.left, r.top, r.right, r.bottom,
+                                r.left.coerceIn(0, screenW), r.top.coerceIn(0, screenH),
+                                r.right.coerceIn(0, screenW), r.bottom.coerceIn(0, screenH),
                             )
                             nodes.put(json)
                             synchronized(nodeCache) { nodeCache["n$counter"] = AccessibilityNodeInfo.obtain(n) }
+                            emittedThisNode = true
                         }
                     }
                 }
-                for (i in 0 until n.childCount) {
+                val isList = isListContainerClass(n.className)
+                val cc = n.childCount
+                for (i in 0 until cc) {
+                    if (truncated) break
                     val c = n.getChild(i) ?: continue
-                    walk(c, depth + 1)
+                    walk(c, depth + 1, isList)
                 }
             }
-            walk(root, 0)
+            walk(root, 0, false)
             out.put("package", root.packageName?.toString() ?: JSONObject.NULL)
             out.put("nodes", nodes).put("count", counter).put("truncated", truncated)
         }
@@ -191,9 +308,12 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                                     if (scaled !== soft) scaled.recycle()
                                     return Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
                                 }
-                                var b64 = encode(720, 62)
-                                if (b64.length > 140_000) {
-                                    b64 = encode(540, 48)
+                                var b64 = encode(960, 56)
+                                if (b64.length > 95_000) {
+                                    b64 = encode(840, 46)
+                                }
+                                if (b64.length > 130_000) {
+                                    b64 = encode(720, 40)
                                 }
                                 soft.recycle()
                                 b64
@@ -237,17 +357,46 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             target = params.optString("packageName").ifBlank { params.optString("appName") }
         }
         val screen = ArrayList<String>()
-        activeRoot()?.let { collectTexts(it, screen, 0) }
+        val dm = resources.displayMetrics
+        activeRoot()?.let {
+            collectTexts(
+                it,
+                screen,
+                0,
+                dm.widthPixels.coerceAtLeast(1),
+                dm.heightPixels.coerceAtLeast(1),
+                intArrayOf(350),
+                SystemClock.elapsedRealtime() + 250L,
+            )
+        }
         return GuardInput(action, currentPackage(), target, screen, params.optString("text").takeIf { it.isNotBlank() })
     }
 
-    private fun collectTexts(n: AccessibilityNodeInfo, out: MutableList<String>, depth: Int) {
-        if (out.size >= 300 || depth > 40) return
-        if (!n.isPassword) {
+    private fun collectTexts(
+        n: AccessibilityNodeInfo,
+        out: MutableList<String>,
+        depth: Int,
+        screenW: Int,
+        screenH: Int,
+        budget: IntArray,
+        deadlineMs: Long,
+    ) {
+        if (out.size >= 150 || depth > 24 || budget[0] <= 0) return
+        budget[0]--
+        if ((budget[0] and 31) == 0 && SystemClock.elapsedRealtime() > deadlineMs) {
+            budget[0] = 0
+            return
+        }
+        val r = Rect().also { n.getBoundsInScreen(it) }
+        if (isCompletelyOffscreen(r, screenW, screenH)) return
+        if (!n.isPassword && n.isVisibleToUser) {
             n.text?.toString()?.takeIf { it.isNotBlank() }?.let(out::add)
             n.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let(out::add)
         }
-        for (i in 0 until n.childCount) n.getChild(i)?.let { collectTexts(it, out, depth + 1) }
+        for (i in 0 until n.childCount) {
+            if (out.size >= 150 || budget[0] <= 0) break
+            n.getChild(i)?.let { collectTexts(it, out, depth + 1, screenW, screenH, budget, deadlineMs) }
+        }
     }
 
     // ---- act ----
@@ -315,16 +464,6 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             else -> error("不支持的动作：$action")
         }
         return data.put("done", true)
-    }
-
-    private fun hasInteractiveDescendant(n: AccessibilityNodeInfo, depth: Int): Boolean {
-        if (depth >= 5) return false
-        for (i in 0 until n.childCount) {
-            val c = n.getChild(i) ?: continue
-            if (c.isVisibleToUser && (c.isClickable || c.isEditable || c.isScrollable)) return true
-            if (hasInteractiveDescendant(c, depth + 1)) return true
-        }
-        return false
     }
 
     private fun collectSubtreeLabels(n: AccessibilityNodeInfo, out: MutableList<String>, depth: Int) {
@@ -539,6 +678,8 @@ class PhoneControlAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val MAX_OBSERVE_VISITED = 900
+        private const val OBSERVE_BUDGET_MS = 1_800L
         @Volatile var instance: PhoneControlAccessibilityService? = null
 
         val KNOWN_APPS = mapOf(

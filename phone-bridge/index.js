@@ -98,7 +98,21 @@ export async function handlePhoneAction(bridge, payload, voiceAgent = null) {
   }
 }
 
-export async function startBridgeServer(bridge, socketPath = defaultSocketPath(), voiceAgent = null) {
+function readOptionalService(ctx, serviceName) {
+  try {
+    if (typeof ctx?.get === "function") {
+      const svc = ctx.get(serviceName);
+      if (svc) return svc;
+    }
+  } catch {}
+  try {
+    return ctx?.[serviceName] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function startBridgeServer(bridge, socketPath = defaultSocketPath(), voiceAgent = null, getMeta = null) {
   fs.mkdirSync(path.dirname(socketPath), { recursive: true });
   try {
     fs.unlinkSync(socketPath);
@@ -107,9 +121,11 @@ export async function startBridgeServer(bridge, socketPath = defaultSocketPath()
     try {
       const url = new URL(req.url, "http://localhost");
       if (req.method === "GET" && url.pathname === "/status") {
+        const meta = typeof getMeta === "function" ? getMeta() : {};
         return send(res, 200, {
           ok: true,
           ...bridge.getStatus(),
+          ...meta,
           ...(voiceAgent ? { voiceAgent: voiceAgent.getStatus() } : {})
         });
       }
@@ -177,32 +193,23 @@ export async function startBridgeServer(bridge, socketPath = defaultSocketPath()
 
 export function apply(ctx, _entryConfig = {}) {
   const bridge = createBridge();
-  const getLlm = () => {
-    try {
-      return ctx.llm ?? ctx.get?.("llm") ?? null;
-    } catch {
-      return null;
-    }
-  };
-  const getAttachments = () => {
-    try {
-      return ctx.attachments ?? ctx.get?.("attachments") ?? null;
-    } catch {
-      return null;
-    }
-  };
+  const getLlm = () => readOptionalService(ctx, "llm");
+  const getAttachments = () => readOptionalService(ctx, "attachments");
   const getFallbackRoute = () => {
     try {
-      const holder = ctx.get?.("agentDefaultModel");
+      const holder = readOptionalService(ctx, "agentDefaultModel");
       const sel = typeof holder?.currentSelection === "function" ? holder.currentSelection() : holder?.get?.();
       if (sel?.provider && sel?.model) return { provider: sel.provider, model: sel.model };
     } catch {}
     return null;
   };
   const voiceAgent = createVoiceAgent({ bridge, getLlm, getAttachments, getFallbackRoute });
+  const getMeta = () => ({
+    attachmentsAvailable: Boolean(getAttachments())
+  });
   let handle = null;
   let disposed = false;
-  startBridgeServer(bridge, defaultSocketPath(), voiceAgent)
+  startBridgeServer(bridge, defaultSocketPath(), voiceAgent, getMeta)
     .then((h) => {
       if (disposed) h.close();
       else handle = h;
@@ -211,10 +218,7 @@ export function apply(ctx, _entryConfig = {}) {
       console.error("[phone-bridge] socket server failed:", err?.message || err);
     });
 
-  let commandsSvc = null;
-  try {
-    commandsSvc = ctx.commands ?? ctx.get?.("commands") ?? null;
-  } catch {}
+  const commandsSvc = readOptionalService(ctx, "commands");
   const disposers = [];
   if (commandsSvc && typeof commandsSvc.register === "function") {
     const d = commandsSvc.register({

@@ -80,6 +80,21 @@ object PhoneControlGuard {
     private fun isAggregatedListEntry(target: String): Boolean =
         target.contains(" | ") || target.length > 14
 
+    private fun isWechatMainTabsScreen(screenTexts: List<String>): Boolean {
+        var tabHits = 0
+        var hasContacts = false
+        var hasDiscover = false
+        var hasMe = false
+        for (t in screenTexts) {
+            val s = t.trim()
+            if (!hasContacts && s == "通讯录") { hasContacts = true; tabHits++ }
+            else if (!hasDiscover && s == "发现") { hasDiscover = true; tabHits++ }
+            else if (!hasMe && s == "我") { hasMe = true; tabHits++ }
+            if (tabHits >= 2) return true
+        }
+        return false
+    }
+
     fun evaluate(input: GuardInput): GuardDecision {
         val action = input.action
         if (action !in interactiveActions) return allow()
@@ -94,11 +109,14 @@ object PhoneControlGuard {
 
         if (pkg in officePackages) {
             if (pkg == "com.tencent.mm") {
-                val keywords = if (listEntry) strongTargetRiskKeywords else wechatTargetRiskKeywords
+                val onMainTabs = isWechatMainTabsScreen(input.screenTexts)
+                val keywords = if (listEntry || onMainTabs) strongTargetRiskKeywords else wechatTargetRiskKeywords
                 val targetHit = keywords.firstOrNull { target.contains(it) }
                 if (targetHit != null) return block("微信资金/删除操作：$targetHit")
-                val screenHit = wechatScreenStrongSignals.firstOrNull { k -> input.screenTexts.any { it.contains(k) } }
-                if (screenHit != null) return block("微信收银台/转账/红包界面：$screenHit")
+                if (!onMainTabs) {
+                    val screenHit = wechatScreenStrongSignals.firstOrNull { k -> input.screenTexts.any { it.contains(k) } }
+                    if (screenHit != null) return block("微信收银台/转账/红包界面：$screenHit")
+                }
             }
             if (target in sendLabels) {
                 // 非微信办公应用的普通发送：目标之外仍要避开资金/删除关键词
@@ -107,11 +125,15 @@ object PhoneControlGuard {
             }
         }
 
-        val keywords = if (listEntry) strongTargetRiskKeywords else targetRiskKeywords
+        val keywords = if (listEntry || (pkg == "com.tencent.mm" && isWechatMainTabsScreen(input.screenTexts))) {
+            strongTargetRiskKeywords
+        } else {
+            targetRiskKeywords
+        }
         val targetHit = keywords.firstOrNull { target.contains(it) }
         if (targetHit != null) return block("高危按钮：$targetHit")
 
-        if (!isSmsPackage(pkg)) {
+        if (!isSmsPackage(pkg) && !(pkg == "com.tencent.mm" && isWechatMainTabsScreen(input.screenTexts))) {
             val screenHit = screenRiskKeywords.firstOrNull { k -> input.screenTexts.any { it.contains(k) } }
             if (screenHit != null) return block("当前界面涉及：$screenHit")
         }

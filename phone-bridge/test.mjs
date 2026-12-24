@@ -620,3 +620,163 @@ test("result_chunk reassembles multi-chunk observation + screenshot strictly und
     bridge.dispose();
   }
 });
+
+test("compactObservation drops offscreen nodes, adds 0..1000 center p:[rx,ry], and sorts split-column watchlist visually", () => {
+  const obs = {
+    package: "com.hexin.plat.android",
+    screen: [1000, 2000],
+    nodes: [
+      // Offscreen adjacent ViewPager tab (left >= screenW) must be dropped
+      { id: "n1", text: "离屏页面股票", clickable: true, bounds: [1000, 400, 1500, 500] },
+      // Left column stock 2 (y=600..700)
+      { id: "n2", text: "宁德时代 | 300750", clickable: true, bounds: [20, 600, 360, 700] },
+      // Left column stock 1 (y=400..500)
+      { id: "n3", text: "贵州茅台 | 600519", clickable: true, bounds: [20, 400, 360, 500] },
+      // Right column price for stock 1 (y=405..495) emitted much later in DFS
+      { id: "n4", text: "1520.00 | +1.25%", clickable: false, bounds: [500, 405, 960, 495] },
+      // Right column price for stock 2 (y=605..695)
+      { id: "n5", text: "210.50 | -0.80%", clickable: false, bounds: [500, 605, 960, 695] }
+    ]
+  };
+  const compact = compactObservation(obs, 100);
+  assert.equal(compact.nodes.length, 4);
+  assert.deepEqual(compact.nodes.map((n) => n.id), ["n3", "n4", "n2", "n5"]);
+  assert.deepEqual(compact.nodes[0].p, [190, 225]);
+  assert.deepEqual(compact.nodes[0].b, [20, 200, 360, 250]);
+  assert.deepEqual(compact.nodes[1].p, [730, 225]);
+  // Re-compacting already normalized nodes is idempotent
+  const twice = compactObservation(compact, 100);
+  assert.deepEqual(twice.nodes[0].p, [190, 225]);
+});
+
+test("apply resolves optional attachments via ctx.get('attachments') even when direct ctx.attachments throws (Cordis strict mode)", async () => {
+  const { dir, sock } = tmpSock();
+  process.env.DSH_PHONE_BRIDGE_SOCK = sock;
+  let def;
+  let cleanup;
+  const fakeAttach = { saveImage: async () => ({ attachmentId: "att-cordis-1" }) };
+  const cordisLikeCtx = {
+    commands: { register: (d) => ((def = d), () => {}) },
+    llm: {
+      listProviders: async () => [],
+      listModels: async () => []
+    },
+    get(serviceName) {
+      if (serviceName === "attachments") return fakeAttach;
+      if (serviceName === "commands") return this.commands;
+      if (serviceName === "llm") return this.llm;
+      return undefined;
+    },
+    get attachments() {
+      throw new Error('cannot get property "attachments" without inject');
+    },
+    effect: (fn) => (cleanup = fn())
+  };
+  apply(cordisLikeCtx);
+  try {
+    await new Promise((r) => setTimeout(r, 80));
+    const st = (await httpReq(sock, "GET", "/status")).body;
+    assert.equal(st.ok, true);
+    assert.equal(st.attachmentsAvailable, true);
+    assert.equal(def.name, "phone-bridge");
+  } finally {
+    if (cleanup) cleanup();
+    delete process.env.DSH_PHONE_BRIDGE_SOCK;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("voice_task auto-attaches screenshot on WeChat/Tonghuashun and emits stuckHint on no-op click", async () => {
+  const bridge = createBridge();
+  const savedImages = [];
+  let stepCall = 0;
+  let sawStuckHint = false;
+  let sawAutoShotOnWechat = false;
+
+  const fakeAttachments = {
+    async saveImage(input) {
+      savedImages.push(input);
+      return { attachmentId: `att-auto-${savedImages.length}`, mediaType: input.mediaType };
+    }
+  };
+  const fakeLlm = {
+    async listProviders() { return [{ id: "deepseek" }]; },
+    async listModels() { return [{ id: "deepseek-flash", inputModalities: ["text", "image"] }]; },
+    async *stream(opts) {
+      stepCall++;
+      if (stepCall === 1) {
+        yield { type: "block-end", index: 0, block: { type: "tool-call", id: "w1", name: "phone_act", arguments: JSON.stringify({ action: "launch_app", appName: "微信" }) } };
+        yield { type: "finish", reason: { kind: "tool-calls" } };
+      } else if (stepCall === 2) {
+        const lastTool = opts.messages[opts.messages.length - 1];
+        sawAutoShotOnWechat = lastTool.content.some((b) => b.type === "image");
+        yield { type: "block-end", index: 0, block: { type: "tool-call", id: "w2", name: "phone_act", arguments: JSON.stringify({ action: "click", nodeId: "n1" }) } };
+        yield { type: "finish", reason: { kind: "tool-calls" } };
+      } else {
+        const lastTool = opts.messages[opts.messages.length - 1];
+        const parsed = JSON.parse(lastTool.content[0].text);
+        sawStuckHint = typeof parsed.stuckHint === "string" && parsed.stuckHint.length > 0;
+        yield { type: "block-end", index: 0, block: { type: "tool-call", id: "w3", name: "phone_done", arguments: JSON.stringify({ summary: "测试完成" }) } };
+        yield { type: "finish", reason: { kind: "tool-calls" } };
+      }
+    }
+  };
+
+  const agent = createVoiceAgent({ bridge, getLlm: () => fakeLlm, getAttachments: () => fakeAttachments, launchRetryWaitMs: 0 });
+  const wechatTree = {
+    package: "com.tencent.mm",
+    screen: [1000, 2000],
+    nodes: [{ id: "n1", text: "张三 | 16:00 | 你好", clickable: true, bounds: [0, 300, 1000, 450] }]
+  };
+  let running = true;
+  const phone = (async () => {
+    while (running) {
+      const polled = await handlePhoneAction(bridge, { action: "poll", device: dev, timeoutMs: 100 }, agent);
+      const c = polled.command;
+      if (!c) continue;
+      if (c.type === "notify") {
+        await handlePhoneAction(bridge, { action: "result", id: c.id, ok: true, data: { shown: true } }, agent);
+      } else if (c.type === "observe") {
+        await handlePhoneAction(bridge, {
+          action: "result",
+          id: c.id,
+          ok: true,
+          data: {
+            ...wechatTree,
+            ...(c.payload.includeScreenshot ? { screenshotBase64: Buffer.from("fakejpg").toString("base64"), screenshotMime: "image/jpeg" } : {})
+          }
+        }, agent);
+      } else if (c.type === "act") {
+        await handlePhoneAction(bridge, {
+          action: "result",
+          id: c.id,
+          ok: true,
+          data: {
+            action: c.payload.action,
+            done: true,
+            package: "com.tencent.mm",
+            observation: {
+              ...wechatTree,
+              ...(c.payload.observeScreenshot ? { screenshotBase64: Buffer.from("fakejpg2").toString("base64"), screenshotMime: "image/jpeg" } : {})
+            }
+          }
+        }, agent);
+      }
+    }
+  })();
+
+  try {
+    const start = await handlePhoneAction(bridge, { action: "voice_task", text: "打开微信点第一个聊天" }, agent);
+    assert.equal(start.ok, true);
+    const fin = await agent.waitActive();
+    assert.equal(fin.status, "done");
+    assert.equal(fin.visionEnabled, true);
+    assert.equal(sawAutoShotOnWechat, true);
+    assert.equal(sawStuckHint, true);
+    assert.ok(savedImages.length >= 2);
+  } finally {
+    running = false;
+    await phone;
+    bridge.dispose();
+  }
+});

@@ -90,4 +90,15 @@ class PhoneControlGuardTest {
         // 短信内直接点高危短按钮「删除」仍必须拦截
         assertTrue(click("com.android.mms", "删除").needsConfirm)
     }
+
+    @Test fun wechatMainChatListWithPaymentPreviewOrTitleNotFalseBlocked() {
+        val mainTabScreen = listOf("微信(5)", "搜索", "微信支付", "张三", "转账给你 100元", "请确认收款", "微信", "通讯录", "发现", "我")
+        // 微信聊天列表首页：点第一个普通聊天（即使同屏某条预览含「转账给/确认收款」）不应误拦
+        assertEquals(GuardRisk.ALLOW, click("com.tencent.mm", "张三", mainTabScreen).risk)
+        // 微信聊天列表首页：点「微信支付」通知入口仅进入查看消息列表，不应误拦
+        assertEquals(GuardRisk.ALLOW, click("com.tencent.mm", "微信支付", mainTabScreen).risk)
+        // 但若在列表长按弹出「删除聊天」或进入真正收银台页（无底部主 Tab），仍必须严格拦截
+        assertTrue(click("com.tencent.mm", "删除聊天", mainTabScreen).needsConfirm)
+        assertTrue(click("com.tencent.mm", "立即支付", listOf("微信支付收银台", "使用零钱支付")).needsConfirm)
+    }
 }
