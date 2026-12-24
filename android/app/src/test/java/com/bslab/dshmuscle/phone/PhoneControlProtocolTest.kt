@@ -153,4 +153,17 @@ class PhoneControlProtocolTest {
         assertFalse(friendly.contains("\"ok\""))
         assertTrue(friendly.contains("急停"))
     }
+
+    @Test fun safeResultPreservesScreenshotUpToScreenshotCap() {
+        val fakeB64 = "A".repeat(45_000)
+        val payload = JSONObject()
+            .put("package", "tv.danmaku.bili")
+            .put("nodes", org.json.JSONArray())
+            .put("screenshotBase64", fakeB64)
+            .put("screenshotMime", "image/jpeg")
+        val safe = PhoneControlProtocol.buildSafeResult("cmd_shot", true, payload)
+        val parsed = JSONObject(safe.removePrefix("/phone-bridge "))
+        assertTrue(parsed.getBoolean("ok"))
+        assertEquals(fakeB64, parsed.getJSONObject("data").getString("screenshotBase64"))
+    }
 }

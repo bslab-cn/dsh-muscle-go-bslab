@@ -30,6 +30,7 @@ object PhoneControlProtocol {
     const val HARD_MAX_NODES = 400
     const val DEFAULT_POLL_TIMEOUT_MS = 8000
     const val MAX_RESULT_BYTES = 12_000
+    const val MAX_SCREENSHOT_RESULT_BYTES = 260_000
 
     fun buildPoll(device: PhoneDeviceInfo, timeoutMs: Int = DEFAULT_POLL_TIMEOUT_MS): String =
         COMMAND_PREFIX + JSONObject()
@@ -95,15 +96,20 @@ object PhoneControlProtocol {
         maxBytes: Int = MAX_RESULT_BYTES,
     ): String {
         val cleanErr = error?.let { sanitizeUtf16(it).take(300) }
+        val hasShot = data != null && (
+            !data.optString("screenshotBase64").isNullOrEmpty() ||
+                !data.optJSONObject("observation")?.optString("screenshotBase64").isNullOrEmpty()
+            )
+        val effectiveMaxBytes = if (hasShot && maxBytes == MAX_RESULT_BYTES) MAX_SCREENSHOT_RESULT_BYTES else maxBytes
         val raw = sanitizeUtf16(buildResult(id, ok, data, cleanErr))
-        if (raw.toByteArray(Charsets.UTF_8).size <= maxBytes || data == null) return raw
+        if (raw.toByteArray(Charsets.UTF_8).size <= effectiveMaxBytes || data == null) return raw
 
         val trimmed = JSONObject(data.toString())
         val obs = trimmed.optJSONObject("observation")
         val targetHolder = obs ?: trimmed
         val nodes = targetHolder.optJSONArray("nodes")
         if (nodes != null && nodes.length() > 0) {
-            var keep = minOf(nodes.length(), 100)
+            var keep = minOf(nodes.length(), if (hasShot) 60 else 100)
             while (keep >= 0) {
                 val arr = JSONArray()
                 for (i in 0 until keep) {
@@ -127,7 +133,7 @@ object PhoneControlProtocol {
                 targetHolder.put("nodes", arr)
                 targetHolder.put("truncated", keep < nodes.length() || targetHolder.optBoolean("truncated", false))
                 val candidate = sanitizeUtf16(buildResult(id, ok, trimmed, cleanErr))
-                if (candidate.toByteArray(Charsets.UTF_8).size <= maxBytes) return candidate
+                if (candidate.toByteArray(Charsets.UTF_8).size <= effectiveMaxBytes) return candidate
                 if (keep == 0) break
                 keep = (keep * 3) / 4
                 if (keep == arr.length()) keep--
@@ -135,9 +141,13 @@ object PhoneControlProtocol {
         }
         // Final minimal fallback without observation
         val minimal = JSONObject()
-        for (k in listOf("action", "done", "package", "closedPackage", "skipped", "stopped", "error")) {
+        for (k in listOf("action", "done", "package", "closedPackage", "skipped", "stopped", "error", "screenshotBase64", "screenshotMime")) {
             if (trimmed.has(k)) minimal.put(k, trimmed.opt(k))
         }
+        val minWithShot = sanitizeUtf16(buildResult(id, ok, minimal, cleanErr))
+        if (minWithShot.toByteArray(Charsets.UTF_8).size <= effectiveMaxBytes) return minWithShot
+        minimal.remove("screenshotBase64")
+        minimal.remove("screenshotMime")
         return sanitizeUtf16(buildResult(id, ok, minimal, cleanErr))
     }
 

@@ -180,6 +180,13 @@ export function apply(ctx, _entryConfig = {}) {
       return null;
     }
   };
+  const getAttachments = () => {
+    try {
+      return ctx.attachments ?? ctx.get?.("attachments") ?? null;
+    } catch {
+      return null;
+    }
+  };
   const getFallbackRoute = () => {
     try {
       const holder = ctx.get?.("agentDefaultModel");
@@ -188,7 +195,7 @@ export function apply(ctx, _entryConfig = {}) {
     } catch {}
     return null;
   };
-  const voiceAgent = createVoiceAgent({ bridge, getLlm, getFallbackRoute });
+  const voiceAgent = createVoiceAgent({ bridge, getLlm, getAttachments, getFallbackRoute });
   let handle = null;
   let disposed = false;
   startBridgeServer(bridge, defaultSocketPath(), voiceAgent)

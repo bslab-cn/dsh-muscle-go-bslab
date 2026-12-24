@@ -176,13 +176,27 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                                 hw.recycle()
                                 result.hardwareBuffer.close()
                                 val longSide = maxOf(soft.width, soft.height)
-                                val scaled = if (longSide > 720) {
-                                    val f = 720f / longSide
-                                    Bitmap.createScaledBitmap(soft, (soft.width * f).toInt().coerceAtLeast(1), (soft.height * f).toInt().coerceAtLeast(1), true)
-                                } else soft
-                                val bos = ByteArrayOutputStream()
-                                scaled.compress(Bitmap.CompressFormat.JPEG, 65, bos)
-                                Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+                                fun encode(maxSide: Int, quality: Int): String {
+                                    val scaled = if (longSide > maxSide) {
+                                        val f = maxSide.toFloat() / longSide
+                                        Bitmap.createScaledBitmap(
+                                            soft,
+                                            (soft.width * f).toInt().coerceAtLeast(1),
+                                            (soft.height * f).toInt().coerceAtLeast(1),
+                                            true,
+                                        )
+                                    } else soft
+                                    val bos = ByteArrayOutputStream()
+                                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, bos)
+                                    if (scaled !== soft) scaled.recycle()
+                                    return Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+                                }
+                                var b64 = encode(720, 62)
+                                if (b64.length > 140_000) {
+                                    b64 = encode(540, 48)
+                                }
+                                soft.recycle()
+                                b64
                             }
                             if (cont.isActive) {
                                 cont.resume(encoded.getOrNull() to encoded.exceptionOrNull()?.let { "截图编码失败" })
@@ -256,20 +270,20 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                     }
                     if (!acted) error("点击未生效")
                 } else {
-                    if (!params.has("x") || !params.has("y")) error("缺少 nodeId 或 x/y")
-                    val x = params.getDouble("x").toFloat()
-                    val y = params.getDouble("y").toFloat()
+                    val dm = resources.displayMetrics
+                    val (x, y) = resolvePoint(params, dm.widthPixels, dm.heightPixels)
+                        ?: error("缺少 nodeId、rx/ry 或 x/y")
                     PhoneControlBridge.postStatus(if (long) "AI 正在长按 (${x.toInt()},${y.toInt()})" else "AI 正在点击 (${x.toInt()},${y.toInt()})")
                     if (!gesture(x, y, x, y, if (long) 600 else 60)) error("手势未生效")
                 }
             }
             "swipe" -> {
                 val d = params.optLong("durationMs", 350).coerceIn(50, 5000)
+                val dm = resources.displayMetrics
+                val (x1, y1, x2, y2) = resolveSwipePoints(params, dm.widthPixels, dm.heightPixels)
+                    ?: error("缺少滑动坐标（rx1/ry1/rx2/ry2 或 x1/y1/x2/y2）")
                 PhoneControlBridge.postStatus("AI 正在滑动")
-                val ok = gesture(
-                    params.getDouble("x1").toFloat(), params.getDouble("y1").toFloat(),
-                    params.getDouble("x2").toFloat(), params.getDouble("y2").toFloat(), d,
-                )
+                val ok = gesture(x1, y1, x2, y2, d)
                 if (!ok) error("滑动未生效")
             }
             "input_text" -> {
@@ -326,6 +340,54 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             val c = n.getChild(i) ?: continue
             collectSubtreeLabels(c, out, depth + 1)
         }
+    }
+
+    private fun resolvePoint(params: JSONObject, screenW: Int, screenH: Int): Pair<Float, Float>? {
+        val w = screenW.coerceAtLeast(1).toFloat()
+        val h = screenH.coerceAtLeast(1).toFloat()
+        if (params.has("rx") && params.has("ry")) {
+            val rx = params.optDouble("rx", Double.NaN)
+            val ry = params.optDouble("ry", Double.NaN)
+            if (rx.isFinite() && ry.isFinite()) {
+                return (rx.coerceIn(0.0, 1000.0).toFloat() * w / 1000f) to
+                    (ry.coerceIn(0.0, 1000.0).toFloat() * h / 1000f)
+            }
+        }
+        if (params.has("x") && params.has("y")) {
+            val x = params.optDouble("x", Double.NaN)
+            val y = params.optDouble("y", Double.NaN)
+            if (x.isFinite() && y.isFinite()) return x.toFloat() to y.toFloat()
+        }
+        return null
+    }
+
+    private fun resolveSwipePoints(params: JSONObject, screenW: Int, screenH: Int): FloatArray? {
+        val w = screenW.coerceAtLeast(1).toFloat()
+        val h = screenH.coerceAtLeast(1).toFloat()
+        if (params.has("rx1") && params.has("ry1") && params.has("rx2") && params.has("ry2")) {
+            val rx1 = params.optDouble("rx1", Double.NaN)
+            val ry1 = params.optDouble("ry1", Double.NaN)
+            val rx2 = params.optDouble("rx2", Double.NaN)
+            val ry2 = params.optDouble("ry2", Double.NaN)
+            if (rx1.isFinite() && ry1.isFinite() && rx2.isFinite() && ry2.isFinite()) {
+                return floatArrayOf(
+                    rx1.coerceIn(0.0, 1000.0).toFloat() * w / 1000f,
+                    ry1.coerceIn(0.0, 1000.0).toFloat() * h / 1000f,
+                    rx2.coerceIn(0.0, 1000.0).toFloat() * w / 1000f,
+                    ry2.coerceIn(0.0, 1000.0).toFloat() * h / 1000f,
+                )
+            }
+        }
+        if (params.has("x1") && params.has("y1") && params.has("x2") && params.has("y2")) {
+            val x1 = params.optDouble("x1", Double.NaN)
+            val y1 = params.optDouble("y1", Double.NaN)
+            val x2 = params.optDouble("x2", Double.NaN)
+            val y2 = params.optDouble("y2", Double.NaN)
+            if (x1.isFinite() && y1.isFinite() && x2.isFinite() && y2.isFinite()) {
+                return floatArrayOf(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat())
+            }
+        }
+        return null
     }
 
     private fun tryClickNodeOrAncestor(node: AccessibilityNodeInfo): Boolean {

@@ -349,7 +349,7 @@ test("resolveFastRoute strictly prefers deepseek-flash and selects lowest suppor
     }
   };
   const route = await resolveFastRoute(fakeLlm);
-  assert.deepEqual(route, { provider: "deepseek", model: "deepseek-flash", reasoningEffort: "low" });
+  assert.deepEqual(route, { provider: "deepseek", model: "deepseek-flash", supportsImage: true, reasoningEffort: "low" });
 });
 
 test("voice_task preserves reasoning block, replayState, provider/model source and role=tool across multi-step loop", async () => {
@@ -457,7 +457,7 @@ test("voice_task preserves reasoning block, replayState, provider/model source a
     const start = await handlePhoneAction(bridge, { action: "voice_task", text: "打开同花顺点第一只股票", currentPackage: "com.bbk.launcher2" }, agent);
     assert.equal(start.ok, true);
     assert.equal(start.status, "started");
-    assert.deepEqual(start.route, { provider: "deepseek", model: "deepseek-flash", reasoningEffort: "low" });
+    assert.deepEqual(start.route, { provider: "deepseek", model: "deepseek-flash", supportsImage: true, reasoningEffort: "low" });
 
     const finished = await agent.waitActive();
     await new Promise((r) => setTimeout(r, 30));
@@ -491,6 +491,84 @@ test("voice_task preserves reasoning block, replayState, provider/model source a
     assert.equal(resumed.ok, true);
     assert.equal(bridge.getStatus().emergencyStopped, false);
     await agent.waitActive();
+  } finally {
+    running = false;
+    await phone;
+    bridge.dispose();
+  }
+});
+
+test("voice_task attaches screenshot via DSH attachments on phone_observe(includeScreenshot=true) and supports rx/ry click", async () => {
+  const bridge = createBridge();
+  const savedImages = [];
+  const clickedArgs = [];
+  let stepCall = 0;
+
+  const fakeAttachments = {
+    async saveImage(input) {
+      savedImages.push(input);
+      return { attachmentId: "att-shot-1", mediaType: input.mediaType, width: 360, height: 800, byteSize: input.data.length };
+    }
+  };
+  const fakeLlm = {
+    async listProviders() { return [{ id: "deepseek" }]; },
+    async listModels() { return [{ id: "deepseek-flash", inputModalities: ["text", "image"] }]; },
+    async resolveModel() { return { id: "deepseek-flash", inputModalities: ["text", "image"], reasoning: { efforts: [{ id: "low" }] } }; },
+    async *stream(opts) {
+      stepCall++;
+      if (stepCall === 1) {
+        yield { type: "block-end", index: 0, block: { type: "tool-call", id: "v1", name: "phone_observe", arguments: JSON.stringify({ includeScreenshot: true }) } };
+        yield { type: "finish", reason: { kind: "tool-calls" } };
+      } else if (stepCall === 2) {
+        const toolMsg = opts.messages[opts.messages.length - 1];
+        assert.equal(toolMsg.role, "tool");
+        assert.equal(toolMsg.content.length, 2);
+        assert.equal(toolMsg.content[1].type, "image");
+        assert.equal(toolMsg.content[1].attachment.attachmentId, "att-shot-1");
+        yield { type: "block-end", index: 0, block: { type: "tool-call", id: "v2", name: "phone_act", arguments: JSON.stringify({ action: "click", rx: 280, ry: 420 }) } };
+        yield { type: "finish", reason: { kind: "tool-calls" } };
+      } else {
+        yield { type: "block-end", index: 0, block: { type: "tool-call", id: "v3", name: "phone_done", arguments: JSON.stringify({ summary: "已看图点开第一个视频" }) } };
+        yield { type: "finish", reason: { kind: "tool-calls" } };
+      }
+    }
+  };
+
+  const agent = createVoiceAgent({ bridge, getLlm: () => fakeLlm, getAttachments: () => fakeAttachments, launchRetryWaitMs: 0 });
+  let running = true;
+  const phone = (async () => {
+    while (running) {
+      const polled = await handlePhoneAction(bridge, { action: "poll", device: dev, timeoutMs: 100 }, agent);
+      const c = polled.command;
+      if (!c) continue;
+      if (c.type === "notify") {
+        await handlePhoneAction(bridge, { action: "result", id: c.id, ok: true, data: { shown: true } }, agent);
+      } else if (c.type === "observe") {
+        assert.equal(c.payload.includeScreenshot, true);
+        await handlePhoneAction(bridge, {
+          action: "result",
+          id: c.id,
+          ok: true,
+          data: { package: "tv.danmaku.bili", screen: [1260, 2800], nodes: [], screenshotBase64: Buffer.from("fakejpeg").toString("base64"), screenshotMime: "image/jpeg" }
+        }, agent);
+      } else {
+        clickedArgs.push(c.payload);
+        await handlePhoneAction(bridge, { action: "result", id: c.id, ok: true, data: { action: "click", done: true } }, agent);
+      }
+    }
+  })();
+
+  try {
+    const start = await handlePhoneAction(bridge, { action: "voice_task", text: "点开第一个视频", currentPackage: "tv.danmaku.bili" }, agent);
+    assert.equal(start.ok, true);
+    assert.equal(start.route.supportsImage, true);
+    assert.equal(start.route.reasoningEffort, "low");
+    const fin = await agent.waitActive();
+    assert.equal(fin.status, "done");
+    assert.equal(savedImages.length, 1);
+    assert.equal(clickedArgs[0].rx, 280);
+    assert.equal(clickedArgs[0].ry, 420);
+    assert.equal(fin.trace[0].screenshot, true);
   } finally {
     running = false;
     await phone;

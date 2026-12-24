@@ -3,15 +3,16 @@
 import { randomUUID } from "node:crypto";
 
 export const VOICE_AGENT_SYSTEM_PROMPT = [
-  "你是安卓手机极速控机助手。收到用户语音指令后，直接调用工具完成多步操作，不要输出多余解释。",
+  "你是安卓手机极速控机助手（支持视觉看屏）。收到用户语音指令后，直接调用工具完成多步操作，不要输出多余解释。",
   "规则：",
   "1. 打开应用调 phone_act(action='launch_app', appName='应用名')；用户口述的可能是简称、外号、功能描述（如「炒股软件」「订外卖的」「看视频的」）或语音错别字：若不确定准确应用名，或 launch_app 返回未找到（错误里已带手机真实已装应用清单），直接调 phone_list_apps 或从清单中选出最匹配的应用，用其精确 packageName 调 launch_app(packageName=...) 打开！关闭当前应用调 phone_act(action='close_app')。",
-  "2. phone_act 默认返回操作后的最新屏幕控件树（含 screen:[宽,高] 与 nodes）。列表中可点击条目常已把子文本聚合成单条节点（如 '10086 | 话费通知 | 14:20' 或 '贵州茅台 | 600519 | 1520.00'）。点击第一条/第一只时直接 click 对应 nodeId；若点击 nodeId 无效，可按该节点 bounds 中心坐标 [(b[0]+b[2])/2, (b[1]+b[3])/2] 点击。",
-  "3. 若刚 launch_app 后界面是开屏广告或弹窗，先点「跳过/关闭/稍后/我知道了」；若页面仍在加载或列表为空，调 phone_wait(ms=1500, observeAfter=true) 再看。",
-  "4. 若屏幕出现双开选择弹窗（com.vivo.doubleinstance），按用户意图或默认点主应用（vid 含 main 或左边）；若出现系统应用跳转确认弹窗（如 com.vivo.appfilter 提示是否允许打开应用），直接点「允许/打开/始终允许」。",
-  "5. 若目标不在当前页（如同花顺首页需先点底部「自选」或「行情」Tab，或列表在下方），主动切换 Tab 或用 swipe（按 screen 宽高计算坐标，如从 x=宽*0.5, y1=高*0.75 滑到 y2=高*0.3）查找。",
-  "6. 严禁替用户确认支付、转账、下单、删除、卸载等高危操作。",
-  "7. 全部完成后立刻调用 phone_done(summary='结果')；若用户要求「看看是什么/读一下」，summary 必须写出实际看到的关键正文内容（不超过 64 字），引擎会自动展示在手机悬浮球上。"
+  "2. 平时优先直接用控件树（最快）。phone_act 默认返回操作后的最新屏幕控件树（含 screen:[宽,高] 与 nodes）。列表中可点击条目常已把子文本聚合成单条节点（如 '10086 | 话费通知 | 14:20' 或 '贵州茅台 | 600519 | 1520.00'）。点击第一条/第一只直接 click 对应 nodeId；若点击 nodeId 无效，改用坐标点击。",
+  "3. 按需开眼看屏：若遇到 ① 控件树节点稀疏或看不清目标（如 B 站视频封面卡片、同花顺自绘行情列表、图形广告关闭叉号）；② 点了一次没反应；③ 用户要求看画面/图片/图表/视频内容——立刻调用 phone_observe(includeScreenshot=true) 获取真实手机截图！看懂截图后优先使用千分比坐标 phone_act(action='click', rx=0..1000, ry=0..1000) 精准点击（0=最左/最顶，1000=最右/最底，不受分辨率和缩放影响）。",
+  "4. 若刚 launch_app 后界面是开屏广告或弹窗，先点「跳过/关闭/稍后/我知道了」（找不到文字就开眼看图点叉号）；若页面仍在加载或列表为空，调 phone_wait(ms=1500, observeAfter=true) 再看。",
+  "5. 若屏幕出现双开选择弹窗（com.vivo.doubleinstance），按用户意图或默认点主应用（vid 含 main 或左边）；若出现系统应用跳转确认弹窗（如 com.vivo.appfilter 提示是否允许打开应用），直接点「允许/打开/始终允许」。",
+  "6. 若目标不在当前页（如同花顺首页需先点底部「自选」或「行情」Tab，或列表在下方），主动切换 Tab 或用 swipe（可用 rx1=500, ry1=750, rx2=500, ry2=300）查找。",
+  "7. 严禁替用户确认支付、转账、下单、删除、卸载等高危操作。",
+  "8. 全部完成后立刻调用 phone_done(summary='结果')；若用户要求「看看是什么/读一下」，summary 必须写出实际看到的关键内容（不超过 64 字），引擎会自动展示在手机悬浮球上。"
 ].join("\n");
 
 export const VOICE_AGENT_ACTIONS = [
@@ -40,10 +41,11 @@ export const FAST_PHONE_TOOLS = [
   },
   {
     name: "phone_observe",
-    description: "读取当前手机屏幕控件树（含包名、屏幕尺寸与可见控件）。",
+    description: "读取当前手机屏幕控件树（含包名、屏幕尺寸与可见控件）；将 includeScreenshot 设为 true 可获取当前手机真实屏幕截图用于视觉识图。",
     parameters: {
       type: "object",
       properties: {
+        includeScreenshot: { type: "boolean", description: "是否附带屏幕截图给视觉模型看图，默认 false；遇到控件树看不清、B站视频/同花顺行情、图形叉号或需看画面时设为 true。" },
         maxNodes: { type: "integer", minimum: 1, maximum: 200, description: "最多返回节点数，默认 100。" }
       },
       additionalProperties: false
@@ -51,14 +53,20 @@ export const FAST_PHONE_TOOLS = [
   },
   {
     name: "phone_act",
-    description: "执行一次手机操作。close_app 会划掉当前应用并回桌面。默认操作后自动返回新屏幕控件树。",
+    description: "执行一次手机操作。close_app 会划掉当前应用并回桌面。click/long_click 支持 nodeId、千分比坐标 rx/ry (0-1000) 或像素坐标 x/y；swipe 支持千分比 rx1/ry1/rx2/ry2 或像素 x1/y1/x2/y2。默认操作后自动返回新屏幕控件树。",
     parameters: {
       type: "object",
       properties: {
         action: { type: "string", enum: VOICE_AGENT_ACTIONS },
         nodeId: { type: "string", description: "控件树里的节点 id，如 n12。" },
+        rx: { type: "number", minimum: 0, maximum: 1000, description: "点击位置横向千分比（0=最左，1000=最右），看图定位时首选。" },
+        ry: { type: "number", minimum: 0, maximum: 1000, description: "点击位置纵向千分比（0=最顶，1000=最底），看图定位时首选。" },
         x: { type: "number" },
         y: { type: "number" },
+        rx1: { type: "number", minimum: 0, maximum: 1000 },
+        ry1: { type: "number", minimum: 0, maximum: 1000 },
+        rx2: { type: "number", minimum: 0, maximum: 1000 },
+        ry2: { type: "number", minimum: 0, maximum: 1000 },
         x1: { type: "number" },
         y1: { type: "number" },
         x2: { type: "number" },
@@ -161,14 +169,30 @@ export async function resolveFastRoute(llm, fallbackRouteFn) {
           const score = scoreCandidate(pid, mid);
           if (score > (best?.score ?? -1)) {
             const reasoningEffort = typeof mod === "object" ? pickFastReasoningEffort(mod) : undefined;
-            best = { provider: pid, model: mid, score, ...(reasoningEffort ? { reasoningEffort } : {}) };
+            const modalities = Array.isArray(mod?.inputModalities)
+              ? mod.inputModalities
+              : Array.isArray(mod?.input)
+                ? mod.input
+                : null;
+            const supportsImage = modalities ? modalities.includes("image") : String(mid || "").toLowerCase().includes("deepseek-flash");
+            best = { provider: pid, model: mid, score, supportsImage, ...(reasoningEffort ? { reasoningEffort } : {}) };
           }
         }
       }
       if (best) {
+        if (!best.reasoningEffort && typeof llm.resolveModel === "function") {
+          try {
+            const info = await llm.resolveModel(best.provider, best.model);
+            const effort = pickFastReasoningEffort(info);
+            if (effort) best.reasoningEffort = effort;
+            const m2 = Array.isArray(info?.inputModalities) ? info.inputModalities : Array.isArray(info?.input) ? info.input : null;
+            if (m2) best.supportsImage = m2.includes("image");
+          } catch {}
+        }
         return {
           provider: best.provider,
           model: best.model,
+          supportsImage: Boolean(best.supportsImage),
           ...(best.reasoningEffort ? { reasoningEffort: best.reasoningEffort } : {})
         };
       }
@@ -360,6 +384,7 @@ function isLauncherOrSelfPkg(pkg) {
 export function createVoiceAgent({
   bridge,
   getLlm,
+  getAttachments,
   getFallbackRoute,
   maxSteps = 12,
   stepTimeoutMs = 25000,
@@ -398,7 +423,49 @@ export function createVoiceAgent({
     bridge.enqueueCommand("notify", { text: clean, durationMs }, 8000).catch(() => {});
   }
 
-  async function executeTool(call, signal) {
+  async function saveScreenshotAttachment(base64, mimeType) {
+    if (typeof base64 !== "string" || !base64.trim()) return { ref: null, note: null };
+    const attachments = typeof getAttachments === "function" ? getAttachments() : null;
+    if (!attachments || (typeof attachments.saveImage !== "function" && typeof attachments.saveImages !== "function")) {
+      return { ref: null, note: "当前桌面未挂载图像附件服务，请依据控件树操作" };
+    }
+    try {
+      const data = Buffer.from(base64, "base64");
+      const mediaType = mimeType || "image/jpeg";
+      const input = { data, mediaType, name: "phone-screen.jpg" };
+      const ref = typeof attachments.saveImage === "function"
+        ? await attachments.saveImage(input)
+        : (await attachments.saveImages([input]))?.[0] ?? null;
+      return { ref, note: ref ? null : "截图保存失败" };
+    } catch (err) {
+      return { ref: null, note: `截图保存失败：${String(err?.message || err).slice(0, 40)}` };
+    }
+  }
+
+  /** 仅保留最近 2 张屏幕截图在历史消息中，避免多步任务的旧图占满上下文拖慢速度。 */
+  function pruneOlderImages(messages, maxKeep = 2) {
+    let kept = 0;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msg = messages[i];
+      if (!Array.isArray(msg.content)) continue;
+      if (!msg.content.some((b) => b.type === "image")) continue;
+      kept++;
+      if (kept > maxKeep) {
+        msg.content = msg.content.map((b) => (b.type === "image" ? { type: "text", text: "[历史截图已省略]" } : b));
+      }
+    }
+  }
+
+  function stripAllImages(messages) {
+    for (const msg of messages) {
+      if (!Array.isArray(msg.content)) continue;
+      if (msg.content.some((b) => b.type === "image")) {
+        msg.content = msg.content.map((b) => (b.type === "image" ? { type: "text", text: "[模型不支持图片，已省略截图]" } : b));
+      }
+    }
+  }
+
+  async function executeTool(call, signal, visionState) {
     const name = call.name;
     const args = call.arguments || {};
     if (signal.aborted) throw new Error("aborted");
@@ -411,8 +478,26 @@ export function createVoiceAgent({
       }
       case "phone_observe": {
         const maxNodes = Number.isFinite(args.maxNodes) ? Math.min(160, Math.max(1, args.maxNodes)) : 100;
-        const data = await bridge.enqueueCommand("observe", { includeScreenshot: false, maxNodes }, 15000);
-        return { done: false, result: compactObservation(data, maxNodes) };
+        const wantShot = args.includeScreenshot === true && visionState.enabled;
+        const data = await bridge.enqueueCommand("observe", { includeScreenshot: wantShot, maxNodes }, 20000);
+        const result = compactObservation(data, maxNodes);
+        let imageRef = null;
+        if (wantShot) {
+          if (data?.screenshotBase64) {
+            const saved = await saveScreenshotAttachment(data.screenshotBase64, data.screenshotMime);
+            imageRef = saved.ref;
+            if (imageRef) {
+              result.screenshotAttached = true;
+            } else if (saved.note) {
+              result.screenshotNote = saved.note;
+            }
+          } else if (data?.screenshotError) {
+            result.screenshotNote = data.screenshotError;
+          }
+        } else if (args.includeScreenshot === true && !visionState.enabled) {
+          result.screenshotNote = "当前模型不支持图像输入，请依据控件树操作";
+        }
+        return { done: false, result, imageRef };
       }
       case "phone_act": {
         const action = String(args.action || "");
@@ -476,6 +561,9 @@ export function createVoiceAgent({
     const userPrompt = task.currentPackage
       ? `用户语音指令：${task.text}\n当前手机前台应用：${task.currentPackage}`
       : `用户语音指令：${task.text}`;
+    const visionState = {
+      enabled: Boolean(route.supportsImage && typeof getAttachments === "function" && getAttachments())
+    };
     const messages = [
       {
         id: randomUUID(),
@@ -495,28 +583,41 @@ export function createVoiceAgent({
         }
         task.steps = step;
         const stepStart = Date.now();
-        const stepAbort = new AbortController();
-        const onParentAbort = () => stepAbort.abort(signal.reason);
-        signal.addEventListener("abort", onParentAbort, { once: true });
-        const timer = setTimeout(() => stepAbort.abort(new Error("step timeout")), stepTimeoutMs);
 
         let assembled;
-        try {
-          const stream = llm.stream({
-            provider: route.provider,
-            model: route.model,
-            purpose: "phone-voice-control",
-            system: VOICE_AGENT_SYSTEM_PROMPT,
-            tools: FAST_PHONE_TOOLS,
-            messages,
-            maxTokens: 2048,
-            ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
-            signal: stepAbort.signal
-          });
-          assembled = await assembleLlmStream(stream, stepAbort.signal);
-        } finally {
-          clearTimeout(timer);
-          signal.removeEventListener("abort", onParentAbort);
+        let retriedWithoutImage = false;
+        while (true) {
+          const stepAbort = new AbortController();
+          const onParentAbort = () => stepAbort.abort(signal.reason);
+          signal.addEventListener("abort", onParentAbort, { once: true });
+          const timer = setTimeout(() => stepAbort.abort(new Error("step timeout")), stepTimeoutMs);
+          try {
+            const stream = llm.stream({
+              provider: route.provider,
+              model: route.model,
+              purpose: "phone-voice-control",
+              system: VOICE_AGENT_SYSTEM_PROMPT,
+              tools: FAST_PHONE_TOOLS,
+              messages,
+              maxTokens: 2048,
+              ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
+              signal: stepAbort.signal
+            });
+            assembled = await assembleLlmStream(stream, stepAbort.signal);
+            break;
+          } catch (streamErr) {
+            const errMsg = String(streamErr?.message || streamErr);
+            if (!retriedWithoutImage && visionState.enabled && /image|UNSUPPORTED_CONTENT|attachment/i.test(errMsg)) {
+              retriedWithoutImage = true;
+              visionState.enabled = false;
+              stripAllImages(messages);
+              continue;
+            }
+            throw streamErr;
+          } finally {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", onParentAbort);
+          }
         }
 
         if (assembled.finish?.kind === "error") {
@@ -559,7 +660,7 @@ export function createVoiceAgent({
           const toolStart = Date.now();
           let outcome;
           try {
-            outcome = await executeTool(call, signal);
+            outcome = await executeTool(call, signal, visionState);
           } catch (err) {
             outcome = {
               done: false,
@@ -577,16 +678,24 @@ export function createVoiceAgent({
             isError: Boolean(outcome.isError),
             obsPkg: obs?.package ?? null,
             obsNodes: Array.isArray(obs?.nodes) ? obs.nodes.length : null,
+            screenshot: Boolean(outcome.imageRef),
             ...(outcome.isError ? { error: outcome.result?.error } : {})
           });
+          const toolContent = [{ type: "text", text: JSON.stringify(outcome.result) }];
+          if (outcome.imageRef) {
+            toolContent.push({ type: "image", attachment: outcome.imageRef });
+          }
           messages.push({
             id: randomUUID(),
             role: "tool",
             toolCallId: call.id,
-            content: [{ type: "text", text: JSON.stringify(outcome.result) }],
+            content: toolContent,
             isError: Boolean(outcome.isError),
             source: { kind: "tool", callId: call.id }
           });
+          if (outcome.imageRef) {
+            pruneOlderImages(messages, 2);
+          }
           if (outcome.done) {
             finishedByTool = true;
             task.status = "done";
