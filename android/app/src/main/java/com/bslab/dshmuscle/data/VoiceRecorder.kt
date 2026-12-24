@@ -18,6 +18,8 @@ class VoiceRecorder {
     private val delivered = AtomicBoolean(false)
     @Volatile private var cancelled = false
     @Volatile private var autoStopDelivered = false
+    @Volatile var lastRecordingWasAllZeroSilence: Boolean = false
+        private set
     private var worker: Thread? = null
     private var pcmOut: ByteArrayOutputStream? = null
     private var recordStartMs: Long = 0L
@@ -31,6 +33,7 @@ class VoiceRecorder {
         if (!recording.compareAndSet(false, true)) return
         cancelled = false
         autoStopDelivered = false
+        lastRecordingWasAllZeroSilence = false
         delivered.set(false)
         val sampleRate = 16_000
         var audioRecord: AudioRecord? = null
@@ -116,7 +119,19 @@ class VoiceRecorder {
         if (cancelled || out == null || !delivered.compareAndSet(false, true)) return null
         val pcm = synchronized(out) { out.toByteArray() }
         if (pcm.size < 3200) return null // < 0.1s
+        lastRecordingWasAllZeroSilence = isAllZeroPcm(pcm)
         return wrapWav(pcm, 16_000)
+    }
+
+    companion object {
+        /** 检测是否为纯数字静音（Android 后台麦克风权限受限或被硬件静音时 AudioRecord 会持续输出全 0）。 */
+        fun isAllZeroPcm(pcm: ByteArray): Boolean {
+            if (pcm.isEmpty()) return true
+            for (b in pcm) {
+                if (b.toInt() != 0) return false
+            }
+            return true
+        }
     }
 
     fun cancel() {

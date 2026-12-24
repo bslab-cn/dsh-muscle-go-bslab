@@ -417,7 +417,13 @@ function screenSignature(obs) {
 function shouldAutoAttachScreenshot(obs, action, stuck) {
   if (!obs || typeof obs !== "object") return false;
   const pkg = String(obs.package || "");
-  if (!pkg || pkg === "com.vivo.doubleinstance" || pkg === "com.vivo.appfilter" || isLauncherOrSelfPkg(pkg)) {
+  if (
+    !pkg ||
+    pkg === "com.vivo.doubleinstance" ||
+    pkg === "com.vivo.appfilter" ||
+    pkg === "com.android.systemui" ||
+    isLauncherOrSelfPkg(pkg)
+  ) {
     return Boolean(stuck);
   }
   if (stuck) return true;
@@ -622,14 +628,18 @@ export function createVoiceAgent({
           maxNodes: 100
         };
         let data = await bridge.enqueueCommand("act", payload, 45000);
-        // 慢启动 App（如同花顺/微信冷启）：若回屏仍是桌面/空页且非双开弹窗，自动补等一次再抓屏，省掉无效 LLM 轮次
-        if (action === "launch_app" && shouldObserve && !signal.aborted && launchRetryWaitMs > 0) {
+        // 慢启动 App（如同花顺/微信冷启，或刚在双开弹窗点击后处于系统过渡空屏）：自动补等一次再抓屏，省掉无效 LLM 轮次
+        const cameFromDualPicker = visionState.lastPkg === "com.vivo.doubleinstance" && action === "click";
+        if ((action === "launch_app" || cameFromDualPicker) && shouldObserve && !signal.aborted && launchRetryWaitMs > 0) {
           const obs = data?.observation;
           const obsPkg = obs?.package || "";
           const obsCount = Array.isArray(obs?.nodes) ? obs.nodes.length : 0;
           const launchedPkg = data?.package || "";
           const isDualPicker = obsPkg === "com.vivo.doubleinstance";
-          const stillLoading = !isDualPicker && ((launchedPkg && obsPkg !== launchedPkg && isLauncherOrSelfPkg(obsPkg)) || obsCount <= 3);
+          const isTransientSysUi = obsPkg === "com.android.systemui" && obsCount <= 2;
+          const stillLoading = cameFromDualPicker
+            ? (isDualPicker || isTransientSysUi || obsCount <= 2)
+            : (!isDualPicker && ((launchedPkg && obsPkg !== launchedPkg && isLauncherOrSelfPkg(obsPkg)) || isTransientSysUi || obsCount <= 3));
           if (stillLoading) {
             await sleep(launchRetryWaitMs, signal);
             try {

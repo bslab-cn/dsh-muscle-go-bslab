@@ -16,6 +16,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -285,60 +286,62 @@ class PhoneControlAccessibilityService : AccessibilityService() {
     private suspend fun captureScreenshot(): Pair<String?, String?> {
         if (Build.VERSION.SDK_INT < 30) return null to "系统版本低于 Android 11，不支持无障碍截图"
         return try {
-            suspendCancellableCoroutine { cont ->
-                takeScreenshot(
-                    Display.DEFAULT_DISPLAY,
-                    mainExecutor,
-                    object : TakeScreenshotCallback {
-                        override fun onSuccess(result: ScreenshotResult) {
-                            val encoded = runCatching {
-                                val hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
-                                    ?: error("empty buffer")
-                                val soft = hw.copy(Bitmap.Config.ARGB_8888, false)
-                                hw.recycle()
-                                result.hardwareBuffer.close()
-                                val longSide = maxOf(soft.width, soft.height)
-                                fun encode(maxSide: Int, quality: Int): String {
-                                    val scaled = if (longSide > maxSide) {
-                                        val f = maxSide.toFloat() / longSide
-                                        Bitmap.createScaledBitmap(
-                                            soft,
-                                            (soft.width * f).toInt().coerceAtLeast(1),
-                                            (soft.height * f).toInt().coerceAtLeast(1),
-                                            true,
-                                        )
-                                    } else soft
-                                    val bos = ByteArrayOutputStream()
-                                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, bos)
-                                    if (scaled !== soft) scaled.recycle()
-                                    return Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+            withTimeoutOrNull(4_500L) {
+                suspendCancellableCoroutine<Pair<String?, String?>> { cont ->
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        mainExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(result: ScreenshotResult) {
+                                val encoded = runCatching {
+                                    val hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                                        ?: error("empty buffer")
+                                    val soft = hw.copy(Bitmap.Config.ARGB_8888, false)
+                                    hw.recycle()
+                                    result.hardwareBuffer.close()
+                                    val longSide = maxOf(soft.width, soft.height)
+                                    fun encode(maxSide: Int, quality: Int): String {
+                                        val scaled = if (longSide > maxSide) {
+                                            val f = maxSide.toFloat() / longSide
+                                            Bitmap.createScaledBitmap(
+                                                soft,
+                                                (soft.width * f).toInt().coerceAtLeast(1),
+                                                (soft.height * f).toInt().coerceAtLeast(1),
+                                                true,
+                                            )
+                                        } else soft
+                                        val bos = ByteArrayOutputStream()
+                                        scaled.compress(Bitmap.CompressFormat.JPEG, quality, bos)
+                                        if (scaled !== soft) scaled.recycle()
+                                        return Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+                                    }
+                                    var b64 = encode(960, 56)
+                                    if (b64.length > 95_000) {
+                                        b64 = encode(840, 46)
+                                    }
+                                    if (b64.length > 130_000) {
+                                        b64 = encode(720, 40)
+                                    }
+                                    soft.recycle()
+                                    b64
                                 }
-                                var b64 = encode(960, 56)
-                                if (b64.length > 95_000) {
-                                    b64 = encode(840, 46)
+                                if (cont.isActive) {
+                                    cont.resume(encoded.getOrNull() to encoded.exceptionOrNull()?.let { "截图编码失败" })
                                 }
-                                if (b64.length > 130_000) {
-                                    b64 = encode(720, 40)
-                                }
-                                soft.recycle()
-                                b64
                             }
-                            if (cont.isActive) {
-                                cont.resume(encoded.getOrNull() to encoded.exceptionOrNull()?.let { "截图编码失败" })
-                            }
-                        }
 
-                        override fun onFailure(errorCode: Int) {
-                            val msg = when (errorCode) {
-                                ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "当前窗口受保护（FLAG_SECURE），已跳过截图"
-                                ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "截图过于频繁"
-                                else -> "截图失败（$errorCode）"
+                            override fun onFailure(errorCode: Int) {
+                                val msg = when (errorCode) {
+                                    ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "当前窗口受保护（FLAG_SECURE），已跳过截图"
+                                    ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "截图过于频繁"
+                                    else -> "截图失败（$errorCode）"
+                                }
+                                if (cont.isActive) cont.resume(null to msg)
                             }
-                            if (cont.isActive) cont.resume(null to msg)
-                        }
-                    },
-                )
-            }
+                        },
+                    )
+                }
+            } ?: (null to "截屏超时，已改用控件树")
         } catch (e: Exception) {
             null to "截图不可用：${e.javaClass.simpleName}"
         }

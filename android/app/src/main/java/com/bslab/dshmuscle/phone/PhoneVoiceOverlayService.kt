@@ -96,6 +96,7 @@ class PhoneVoiceOverlayService : Service() {
     // ---- 前台保活通知 ----
 
     private var lastNotificationOrbVisible: Boolean? = null
+    private var micForegroundActive = false
 
     private fun buildKeepAliveNotification(orbVisible: Boolean): Notification {
         val stop = PendingIntent.getBroadcast(
@@ -127,7 +128,7 @@ class PhoneVoiceOverlayService : Service() {
             .build()
     }
 
-    private fun enterForeground() {
+    private fun enterForeground(preferMicrophone: Boolean = true) {
         val nm = getSystemService(NotificationManager::class.java)
         if (nm?.getNotificationChannel(CHANNEL_ID) == null) {
             nm?.createNotificationChannel(
@@ -139,15 +140,33 @@ class PhoneVoiceOverlayService : Service() {
         }
         val orbVisible = PhoneControlBridge.ui.value.overlayEnabled && Settings.canDrawOverlays(this)
         lastNotificationOrbVisible = orbVisible
-        val started = runCatching {
+        val notif = buildKeepAliveNotification(orbVisible)
+        val hasMicPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val wantMicType = preferMicrophone && hasMicPerm
+        if (wantMicType) {
+            val withMic = runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIF_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                )
+            }
+            if (withMic.isSuccess) {
+                micForegroundActive = true
+                return
+            }
+        }
+        micForegroundActive = false
+        val fallback = runCatching {
             ServiceCompat.startForeground(
                 this,
                 NOTIF_ID,
-                buildKeepAliveNotification(orbVisible),
+                notif,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
             )
         }
-        if (started.isFailure) stopSelf()
+        if (fallback.isFailure) stopSelf()
     }
 
     // ---- 悬浮球 ----
@@ -381,6 +400,9 @@ class PhoneVoiceOverlayService : Service() {
             PhoneControlBridge.showVoiceError("请先在主界面授予麦克风权限")
             return
         }
+        if (!micForegroundActive) {
+            enterForeground(preferMicrophone = true)
+        }
         val started = runCatching { recorder.start() }
         if (started.isFailure) {
             PhoneControlBridge.showVoiceError("无法启动麦克风")
@@ -399,6 +421,8 @@ class PhoneVoiceOverlayService : Service() {
             val wav = withContext(Dispatchers.IO) { runCatching { recorder.stopAndBuildWav() }.getOrNull() }
             if (wav == null) {
                 PhoneControlBridge.showVoiceError("录音太短，请按住说话")
+            } else if (recorder.lastRecordingWasAllZeroSilence) {
+                PhoneControlBridge.showVoiceError("未录到声音，请检查系统麦克风权限或是否通话中")
             } else {
                 PhoneControlBridge.submitVoiceRecording(wav)
             }

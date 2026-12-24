@@ -118,4 +118,10 @@ class PhoneControlGuardTest {
             assertFalse("不应避让 $pkg", PhoneControlBridge.isSystemSensitiveOverlayBlockPackage(pkg))
         }
     }
+
+    @Test fun voiceRecorderDetectsAllZeroBackgroundMutedPcm() {
+        assertTrue(com.bslab.dshmuscle.data.VoiceRecorder.isAllZeroPcm(ByteArray(0)))
+        assertTrue(com.bslab.dshmuscle.data.VoiceRecorder.isAllZeroPcm(ByteArray(3200)))
+        assertFalse(com.bslab.dshmuscle.data.VoiceRecorder.isAllZeroPcm(byteArrayOf(0, 0, 12, 0)))
+    }
 }

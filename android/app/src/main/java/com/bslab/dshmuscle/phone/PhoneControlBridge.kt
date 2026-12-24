@@ -269,11 +269,15 @@ object PhoneControlBridge {
             }
             val line = PhoneControlProtocol.buildPoll(deviceInfo(svc))
             val raw = try {
-                executor(sid, line)
+                withTimeoutOrNull(18_000L) { executor(sid, line) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 delay(3000)
+                continue
+            }
+            if (raw == null) {
+                delay(500)
                 continue
             }
             when (val r = PhoneControlProtocol.parsePollResponse(raw)) {
@@ -311,7 +315,8 @@ object PhoneControlBridge {
         var data: JSONObject? = null
         var error: String? = null
         try {
-            data = handle(svc, cmd)
+            data = withTimeoutOrNull(22_000L) { handle(svc, cmd) }
+                ?: throw IllegalStateException("手机执行 ${cmd.type} 超时")
             ok = true
         } catch (e: CancellationException) {
             throw e
