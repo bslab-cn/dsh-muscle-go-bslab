@@ -16,6 +16,8 @@ class PhoneAppMatcherTest {
         InstalledApp("支付宝", "com.eg.android.AlipayGphone"),
         InstalledApp("美团", "com.sankuai.meituan"),
         InstalledApp("美团外卖", "com.sankuai.meituan.takeoutnew"),
+        InstalledApp("京东", "com.jingdong.app.mall"),
+        InstalledApp("拼多多", "com.xunmeng.pinduoduo"),
     )
 
     @Test fun exactAndAliasMatch() {
@@ -23,6 +25,9 @@ class PhoneAppMatcherTest {
         assertEquals("com.chinamworld.main", PhoneAppMatcher.match("建行", apps)?.packageName)
         assertEquals("com.netease.cloudmusic", PhoneAppMatcher.match("网易云", apps)?.packageName)
         assertEquals("com.hexin.plat.android", PhoneAppMatcher.match("com.hexin.plat.android", apps)?.packageName)
+        assertEquals("com.jingdong.app.mall", PhoneAppMatcher.match("jd", apps)?.packageName)
+        assertEquals("com.jingdong.app.mall", PhoneAppMatcher.match("JD", apps)?.packageName)
+        assertEquals("com.xunmeng.pinduoduo", PhoneAppMatcher.match("pdd", apps)?.packageName)
     }
 
     @Test fun voiceAsrTypoToleranceMatchesUniquely() {

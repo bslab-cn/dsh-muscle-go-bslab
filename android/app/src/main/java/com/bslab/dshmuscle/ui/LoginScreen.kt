@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -88,6 +89,7 @@ fun LoginScreen(
     onPairingConsumed: () -> Unit = {},
 ) {
     val p = LocalPalette.current
+    val layout = LocalWindowLayout.current
     val clipboardManager = LocalClipboardManager.current
     var serverUrl by rememberSaveable(state.server) { mutableStateOf(state.server) }
     var email by rememberSaveable { mutableStateOf("") }
@@ -210,14 +212,21 @@ fun LoginScreen(
         }
     }
 
-    Column(
+    Box(
         Modifier
             .fillMaxSize()
             .statusBarsPadding()
+            .navigationBarsPadding()
             .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 22.dp, vertical = 20.dp),
+            .verticalScroll(rememberScrollState()),
+        contentAlignment = Alignment.TopCenter,
     ) {
+        Column(
+            Modifier
+                .constrainMaxWidth(layout.contentMaxWidthDp)
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp, vertical = 20.dp),
+        ) {
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Box(
@@ -395,6 +404,7 @@ fun LoginScreen(
             style = MaterialTheme.typography.labelSmall,
             color = p.muted,
         )
+        }
     }
 
     if (showPairingDialog) {

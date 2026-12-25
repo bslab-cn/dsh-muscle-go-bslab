@@ -70,6 +70,7 @@ import com.bslab.dshmuscle.data.LinkedDevice
 @Composable
 fun SettingsScreen(state: UiState, vm: AppViewModel) {
     val p = LocalPalette.current
+    val layout = LocalWindowLayout.current
     val haptics = LocalHaptics.current
     val context = LocalContext.current
     val appVersion = remember(context) { AppUpdater.currentVersionName(context) }
@@ -94,13 +95,20 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
         Column(Modifier.fillMaxSize().navigationBarsPadding()) {
             TopBar(title = "设置", onBack = { vm.closeSettings() })
 
-            Column(
+            Box(
                 Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.TopCenter,
             ) {
+                Column(
+                    Modifier
+                        .constrainMaxWidth(layout.contentMaxWidthDp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                 // Standalone top entry for desktop host update & restart
                 val connectedHost = state.host
                 val hostConnected = connectedHost != null && state.link == Link.Online
@@ -829,6 +837,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 Spacer(Modifier.height(16.dp))
+                }
             }
         }
     }
@@ -1265,6 +1274,13 @@ private fun PhoneControlSection(p: Palette) {
             style = MaterialTheme.typography.labelMedium,
             color = p.muted,
         )
+        if (LocalWindowLayout.current.isTablet) {
+            Text(
+                "平板端建议保持关闭，以免与已开启 AI 控机的手机互相抢占控机通道。",
+                style = MaterialTheme.typography.labelSmall,
+                color = p.amber,
+            )
+        }
     }
 }
 
@@ -1326,9 +1342,17 @@ private fun PhoneControlSelfCheck(p: Palette, a11yOn: Boolean, status: PhoneCont
         SelfCheckLamp(p, a11yOn, "无障碍服务", if (a11yOn) "已开启" else "未开启") {
             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
-        SelfCheckLamp(p, batteryOk, "电池保活", if (batteryOk) "已忽略电池优化" else "建议加白名单（点击设置）") {
-            runCatching {
-                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        SelfCheckLamp(p, batteryOk, "电池保活（防切后台卡慢）", if (batteryOk) "已允许后台无限制" else "必开：点击一键允许后台运行") {
+            val directOk = runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }.isSuccess
+            if (!directOk) {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
             }
         }
         SelfCheckLamp(p, notifOk, "通知权限", if (notifOk) "已开启" else "未开启")

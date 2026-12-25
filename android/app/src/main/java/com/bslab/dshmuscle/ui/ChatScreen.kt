@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -299,8 +300,14 @@ private fun groupRows(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
+fun ChatScreen(
+    state: UiState,
+    vm: AppViewModel,
+    onOpenDrawer: () -> Unit,
+    sidebarPinned: Boolean = false,
+) {
     val p = LocalPalette.current
+    val layout = LocalWindowLayout.current
     val haptics = LocalHaptics.current
     val chat = state.chat ?: return
     val proj = chat.projections
@@ -467,7 +474,7 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { haptics?.tick(); onOpenDrawer() }, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.menu, "打开侧栏", tint = p.text, modifier = Modifier.size(21.dp))
+                Icon(Icons.menu, if (sidebarPinned) "收起或展开侧栏" else "打开侧栏", tint = p.text, modifier = Modifier.size(21.dp))
             }
             Column(
                 Modifier
@@ -607,7 +614,18 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
             }
         }
 
-        Box(Modifier.weight(1f)) {
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+        Box(
+            Modifier
+                .constrainMaxWidth(layout.chatMaxWidthDp)
+                .fillMaxWidth()
+                .fillMaxHeight(),
+        ) {
             if (chat.loading) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center).size(26.dp), color = p.accent, strokeWidth = 2.dp)
             } else if (chat.rows.isEmpty()) {
@@ -767,10 +785,22 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
                             streamStartedAtMs = entry.streamStartedAtMs,
                             streamFirstTokenAtMs = entry.streamFirstTokenAtMs,
                             streamEstTokens = entry.streamEstTokens,
+                            onCopied = { vm.notifyCopied() },
+                            onQuote = { raw -> quoteTargetText = raw },
+                            onQuoteSelection = { selected ->
+                                val q = formatSelectionQuote(selected)
+                                if (q.isNotEmpty()) {
+                                    composerCollapsed = false
+                                    vm.insertIntoComposer(q)
+                                }
+                            },
                             onTranslateReasoning = vm::translateReasoning,
                         )
                         is DisplayRow.ImageGroup -> ChatImageBubble(refs = entry.refs)
                         is DisplayRow.Single -> {
+                            val fullAssistantVisibleText = (entry.item as? ChatItem.Assistant)?.let {
+                                com.bslab.dshmuscle.data.DrivingBriefEngine.stripVoiceBriefMarkup(it.text)
+                            }
                             val choiceDoc = if (
                                 entry.item is ChatItem.Assistant &&
                                 lastAssistantChoiceInfo?.first?.messageKey == entry.item.key
@@ -794,10 +824,11 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
                                     item = renderItem,
                                     conciseMode = state.conciseMode,
                                     speakingKey = state.speakingKey,
+                                    fullQuoteText = fullAssistantVisibleText,
                                     onCopied = { vm.notifyCopied() },
                                     onQuote = { raw ->
                                         if (renderItem is ChatItem.Assistant) {
-                                            quoteTargetText = raw
+                                            quoteTargetText = fullAssistantVisibleText?.ifBlank { raw } ?: raw
                                         } else {
                                             vm.insertIntoComposer(raw)
                                         }
@@ -833,6 +864,18 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
                     }
                 }
                 lastAssistantChoiceInfo?.let { (cardKey, doc) ->
+                    val fullChoiceReplyText = (settledRows.lastOrNull() as? ChatItem.Assistant)?.let {
+                        com.bslab.dshmuscle.data.DrivingBriefEngine.stripVoiceBriefMarkup(it.text)
+                    }
+                    val quoteFullReplyAction: (() -> Unit)? = fullChoiceReplyText
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { full -> { quoteTargetText = full } }
+                    val quoteChoiceSelection: (String) -> Unit = { quoted ->
+                        if (quoted.isNotEmpty()) {
+                            composerCollapsed = false
+                            vm.insertIntoComposer(quoted)
+                        }
+                    }
                     if (doc.isSingleQuickGroup) {
                         val quickChoices = doc.groups[0].options.map { opt ->
                             QuickChoice(opt.marker, opt.label, opt.recommended, opt.sendText)
@@ -854,6 +897,9 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
                                         }
                                     }
                                 },
+                                onQuoteSelection = quoteChoiceSelection,
+                                onQuoteFullReply = quoteFullReplyAction,
+                                onCopied = { vm.notifyCopied() },
                             )
                         }
                     } else {
@@ -887,6 +933,9 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
                                         }
                                     }
                                 },
+                                onQuoteSelection = quoteChoiceSelection,
+                                onQuoteFullReply = quoteFullReplyAction,
+                                onCopied = { vm.notifyCopied() },
                             )
                         }
                     }
@@ -928,7 +977,10 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
                 }
             }
         }
+        }
 
+        CenteredMaxWidth(layout.chatMaxWidthDp) {
+            Column(Modifier.fillMaxWidth()) {
         approval?.let { req ->
             val token = state.approvalTokens[req.eventId]
             androidx.compose.runtime.key(token?.stableKey() ?: req.eventId) {
@@ -945,6 +997,14 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
                 onSubmit = { a -> vm.answerQuestion(q, a) },
                 onOpenFull = { sheet = ChatSheet.Question },
                 onDecline = { vm.declineQuestion(q) },
+                onQuoteSelection = { quoted ->
+                    if (quoted.isNotEmpty()) {
+                        composerCollapsed = false
+                        vm.insertIntoComposer(quoted)
+                    }
+                },
+                onOpenFullQuote = { raw -> quoteTargetText = raw },
+                onCopied = { vm.notifyCopied() },
             )
             Spacer(Modifier.height(6.dp))
         }
@@ -1132,6 +1192,8 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
             ),
             actions = composerActions,
         )
+            }
+        }
     }
 
     state.filesListing?.let { listing ->

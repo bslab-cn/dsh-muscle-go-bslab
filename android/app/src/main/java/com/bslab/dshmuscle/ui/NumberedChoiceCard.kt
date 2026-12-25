@@ -1,8 +1,10 @@
 package com.bslab.dshmuscle.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,21 +21,31 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.bslab.dshmuscle.data.ChoiceSelectionMode
 import com.bslab.dshmuscle.data.NumberedChoiceGroup
 import com.bslab.dshmuscle.data.NumberedChoiceOption
 import com.bslab.dshmuscle.data.NumberedChoiceState
 import com.bslab.dshmuscle.data.stripLeadingRecommendedTag
+
+private fun displayOptionLabel(option: NumberedChoiceOption): String =
+    if (option.recommended) stripLeadingRecommendedTag(option.label) else option.label
 
 @Composable
 fun NumberedChoiceCard(
@@ -43,6 +55,9 @@ fun NumberedChoiceCard(
     onToggle: (NumberedChoiceGroup, String) -> Unit,
     onFillComposer: () -> Unit,
     onSubmit: () -> Unit,
+    onQuoteSelection: (String) -> Unit = {},
+    onQuoteFullReply: (() -> Unit)? = null,
+    onCopied: () -> Unit = {},
 ) {
     if (groups.isEmpty()) return
     val p = LocalPalette.current
@@ -73,6 +88,7 @@ fun NumberedChoiceCard(
             ChoiceGroupSection(
                 index = idx,
                 showModeBadge = groups.size > 1 || group.selectionMode == ChoiceSelectionMode.MULTI,
+                showGroupPrefix = groups.size > 1 || group.title.isNotBlank(),
                 group = group,
                 selectedMarkers = state.selectedMarkers(group.id),
                 interactive = !state.submitting && !state.submitted,
@@ -80,6 +96,9 @@ fun NumberedChoiceCard(
                     haptics?.tick()
                     onToggle(group, marker)
                 },
+                onQuoteSelection = onQuoteSelection,
+                onQuoteFullReply = onQuoteFullReply,
+                onCopied = onCopied,
             )
         }
 
@@ -167,64 +186,121 @@ fun NumberedChoiceCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChoiceGroupSection(
     index: Int,
     showModeBadge: Boolean,
+    showGroupPrefix: Boolean,
     group: NumberedChoiceGroup,
     selectedMarkers: List<String>,
     interactive: Boolean,
     onToggleOption: (String) -> Unit,
+    onQuoteSelection: (String) -> Unit,
+    onQuoteFullReply: (() -> Unit)?,
+    onCopied: () -> Unit,
 ) {
     val p = LocalPalette.current
+    val haptics = LocalHaptics.current
+    val clipboard = LocalClipboardManager.current
     val heading = group.title.ifBlank { "第 ${index + 1} 题" }
     val isMulti = group.selectionMode == ChoiceSelectionMode.MULTI
     val hasSelection = selectedMarkers.isNotEmpty()
+    var groupMenuExpanded by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                heading,
-                style = MaterialTheme.typography.titleMedium,
-                color = p.text,
-                modifier = Modifier.weight(1f),
-            )
-            if (showModeBadge) {
-                Text(
-                    if (isMulti) "多选" else "单选",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isMulti) p.accent else p.muted,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (isMulti) p.accent.copy(alpha = 0.14f) else p.cardHigh)
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                )
-            }
-            Text(
-                when {
-                    isMulti && hasSelection -> "已选 ${selectedMarkers.size} 项"
-                    hasSelection -> "已选"
-                    else -> "待选"
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = if (hasSelection) p.mint else p.amber,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background((if (hasSelection) p.mint else p.amber).copy(alpha = 0.14f))
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
-            )
-        }
+        Box(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                        onLongClick = {
+                            haptics?.click()
+                            groupMenuExpanded = true
+                        },
+                    ),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        heading,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = p.text,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (showModeBadge) {
+                        Text(
+                            if (isMulti) "多选" else "单选",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isMulti) p.accent else p.muted,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (isMulti) p.accent.copy(alpha = 0.14f) else p.cardHigh)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                    Text(
+                        when {
+                            isMulti && hasSelection -> "已选 ${selectedMarkers.size} 项"
+                            hasSelection -> "已选"
+                            else -> "待选"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (hasSelection) p.mint else p.amber,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background((if (hasSelection) p.mint else p.amber).copy(alpha = 0.14f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
 
-        group.notes.forEach { note ->
-            Text(
-                note,
-                style = MaterialTheme.typography.bodyMedium,
-                color = p.muted,
-            )
+                group.notes.forEach { note ->
+                    Text(
+                        note,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = p.muted,
+                    )
+                }
+            }
+
+            DropdownMenu(
+                expanded = groupMenuExpanded,
+                onDismissRequest = { groupMenuExpanded = false },
+                containerColor = p.cardHigh,
+            ) {
+                MenuRow(Icons.quote, "引用此题") {
+                    groupMenuExpanded = false
+                    val quote = formatQuestionGroupQuote(
+                        groupTitle = heading,
+                        notes = group.notes,
+                        options = group.options.map { it.marker to displayOptionLabel(it) },
+                    )
+                    if (quote.isNotEmpty()) onQuoteSelection(quote)
+                }
+                if (onQuoteFullReply != null) {
+                    MenuRow(Icons.quote, "选段引用全文") {
+                        groupMenuExpanded = false
+                        onQuoteFullReply()
+                    }
+                }
+                MenuRow(Icons.copy, "复制此题") {
+                    groupMenuExpanded = false
+                    val plain = buildList {
+                        add(heading)
+                        group.notes.forEach { n -> if (n.isNotBlank()) add(n.trim()) }
+                        group.options.forEach { opt -> add("[${opt.marker}] ${displayOptionLabel(opt)}") }
+                    }.joinToString("\n")
+                    clipboard.setText(AnnotatedString(plain))
+                    onCopied()
+                }
+            }
         }
 
         group.options.forEach { option ->
@@ -233,21 +309,35 @@ private fun ChoiceGroupSection(
                 selected = option.marker in selectedMarkers,
                 multi = isMulti,
                 interactive = interactive,
+                groupHeading = heading,
+                showGroupPrefix = showGroupPrefix,
                 onClick = { onToggleOption(option.marker) },
+                onQuoteSelection = onQuoteSelection,
+                onQuoteFullReply = onQuoteFullReply,
+                onCopied = onCopied,
             )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChoiceOptionRow(
     option: NumberedChoiceOption,
     selected: Boolean,
     multi: Boolean,
     interactive: Boolean,
+    groupHeading: String,
+    showGroupPrefix: Boolean,
     onClick: () -> Unit,
+    onQuoteSelection: (String) -> Unit,
+    onQuoteFullReply: (() -> Unit)?,
+    onCopied: () -> Unit,
 ) {
     val p = LocalPalette.current
+    val haptics = LocalHaptics.current
+    val clipboard = LocalClipboardManager.current
+    var optionMenuExpanded by remember { mutableStateOf(false) }
     val bgColor = when {
         selected -> p.accent.copy(alpha = 0.16f)
         else -> p.cardHigh
@@ -258,74 +348,109 @@ private fun ChoiceOptionRow(
         else -> p.stroke
     }
     val borderWidth = if (selected) 1.5.dp else 1.dp
-    val displayLabel = if (option.recommended) stripLeadingRecommendedTag(option.label) else option.label
+    val displayLabel = displayOptionLabel(option)
     val showRecPill = option.recommended && !displayLabel.contains("推荐")
 
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bgColor)
-            .border(borderWidth, borderColor, RoundedCornerShape(12.dp))
-            .clickable(enabled = interactive, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (multi) {
-            Box(
-                Modifier
-                    .padding(top = 1.dp)
-                    .size(20.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (selected) p.accent else p.card)
-                    .border(
-                        width = if (selected) 0.dp else 1.dp,
-                        color = if (selected) p.accent else p.muted.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(6.dp),
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (selected) {
-                    Icon(Icons.check, contentDescription = "已选", tint = p.ink, modifier = Modifier.size(14.dp))
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(bgColor)
+                .border(borderWidth, borderColor, RoundedCornerShape(12.dp))
+                .combinedClickable(
+                    onClick = { if (interactive) onClick() },
+                    onLongClick = {
+                        haptics?.click()
+                        optionMenuExpanded = true
+                    },
+                )
+                .padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (multi) {
+                Box(
+                    Modifier
+                        .padding(top = 1.dp)
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (selected) p.accent else p.card)
+                        .border(
+                            width = if (selected) 0.dp else 1.dp,
+                            color = if (selected) p.accent else p.muted.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(6.dp),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) {
+                        Icon(Icons.check, contentDescription = "已选", tint = p.ink, modifier = Modifier.size(14.dp))
+                    }
                 }
             }
-        }
-        Text(
-            option.marker,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (selected) p.ink else p.accent,
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(if (selected) p.accent else p.accent.copy(alpha = 0.14f))
-                .padding(horizontal = 7.dp, vertical = 2.dp),
-        )
-        Text(
-            displayLabel,
-            style = MaterialTheme.typography.bodyMedium,
-            color = p.text,
-            modifier = Modifier.weight(1f),
-        )
-        if (showRecPill) {
             Text(
-                "推荐",
+                option.marker,
                 style = MaterialTheme.typography.labelMedium,
-                color = p.accent,
-                maxLines = 1,
-                softWrap = false,
+                color = if (selected) p.ink else p.accent,
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(p.accent.copy(alpha = 0.14f))
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                    .background(if (selected) p.accent else p.accent.copy(alpha = 0.14f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
             )
+            Text(
+                displayLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                color = p.text,
+                modifier = Modifier.weight(1f),
+            )
+            if (showRecPill) {
+                Text(
+                    "推荐",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.accent,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(p.accent.copy(alpha = 0.14f))
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                )
+            }
+            if (selected && !multi) {
+                Icon(
+                    Icons.check,
+                    contentDescription = "已选",
+                    tint = p.accent,
+                    modifier = Modifier.padding(top = 2.dp).size(17.dp),
+                )
+            }
         }
-        if (selected && !multi) {
-            Icon(
-                Icons.check,
-                contentDescription = "已选",
-                tint = p.accent,
-                modifier = Modifier.padding(top = 2.dp).size(17.dp),
-            )
+
+        DropdownMenu(
+            expanded = optionMenuExpanded,
+            onDismissRequest = { optionMenuExpanded = false },
+            containerColor = p.cardHigh,
+        ) {
+            MenuRow(Icons.quote, "引用此项") {
+                optionMenuExpanded = false
+                val quote = formatChoiceItemQuote(
+                    groupTitle = if (showGroupPrefix) groupHeading else "",
+                    marker = option.marker,
+                    label = displayLabel,
+                )
+                if (quote.isNotEmpty()) onQuoteSelection(quote)
+            }
+            if (onQuoteFullReply != null) {
+                MenuRow(Icons.quote, "选段引用全文") {
+                    optionMenuExpanded = false
+                    onQuoteFullReply()
+                }
+            }
+            MenuRow(Icons.copy, "复制此项") {
+                optionMenuExpanded = false
+                clipboard.setText(AnnotatedString("[${option.marker}] $displayLabel"))
+                onCopied()
+            }
         }
     }
 }

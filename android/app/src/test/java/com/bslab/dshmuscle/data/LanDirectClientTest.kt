@@ -1,5 +1,7 @@
 package com.bslab.dshmuscle.data
 
+import org.json.JSONObject
+
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -347,5 +349,72 @@ class LanDirectClientTest {
         assertEquals(LanRpcOutcome.Fallback, c.tryCallRpc("session/prompt", "{}"))
         assertFalse(c.isActive)
         assertEquals(listOf("lan", "relay"), routes)
+    }
+
+    @Test
+    fun phoneBridgePollAndControlActionsUseTightTimeoutsAndFallbackToRelayOnDeadLan() {
+        val seenTimeouts = mutableListOf<Int>()
+        val okTransport = LanHttpTransport { method, _, _, _, _, readTimeoutMs ->
+            if (method == "GET") LanHttpResponse(200, """{"ok":true,"lan":true,"rpcReady":true}""")
+            else {
+                seenTimeouts += readTimeoutMs
+                LanHttpResponse(200, """{"ok":true,"value":{"result":{"kind":"success","text":"{\"ok\":true}"}}}""")
+            }
+        }
+        val cOk = LanDirectClient(transport = okTransport, clock = { now }, allowLoopback = true)
+        assertTrue(cOk.probeAndActivate(ticket(), now))
+
+        val pollArgs = JSONObject()
+            .put("agentId", "s1")
+            .put("line", """/phone-bridge {"action":"poll","timeoutMs":12000}""")
+            .toString()
+        val resultArgs = JSONObject()
+            .put("agentId", "s1")
+            .put("line", """/phone-bridge {"action":"result","id":"c1","ok":true}""")
+            .toString()
+        val briefArgs = JSONObject()
+            .put("agentId", "s1")
+            .put("line", """/phone-bridge {"action":"brief_summarize","text":"hi"}""")
+            .toString()
+        val pbUploadArgs = JSONObject()
+            .put("agentId", "s1")
+            .put("request", JSONObject().put("name", "pb-result-123.json").put("data", "e30="))
+            .toString()
+
+        assertTrue(cOk.tryCallRpc("commands/execute", pollArgs) is LanRpcOutcome.Success)
+        assertTrue(cOk.tryCallRpc("commands/execute", resultArgs) is LanRpcOutcome.Success)
+        assertTrue(cOk.tryCallRpc("commands/execute", briefArgs) is LanRpcOutcome.Success)
+        assertTrue(cOk.tryCallRpc("fileUploads/upload", pbUploadArgs) is LanRpcOutcome.Success)
+        // Poll read timeout (14,500ms) MUST stay strictly below PhoneControlBridge pollLoop's 18,000ms coroutine timeout!
+        assertEquals(listOf(14_500, 6_000, 15_000, 10_000), seenTimeouts)
+        assertTrue(seenTimeouts[0] < 18_000)
+
+        // When LAN socket goes half-open and times out, /phone-bridge poll/result/voice_task(with requestId) and fileUploads/upload
+        // immediately deactivate dead LAN and return Fallback so Cloud Relay completes the call without losing state.
+        val timeoutTransport = LanHttpTransport { method, _, _, _, _, _ ->
+            if (method == "GET") LanHttpResponse(200, """{"ok":true,"lan":true,"rpcReady":true}""")
+            else throw java.net.SocketTimeoutException("read timed out")
+        }
+        for ((ep, args) in listOf(
+            "commands/execute" to pollArgs,
+            "commands/execute" to resultArgs,
+            "commands/execute" to JSONObject().put("line", """/phone-bridge {"action":"voice_task","text":"打开京东","requestId":"req-1"}""").toString(),
+            "fileUploads/upload" to pbUploadArgs,
+        )) {
+            val c = LanDirectClient(transport = timeoutTransport, clock = { now }, allowLoopback = true)
+            assertTrue(c.probeAndActivate(ticket(), now))
+            assertEquals("Expected Fallback for $ep $args", LanRpcOutcome.Fallback, c.tryCallRpc(ep, args))
+            assertFalse(c.isActive)
+        }
+
+        // voice_task WITHOUT requestId is NOT retried blindly after write
+        val cNoReqId = LanDirectClient(transport = timeoutTransport, clock = { now }, allowLoopback = true)
+        assertTrue(cNoReqId.probeAndActivate(ticket(), now))
+        val noReqOut = cNoReqId.tryCallRpc(
+            "commands/execute",
+            JSONObject().put("line", """/phone-bridge {"action":"voice_task","text":"打开京东"}""").toString(),
+        )
+        assertTrue(noReqOut is LanRpcOutcome.BusinessError)
+        assertEquals("TIMEOUT", (noReqOut as LanRpcOutcome.BusinessError).code)
     }
 }

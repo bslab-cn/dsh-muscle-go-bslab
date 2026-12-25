@@ -634,6 +634,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             bulkUpload = { sid, fileName, b64, bytes -> api.uploadPromptFile(sid, fileName, b64, bytes).receiptId },
             execAttachments = { sid, line, receipts -> api.execute(sid, line, receipts) },
             onResultSummary = { summary -> speakPhoneControlSummaryIfEnabled(summary) },
+            onPollStalled = { repo.lanDirect.deactivate() },
         )
         UpdateScheduler.sync(app)
         registerNetworkMonitor()

@@ -183,19 +183,19 @@ class LanDirectClient(
             transport.request(
                 "POST", "${s.baseUrl}/rpc",
                 authHeaders(s.token) + ("Content-Type" to "application/json"),
-                body, RPC_CONNECT_TIMEOUT_MS, readTimeoutMsFor(endpoint),
+                body, RPC_CONNECT_TIMEOUT_MS, readTimeoutMsFor(endpoint, argsJson),
             )
         } catch (_: LanConnectException) {
             return failover(s)
         } catch (_: Exception) {
-            return failoverOrAmbiguous(s, endpoint)
+            return failoverOrAmbiguous(s, endpoint, argsJson)
         }
         if (resp.status == 401 || resp.status == 403 || resp.status == 404) return failover(s)
-        if (resp.status != 200) return failoverOrAmbiguous(s, endpoint)
+        if (resp.status != 200) return failoverOrAmbiguous(s, endpoint, argsJson)
         val obj = try {
             JSONObject(resp.body)
         } catch (_: Exception) {
-            return failoverOrAmbiguous(s, endpoint)
+            return failoverOrAmbiguous(s, endpoint, argsJson)
         }
         if (obj.optBoolean("ok", false)) {
             val v = obj.opt("value")
@@ -219,7 +219,7 @@ class LanDirectClient(
             message = code
         }
         if (code == "gateway_unavailable" || code == "401" || code == "unauthorized") return failover(s)
-        if (code == "TIMEOUT") return failoverOrAmbiguous(s, endpoint)
+        if (code == "TIMEOUT") return failoverOrAmbiguous(s, endpoint, argsJson)
         if (code in RELAY_FALLBACK_ERROR_CODES) return LanRpcOutcome.Fallback
         return LanRpcOutcome.BusinessError(code, message)
     }
@@ -235,8 +235,8 @@ class LanDirectClient(
         return LanRpcOutcome.Fallback
     }
 
-    private fun failoverOrAmbiguous(s: Session, endpoint: String): LanRpcOutcome {
-        if (isSafeToRetryAfterWrite(endpoint)) return failover(s)
+    private fun failoverOrAmbiguous(s: Session, endpoint: String, argsJson: String = ""): LanRpcOutcome {
+        if (isSafeToRetryAfterWrite(endpoint, argsJson)) return failover(s)
         synchronized(lock) { if (session === s) session = null }
         setRoute(ROUTE_RELAY)
         return LanRpcOutcome.BusinessError(
@@ -279,6 +279,10 @@ class LanDirectClient(
         const val RPC_READ_TIMEOUT_MS = 65_000
         const val HEAVY_RPC_READ_TIMEOUT_MS = 90_000
         const val SPEECH_RPC_READ_TIMEOUT_MS = 180_000
+        const val PHONE_BRIDGE_FAST_READ_TIMEOUT_MS = 6_000
+        const val PHONE_BRIDGE_UPLOAD_READ_TIMEOUT_MS = 10_000
+        const val PHONE_BRIDGE_POLL_READ_TIMEOUT_MS = 14_500
+        const val PHONE_BRIDGE_BRIEF_READ_TIMEOUT_MS = 15_000
         const val RENEWAL_LEAD_MS = 5 * 60_000L
         const val RENEWAL_SIGNAL_COOLDOWN_MS = 30_000L
         private val SAFE_TO_RETRY_AFTER_WRITE_ENDPOINTS = setOf(
@@ -296,6 +300,7 @@ class LanDirectClient(
             "workspaceFiles/read",
             "workspaceFiles/readBytes",
             "fileReferences/list",
+            "fileUploads/upload",
             "goals/get",
             "schedule/catalog",
             "schedule/history",
@@ -316,14 +321,54 @@ class LanDirectClient(
             "gateway/interactions-forbidden",
             "lan_relay_required",
         )
+        private val IDEMPOTENT_PHONE_BRIDGE_ACTIONS = setOf(
+            "poll",
+            "result",
+            "result_chunk",
+            "result_attachment",
+            "status",
+            "voice_status",
+            "cancel_task",
+            "emergency_stop",
+            "brief_summarize",
+        )
 
-        fun readTimeoutMsFor(endpoint: String): Int = when (endpoint) {
+        internal fun parsePhoneBridgePayload(endpoint: String, argsJson: String): JSONObject? {
+            if (endpoint != "commands/execute" || !argsJson.contains("phone-bridge")) return null
+            val line = runCatching { JSONObject(argsJson).optString("line") }.getOrNull()?.trim() ?: return null
+            if (!line.startsWith("/phone-bridge")) return null
+            val rawPayload = line.removePrefix("/phone-bridge").trim()
+            if (rawPayload.isEmpty()) return JSONObject().put("action", "status")
+            return runCatching { JSONObject(rawPayload) }.getOrNull()
+        }
+
+        @JvmOverloads
+        fun readTimeoutMsFor(endpoint: String, argsJson: String = ""): Int = when (endpoint) {
             "speech/transcribe" -> SPEECH_RPC_READ_TIMEOUT_MS
-            "officeKit/render", "officeToPdf/render", "fileUploads/upload" -> HEAVY_RPC_READ_TIMEOUT_MS
+            "officeKit/render", "officeToPdf/render" -> HEAVY_RPC_READ_TIMEOUT_MS
+            "fileUploads/upload" -> if (argsJson.contains("pb-result-")) PHONE_BRIDGE_UPLOAD_READ_TIMEOUT_MS else HEAVY_RPC_READ_TIMEOUT_MS
+            "commands/execute" -> {
+                val pb = parsePhoneBridgePayload(endpoint, argsJson)
+                if (pb == null) {
+                    RPC_READ_TIMEOUT_MS
+                } else {
+                    when (pb.optString("action")) {
+                        "poll" -> PHONE_BRIDGE_POLL_READ_TIMEOUT_MS
+                        "brief_summarize" -> PHONE_BRIDGE_BRIEF_READ_TIMEOUT_MS
+                        else -> PHONE_BRIDGE_FAST_READ_TIMEOUT_MS
+                    }
+                }
+            }
             else -> RPC_READ_TIMEOUT_MS
         }
 
-        fun isSafeToRetryAfterWrite(endpoint: String): Boolean =
-            endpoint in SAFE_TO_RETRY_AFTER_WRITE_ENDPOINTS
+        @JvmOverloads
+        fun isSafeToRetryAfterWrite(endpoint: String, argsJson: String = ""): Boolean {
+            if (endpoint in SAFE_TO_RETRY_AFTER_WRITE_ENDPOINTS) return true
+            val pb = parsePhoneBridgePayload(endpoint, argsJson) ?: return false
+            val action = pb.optString("action")
+            if (action in IDEMPOTENT_PHONE_BRIDGE_ACTIONS) return true
+            return action == "voice_task" && pb.optString("requestId").isNotBlank()
+        }
     }
 }

@@ -47,6 +47,7 @@ fun HostsScreen(
     onCancelPairingPin: () -> Unit = {},
 ) {
     val p = LocalPalette.current
+    val layout = LocalWindowLayout.current
     val onlineCount = state.hosts.count { it.online }
     val totalCount = state.hosts.size
     val activeHostId = state.host?.deviceId
@@ -82,10 +83,19 @@ fun HostsScreen(
             }
             return
         }
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
         LazyColumn(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.navigationBarsPadding(),
+            modifier = Modifier
+                .constrainMaxWidth(layout.contentMaxWidthDp)
+                .fillMaxWidth(),
         ) {
             state.pairingExpectation?.let { pin ->
                 item(key = "pairing-pin") {
@@ -134,6 +144,7 @@ fun HostsScreen(
                     onClick = { onPick(host) },
                 )
             }
+        }
         }
     }
 }

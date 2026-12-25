@@ -77,6 +77,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -115,6 +116,24 @@ private val PillBg = Color(0xFF1E2533)
 private val PadBg = Color(0xFF121720)
 private val BorderCol = Color(0xFF2B3447)
 
+private enum class ScreenQuality(
+    val label: String,
+    val maxEdge: Int,
+    val quality: Int,
+    val paceMs: Long,
+    val idlePaceMs: Long,
+) {
+    Smooth("流畅", maxEdge = 680, quality = 48, paceMs = 520L, idlePaceMs = 1050L),
+    Hd("高清", maxEdge = 1280, quality = 76, paceMs = 380L, idlePaceMs = 780L),
+    Ultra("超清", maxEdge = 1920, quality = 86, paceMs = 420L, idlePaceMs = 800L);
+
+    fun next(): ScreenQuality = when (this) {
+        Smooth -> Hd
+        Hd -> Ultra
+        Ultra -> Smooth
+    }
+}
+
 private enum class AnnotTool(val label: String) {
     Oval("红圈"),
     Arrow("箭头"),
@@ -148,6 +167,7 @@ fun RemoteScreenOverlay(
     onClose: () -> Unit,
 ) {
     val p = LocalPalette.current
+    val layout = LocalWindowLayout.current
     val haptics = LocalHaptics.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -181,7 +201,9 @@ fun RemoteScreenOverlay(
     var activeTasks by remember { mutableStateOf<List<FreefallActiveTask>>(emptyList()) }
 
     var paused by remember { mutableStateOf(false) }
-    var highQuality by remember { mutableStateOf(false) }
+    var screenQuality by remember(layout.isTablet) {
+        mutableStateOf(if (layout.isTablet) ScreenQuality.Ultra else ScreenQuality.Smooth)
+    }
     var sleeping by remember { mutableStateOf(false) }
     var idleZeroBw by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -338,14 +360,14 @@ fun RemoteScreenOverlay(
     }
 
     // Continuous adaptive frame streaming loop (auto-pauses when app goes to background)
-    LaunchedEffect(sessionId, selectedDisplayId, paused, inBackground, highQuality) {
+    LaunchedEffect(sessionId, selectedDisplayId, paused, inBackground, screenQuality) {
         if (displays.isEmpty() && !inBackground) refreshStatus()
         var tick = 0
         while (isActive && !paused && !inBackground) {
             val start = System.currentTimeMillis()
-            val maxEdge = if (highQuality) 960 else 680
-            val quality = if (highQuality) 66 else 48
-            var paceMs = if (highQuality) 360L else 520L
+            val maxEdge = screenQuality.maxEdge
+            val quality = screenQuality.quality
+            var paceMs = screenQuality.paceMs
             runCatching {
                 client.frame(
                     sessionId = sessionId,
@@ -367,7 +389,7 @@ fun RemoteScreenOverlay(
                     sleeping = false
                     idleZeroBw = true
                     isSharp = f.sharp
-                    paceMs = if (highQuality) 750L else 1050L
+                    paceMs = screenQuality.idlePaceMs
                 } else {
                     sleeping = false
                     idleZeroBw = false
@@ -493,10 +515,18 @@ fun RemoteScreenOverlay(
                 onClick = ::cycleMode,
             )
             ScreenPill(
-                text = if (highQuality) "高清" else "流畅",
-                color = if (highQuality) p.accent else Color.White.copy(alpha = 0.8f),
+                text = screenQuality.label,
+                color = when (screenQuality) {
+                    ScreenQuality.Ultra -> p.mint
+                    ScreenQuality.Hd -> p.accent
+                    ScreenQuality.Smooth -> Color.White.copy(alpha = 0.8f)
+                },
                 bg = PillBg,
-                onClick = { highQuality = !highQuality; lastHash = null },
+                onClick = {
+                    screenQuality = screenQuality.next()
+                    lastHash = null
+                    isSharp = false
+                },
             )
             Spacer(Modifier.weight(1f))
             val statusText = when {
@@ -752,6 +782,7 @@ fun RemoteScreenOverlay(
                     bitmap = bmp,
                     contentDescription = "电脑副屏",
                     contentScale = ContentScale.Fit,
+                    filterQuality = FilterQuality.High,
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer(

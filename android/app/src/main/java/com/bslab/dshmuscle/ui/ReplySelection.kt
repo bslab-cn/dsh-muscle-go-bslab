@@ -146,11 +146,13 @@ internal fun ReplySelectionHost(
     onCopied: () -> Unit,
     onQuoteSelection: (String) -> Unit,
     onHoldChange: (Boolean) -> Unit = {},
+    onUnhandledLongPress: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val p = LocalPalette.current
     val focusManager = LocalFocusManager.current
     val realClipboard = LocalClipboardManager.current
+    val haptics = LocalHaptics.current
     val state = remember { ReplySelectionState() }
     val guard = remember { ReplyLinkGuard() }
     val clipboard = remember(realClipboard) { SelectionClipboard(realClipboard, state) }
@@ -161,6 +163,7 @@ internal fun ReplySelectionHost(
     val copiedCb by rememberUpdatedState(onCopied)
     val quoteCb by rememberUpdatedState(onQuoteSelection)
     val holdCb by rememberUpdatedState(onHoldChange)
+    val unhandledCb by rememberUpdatedState(onUnhandledLongPress)
     val report: (Boolean) -> Unit = remember(state) {
         { h ->
             if (h != state.reportedHold) {
@@ -194,7 +197,7 @@ internal fun ReplySelectionHost(
                 if (!it.hasFocus) state.hide()
             }
             .pointerInput(state, guard, focusManager) {
-                // 只在 Initial 阶段旁听，不消费事件，也不依赖子控件是否消费。
+                // 在 Initial 捕获按下，在 Final 观察子控件消费与抬手，避免早于 SelectionContainer 的 showMenu()。
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     val selectedAtDown = state.hasActiveSelection
@@ -203,13 +206,21 @@ internal fun ReplySelectionHost(
                     val slop = viewConfiguration.touchSlop
                     var heldMs = 0L
                     var moved = false
+                    var downConsumedByChild = down.isConsumed
+                    var downFinalChecked = false
                     val ended = withTimeoutOrNull(timeout) {
                         var done = false
                         while (!done) {
-                            val c = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
+                            val c = awaitPointerEvent(PointerEventPass.Final).changes.firstOrNull { it.id == down.id }
+                            val isFirstDownFinal = !downFinalChecked
+                            if (isFirstDownFinal) {
+                                downFinalChecked = true
+                                if (c?.isConsumed == true) downConsumedByChild = true
+                            }
                             when {
                                 c == null -> { moved = true; done = true }
                                 !c.pressed -> { heldMs = c.uptimeMillis - down.uptimeMillis; done = true }
+                                !isFirstDownFinal && c.isConsumed -> { moved = true; done = true }
                                 (c.position - down.position).getDistance() > slop -> { moved = true; done = true }
                             }
                         }
@@ -219,13 +230,49 @@ internal fun ReplySelectionHost(
                         guard.onLongPress()
                         state.pressHold = true
                         report(true)
-                        var pressed = true
-                        while (pressed) pressed = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
-                        state.pressHold = false
-                        report(state.hasActiveSelection)
+                        haptics?.click()
+                        var unhandledFired = false
+                        try {
+                            var pressed = true
+                            if (!downConsumedByChild && !selectedAtDown && unhandledCb != null) {
+                                val settled = withTimeoutOrNull(60L) {
+                                    while (true) {
+                                        val ev = awaitPointerEvent(PointerEventPass.Final)
+                                        if (!ev.changes.any { it.pressed }) {
+                                            pressed = false
+                                            return@withTimeoutOrNull true
+                                        }
+                                        val c = ev.changes.firstOrNull { it.id == down.id }
+                                        if (c != null && (c.position - down.position).getDistance() > slop) {
+                                            return@withTimeoutOrNull true
+                                        }
+                                    }
+                                }
+                                if (settled == null && pressed && !state.focused && !state.visible) {
+                                    unhandledFired = true
+                                    unhandledCb?.invoke()
+                                }
+                            }
+                            while (pressed) {
+                                pressed = awaitPointerEvent(PointerEventPass.Final).changes.any { it.pressed }
+                            }
+                        } finally {
+                            state.pressHold = false
+                        }
+                        val activeNow = state.hasActiveSelection
+                        report(activeNow)
+                        if (!activeNow && !unhandledFired && !selectedAtDown && !downConsumedByChild) {
+                            unhandledCb?.invoke()
+                        }
                     } else if (!moved) {
-                        if (heldMs >= timeout) guard.onLongPress()
-                        else if (selectedAtDown) focusManager.clearFocus() // 单击正文：原生取消选区，同时释放持有
+                        if (heldMs >= timeout) {
+                            guard.onLongPress()
+                            if (!state.hasActiveSelection && !selectedAtDown && !downConsumedByChild) {
+                                unhandledCb?.invoke()
+                            }
+                        } else if (selectedAtDown) {
+                            focusManager.clearFocus() // 单击正文：原生取消选区，同时释放持有
+                        }
                     }
                 }
             },

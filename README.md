@@ -31,7 +31,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v2.1.0)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK v2.1.0" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v2.1.5)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK v2.1.5" />
   </a>
   &nbsp;
   <a href="deploy/README.md">

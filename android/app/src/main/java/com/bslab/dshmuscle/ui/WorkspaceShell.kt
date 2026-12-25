@@ -14,15 +14,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -85,9 +90,11 @@ private const val GROUP_ARCHIVED = "__archived"
 @Composable
 fun WorkspaceShell(state: UiState, vm: AppViewModel) {
     val p = LocalPalette.current
+    val layout = LocalWindowLayout.current
     val haptics = LocalHaptics.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    var sidebarExpanded by rememberSaveable { mutableStateOf(true) }
 
     var query by rememberSaveable { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
@@ -105,7 +112,13 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
     }
 
     LaunchedEffect(drawerState.isOpen) {
-        if (drawerState.isOpen) {
+        if (!layout.usePersistentSidebar && drawerState.isOpen) {
+            vm.loadSessions(silent = true)
+        }
+    }
+
+    LaunchedEffect(layout.usePersistentSidebar, sidebarExpanded) {
+        if (layout.usePersistentSidebar && sidebarExpanded) {
             vm.loadSessions(silent = true)
         }
     }
@@ -124,14 +137,20 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
     val commandCenterCount = rememberCommandCenterSnapshot(state).pendingActionCount
 
     fun closeDrawer() {
-        scope.launch { drawerState.close() }
+        if (!layout.usePersistentSidebar) {
+            scope.launch { drawerState.close() }
+        }
     }
 
-    fun openDrawer() {
-        scope.launch { drawerState.open() }
+    fun toggleOrOpenSidebar() {
+        if (layout.usePersistentSidebar) {
+            sidebarExpanded = !sidebarExpanded
+        } else {
+            scope.launch { drawerState.open() }
+        }
     }
 
-    BackHandler(enabled = drawerState.isOpen) { closeDrawer() }
+    BackHandler(enabled = !layout.usePersistentSidebar && drawerState.isOpen) { closeDrawer() }
 
     fun startNewSession() {
         closeDrawer()
@@ -169,445 +188,112 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
         pin = { row, on -> haptics?.tick(); vm.pin(row.id, on) },
     )
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        gesturesEnabled = true,
-        drawerContent = {
-            ModalDrawerSheet(
-                drawerContainerColor = p.ink,
-                drawerContentColor = p.text,
-                modifier = Modifier.fillMaxWidth(0.86f),
-            ) {
-                Column(
-                    Modifier
-                        .fillMaxHeight()
-                        .statusBarsPadding()
-                        .navigationBarsPadding(),
-                ) {
-                    // Drawer header: compact computer header
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(p.accent.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center,
-                        ) { Icon(Icons.computer, null, tint = p.accent, modifier = Modifier.size(18.dp)) }
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                state.host?.name ?: "我的电脑",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = p.text,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "${ws.items.size} 工作区 · ${live.size} 会话",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = p.muted,
-                                maxLines = 1,
-                            )
-                        }
-                        LinkPill(state.link, vm::retryLink)
-                    }
+    val sidebarContent: @Composable () -> Unit = {
+        WorkspaceSidebarContent(
+            state = state,
+            vm = vm,
+            live = live,
+            pinned = pinned,
+            pinnedIds = pinnedIds,
+            others = others,
+            archived = archived,
+            pending = pending,
+            hits = hits,
+            byId = byId,
+            activeSessionId = activeSessionId,
+            commandCenterCount = commandCenterCount,
+            query = query,
+            onQueryChange = { query = it },
+            expanded = expanded,
+            showAll = showAll,
+            actions = actions,
+            onCloseDrawer = ::closeDrawer,
+            onStartNewSession = ::startNewSession,
+            onPickPresetFor = { presetFor = it },
+            onRenameWs = { renamingWs = it },
+            onRemoveWs = { removingWs = it },
+        )
+    }
 
-                    // Quick action buttons
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Button(
-                            onClick = { haptics?.click(); startNewSession() },
-                            modifier = Modifier.weight(1f).height(34.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.ink),
-                        ) {
-                            Icon(Icons.add, null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("新会话", style = MaterialTheme.typography.labelMedium)
-                        }
-                        OutlinedButton(
-                            onClick = { closeDrawer(); vm.browse() },
-                            modifier = Modifier.weight(1f).height(34.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                        ) {
-                            Icon(Icons.folderAdd, null, tint = p.text, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text("工作区", style = MaterialTheme.typography.labelMedium, color = p.text, maxLines = 1)
-                        }
-                        IconButton(
-                            onClick = { closeDrawer(); vm.openRemoteScreen() },
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(p.accent.copy(alpha = 0.14f)),
-                        ) { Icon(Icons.screen, "电脑副屏", tint = p.accent, modifier = Modifier.size(17.dp)) }
-                        IconButton(
-                            onClick = { vm.loadSessions() },
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(p.card),
-                        ) { Icon(Icons.refresh, "刷新", tint = p.muted, modifier = Modifier.size(16.dp)) }
-                    }
-
-                    // Search box inside drawer
-                    DrawerSearchBox(query, { query = it })
-
-                    // Compact view mode toggle: All Sessions vs By Workspace
-                    SegmentedBar(
-                        items = listOf("all" to "全部会话", "workspace" to "按工作区"),
-                        selected = if (state.sessionViewMode == "workspace") "workspace" to "按工作区" else "all" to "全部会话",
-                        label = { it.second },
-                        onSelect = { (mode, _) -> vm.setSessionViewMode(mode) },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                    )
-
-                    if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = p.ink)
-                    else HorizontalDivider(color = p.stroke)
-
-                    // Workspaces & sessions tree
-                    LazyColumn(
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        if (query.isNotBlank()) {
-                            val found = live.filter { (hits != null && it.id in hits) || it.title.contains(query, ignoreCase = true) }
-                            if (found.isEmpty() && !state.busy) {
-                                item { EmptyHint("没有找到", "换个关键词试试", Modifier.fillMaxWidth()) }
-                            }
-                            items(found, key = { "q-" + it.id }) { row ->
-                                DrawerSessionRow(
-                                    row = row,
-                                    active = row.id == activeSessionId,
-                                    unread = isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt),
-                                    snippet = hits?.get(row.id),
-                                    folder = ws.owner(row.id)?.title,
-                                    waiting = pending[row.id]?.size ?: 0,
-                                    pinned = row.id in pinnedIds,
-                                    archived = false,
-                                    actions = actions,
-                                )
-                            }
-                            return@LazyColumn
-                        }
-
-                        if (state.sessionViewMode != "workspace") {
-                            if (pinned.isNotEmpty()) {
-                                val pinnedOpen = expanded["__pinned__"] ?: true
-                                item(key = "all-pinned-h") {
-                                    Row(
-                                        Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            "${if (pinnedOpen) "▾" else "▸"} 置顶 (${pinned.size})",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = p.muted,
-                                            modifier = Modifier.weight(1f).clickable { haptics?.tick(); expanded["__pinned__"] = !pinnedOpen },
-                                        )
-                                        Text(
-                                            "清空",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = p.accent,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .clickable { haptics?.click(); vm.clearAutoPins() }
-                                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                                        )
-                                    }
-                                }
-                                if (pinnedOpen) {
-                                    items(pinned.sortedByDescending { it.updatedAt }, key = { "ap-" + it.id }) { row ->
-                                        DrawerSessionRow(
-                                            row = row,
-                                            active = row.id == activeSessionId,
-                                            unread = isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt),
-                                            snippet = null,
-                                            folder = ws.owner(row.id)?.title,
-                                            waiting = pending[row.id]?.size ?: 0,
-                                            pinned = true,
-                                            archived = false,
-                                            actions = actions,
-                                        )
-                                    }
-                                }
-                            }
-                            val flat = live.filter { it.id !in pinnedIds }.sortedByDescending { it.updatedAt }
-                            if (flat.isEmpty() && pinned.isEmpty() && !state.busy) {
-                                item(key = "all-empty") { EmptyHint("暂无会话", "点上方「新会话」开始", Modifier.fillMaxWidth()) }
-                            } else {
-                                if (pinned.isNotEmpty() && flat.isNotEmpty()) {
-                                    item(key = "all-active-h") {
-                                        Text("全部活跃会话 (${flat.size})", style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 4.dp))
-                                    }
-                                }
-                                items(flat, key = { "a-" + it.id }) { row ->
-                                    DrawerSessionRow(
-                                        row = row,
-                                        active = row.id == activeSessionId,
-                                        unread = isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt),
-                                        snippet = null,
-                                        folder = ws.owner(row.id)?.title,
-                                        waiting = pending[row.id]?.size ?: 0,
-                                        pinned = false,
-                                        archived = false,
-                                        actions = actions,
-                                    )
-                                }
-                            }
-                            if (archived.isNotEmpty()) {
-                                val open = expanded[GROUP_ARCHIVED] ?: false
-                                item(key = "all-" + GROUP_ARCHIVED) {
-                                    DrawerWorkspaceHeader(
-                                        title = "已归档",
-                                        subtitle = "${archived.size} 个",
-                                        icon = Icons.archive,
-                                        open = open,
-                                        running = false,
-                                        waiting = 0,
-                                        onToggle = { haptics?.tick(); expanded[GROUP_ARCHIVED] = !open },
-                                        onAdd = null,
-                                        menu = emptyList(),
-                                    )
-                                }
-                                if (open) drawerGroup("all-" + GROUP_ARCHIVED, archived.sortedByDescending { it.updatedAt }, showAll, "") { row ->
-                                    DrawerSessionRow(row, row.id == activeSessionId, false, null, ws.owner(row.id)?.title, 0, false, true, actions)
-                                }
-                            }
-                            return@LazyColumn
-                        }
-
-                        if (ws.items.isEmpty() && ws.loaded) {
-                            item(key = "intro") {
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(p.card)
-                                        .border(1.dp, p.stroke, RoundedCornerShape(12.dp))
-                                        .clickable { closeDrawer(); vm.browse() }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(Icons.folderAdd, null, tint = p.accent, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("添加第一个工作区", style = MaterialTheme.typography.bodyMedium, color = p.text)
-                                }
-                            }
-                        }
-
-                        if (pinned.isNotEmpty()) {
-                            val pinnedOpen = expanded["__pinned__"] ?: true
-                            item(key = "pinned-h") {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        "${if (pinnedOpen) "▾" else "▸"} 置顶 (${pinned.size})",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = p.muted,
-                                        modifier = Modifier.weight(1f).clickable { haptics?.tick(); expanded["__pinned__"] = !pinnedOpen },
-                                    )
-                                    Text(
-                                        "清空",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = p.accent,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable { haptics?.click(); vm.clearAutoPins() }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                            }
-                            if (pinnedOpen) {
-                                items(pinned, key = { "p-" + it.id }) { row ->
-                                    DrawerSessionRow(row, row.id == activeSessionId, isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt), null, ws.owner(row.id)?.title, pending[row.id]?.size ?: 0, true, false, actions)
-                                }
-                            }
-                        }
-
-                        ws.items.forEach { w ->
-                            val rows = w.sessionIds.mapNotNull { byId[it] }.filter { it.id !in pinnedIds }.sortedByDescending { it.updatedAt }
-                            val open = expanded[w.id] ?: true
-                            item(key = "w-" + w.id) {
-                                DrawerWorkspaceHeader(
-                                    title = w.title,
-                                    subtitle = "${rows.size} · ${compactPath(w.path)}",
-                                    icon = Icons.folder,
-                                    open = open,
-                                    running = rows.any { it.running },
-                                    waiting = rows.sumOf { pending[it.id]?.size ?: 0 },
-                                    onToggle = { haptics?.tick(); expanded[w.id] = !open },
-                                    onAdd = {
-                                        haptics?.click()
-                                        closeDrawer()
-                                        if (state.agentPresets.size > 1) presetFor = w else vm.newSession(w.id, null)
-                                    },
-                                    menu = listOf(
-                                        Triple(Icons.add, "新建会话") {
-                                            haptics?.click()
-                                            closeDrawer()
-                                            if (state.agentPresets.size > 1) presetFor = w else vm.newSession(w.id, null)
-                                        },
-                                        Triple(Icons.edit, "重命名") { renamingWs = w },
-                                        Triple(Icons.remove, "移除工作区") { removingWs = w },
-                                    ),
-                                )
-                            }
-                            if (open) drawerGroup(w.id, rows, showAll, "暂无会话，点右边 + 新建") { row ->
-                                DrawerSessionRow(row, row.id == activeSessionId, isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt), null, null, pending[row.id]?.size ?: 0, false, false, actions)
-                            }
-                        }
-
-                        if (others.isNotEmpty()) {
-                            val open = expanded[GROUP_OTHERS] ?: ws.items.isEmpty()
-                            item(key = GROUP_OTHERS) {
-                                DrawerWorkspaceHeader(
-                                    title = "其他会话",
-                                    subtitle = "${others.size} 个",
-                                    icon = Icons.home,
-                                    open = open,
-                                    running = others.any { it.running },
-                                    waiting = others.sumOf { pending[it.id]?.size ?: 0 },
-                                    onToggle = { haptics?.tick(); expanded[GROUP_OTHERS] = !open },
-                                    onAdd = null,
-                                    menu = emptyList(),
-                                )
-                            }
-                            if (open) drawerGroup(GROUP_OTHERS, others.sortedByDescending { it.updatedAt }, showAll, "") { row ->
-                                DrawerSessionRow(row, row.id == activeSessionId, isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt), null, null, pending[row.id]?.size ?: 0, false, false, actions)
-                            }
-                        }
-
-                        if (archived.isNotEmpty()) {
-                            val open = expanded[GROUP_ARCHIVED] ?: false
-                            item(key = GROUP_ARCHIVED) {
-                                DrawerWorkspaceHeader(
-                                    title = "已归档",
-                                    subtitle = "${archived.size} 个",
-                                    icon = Icons.archive,
-                                    open = open,
-                                    running = false,
-                                    waiting = 0,
-                                    onToggle = { haptics?.tick(); expanded[GROUP_ARCHIVED] = !open },
-                                    onAdd = null,
-                                    menu = emptyList(),
-                                )
-                            }
-                            if (open) drawerGroup(GROUP_ARCHIVED, archived.sortedByDescending { it.updatedAt }, showAll, "") { row ->
-                                DrawerSessionRow(row, row.id == activeSessionId, false, null, ws.owner(row.id)?.title, 0, false, true, actions)
-                            }
-                        }
-                    }
-
-                    // Persistent bottom bar: quota + linkage + switch host + settings
-                    HorizontalDivider(color = p.stroke)
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CommandCenterButton(commandCenterCount) { closeDrawer(); vm.openCommandCenter() }
-                        Spacer(Modifier.width(8.dp))
-                        Text("线程总控台", style = MaterialTheme.typography.labelSmall, color = p.muted)
-                    }
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        val qPct = state.quotaRemainPercent
-                        Row(
-                            Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(p.card)
-                                .clickable { closeDrawer(); vm.openQuotas() }
-                                .padding(horizontal = 6.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(Icons.model, null, tint = p.accent, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text(qPct?.let { "${it}%" } ?: "额度", style = MaterialTheme.typography.labelMedium, color = p.text, maxLines = 1)
-                        }
-                        Row(
-                            Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(p.card)
-                                .clickable { closeDrawer(); vm.openLinkageHub() }
-                                .padding(horizontal = 6.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(Icons.bolt, null, tint = p.accent, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text("联动", style = MaterialTheme.typography.labelMedium, color = p.text, maxLines = 1)
-                        }
-                        Row(
-                            Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(p.card)
-                                .clickable { closeDrawer(); vm.leaveHost() }
-                                .padding(horizontal = 6.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(Icons.swap, null, tint = p.muted, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text("电脑", style = MaterialTheme.typography.labelMedium, color = p.text, maxLines = 1)
-                        }
-                        Row(
-                            Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(p.card)
-                                .clickable { closeDrawer(); vm.openSettings() }
-                                .padding(horizontal = 6.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(Icons.settings, null, tint = p.muted, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text("设置", style = MaterialTheme.typography.labelMedium, color = p.text, maxLines = 1)
-                            if (state.availableUpdate != null) {
-                                Spacer(Modifier.width(3.dp))
-                                Dot(p.accent, size = 6)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-    ) {
+    val mainContent: @Composable () -> Unit = {
         if (state.chat != null) {
-            ChatScreen(state = state, vm = vm, onOpenDrawer = ::openDrawer)
+            ChatScreen(
+                state = state,
+                vm = vm,
+                onOpenDrawer = ::toggleOrOpenSidebar,
+                sidebarPinned = layout.usePersistentSidebar,
+            )
         } else {
             WorkspaceDashboard(
                 state = state,
                 vm = vm,
                 liveSessions = live,
                 pending = pending,
-                onOpenDrawer = ::openDrawer,
+                onOpenDrawer = ::toggleOrOpenSidebar,
                 onStartNew = ::startNewSession,
                 onCopyId = actions.copyId,
+                sidebarPinned = layout.usePersistentSidebar,
             )
+        }
+    }
+
+    if (layout.usePersistentSidebar) {
+        Row(Modifier.fillMaxSize()) {
+            if (sidebarExpanded) {
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .background(p.ink)
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start)),
+                ) {
+                    Box(
+                        Modifier
+                            .width(layout.sidebarWidthDp.dp)
+                            .fillMaxHeight(),
+                    ) {
+                        sidebarContent()
+                    }
+                }
+                Box(
+                    Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(p.stroke),
+                )
+            }
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .windowInsetsPadding(
+                        WindowInsets.displayCutout.only(
+                            if (sidebarExpanded) WindowInsetsSides.End else WindowInsetsSides.Horizontal,
+                        ),
+                    ),
+            ) {
+                mainContent()
+            }
+        }
+    } else {
+        val drawerModifier = if (layout.drawerMaxWidthDp != null) {
+            Modifier.width(layout.drawerMaxWidthDp.dp)
+        } else {
+            Modifier.fillMaxWidth(0.86f)
+        }
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            gesturesEnabled = true,
+            drawerContent = {
+                ModalDrawerSheet(
+                    drawerContainerColor = p.ink,
+                    drawerContentColor = p.text,
+                    modifier = drawerModifier,
+                ) {
+                    sidebarContent()
+                }
+            },
+        ) {
+            mainContent()
         }
     }
 
@@ -651,6 +337,454 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
 }
 
 /** Landing stage when no session is currently open: quick dashboard instead of an empty screen. */
+@Composable
+private fun WorkspaceSidebarContent(
+    state: UiState,
+    vm: AppViewModel,
+    live: List<SessionRow>,
+    pinned: List<SessionRow>,
+    pinnedIds: Set<String>,
+    others: List<SessionRow>,
+    archived: List<SessionRow>,
+    pending: Map<String, List<HostRequest>>,
+    hits: Map<String, String>?,
+    byId: Map<String, SessionRow>,
+    activeSessionId: String?,
+    commandCenterCount: Int,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    expanded: MutableMap<String, Boolean>,
+    showAll: MutableMap<String, Boolean>,
+    actions: DrawerSessionActions,
+    onCloseDrawer: () -> Unit,
+    onStartNewSession: () -> Unit,
+    onPickPresetFor: (Workspace) -> Unit,
+    onRenameWs: (Workspace) -> Unit,
+    onRemoveWs: (Workspace) -> Unit,
+) {
+    val p = LocalPalette.current
+    val layout = LocalWindowLayout.current
+    val haptics = LocalHaptics.current
+    val ws = state.workspaces
+    val sidePad = if (layout.usePersistentSidebar) 14.dp else 12.dp
+    Column(
+        Modifier
+            .fillMaxHeight()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        // Drawer header: compact computer header
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = sidePad + 2.dp, end = sidePad, top = if (layout.usePersistentSidebar) 10.dp else 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.accent.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.computer, null, tint = p.accent, modifier = Modifier.size(18.dp)) }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    state.host?.name ?: "我的电脑",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "${ws.items.size} 工作区 · ${live.size} 会话",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.muted,
+                    maxLines = 1,
+                )
+            }
+            LinkPill(state.link, vm::retryLink)
+        }
+
+        // Quick action buttons
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = sidePad, vertical = if (layout.usePersistentSidebar) 5.dp else 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (layout.usePersistentSidebar) 8.dp else 6.dp),
+        ) {
+            Button(
+                onClick = { haptics?.click(); onStartNewSession() },
+                modifier = Modifier.weight(1f).height(34.dp),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.ink),
+            ) {
+                Icon(Icons.add, null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("新会话", style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+                onClick = { onCloseDrawer(); vm.browse() },
+                modifier = Modifier.weight(1f).height(34.dp),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+            ) {
+                Icon(Icons.folderAdd, null, tint = p.text, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("工作区", style = MaterialTheme.typography.labelMedium, color = p.text, maxLines = 1)
+            }
+            IconButton(
+                onClick = { onCloseDrawer(); vm.openRemoteScreen() },
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.accent.copy(alpha = 0.14f)),
+            ) { Icon(Icons.screen, "电脑副屏", tint = p.accent, modifier = Modifier.size(17.dp)) }
+            IconButton(
+                onClick = { vm.loadSessions() },
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.card),
+            ) { Icon(Icons.refresh, "刷新", tint = p.muted, modifier = Modifier.size(16.dp)) }
+        }
+
+        // Search box inside drawer
+        DrawerSearchBox(query, onQueryChange)
+
+        // Compact view mode toggle: All Sessions vs By Workspace
+        SegmentedBar(
+            items = listOf("all" to "全部会话", "workspace" to "按工作区"),
+            selected = if (state.sessionViewMode == "workspace") "workspace" to "按工作区" else "all" to "全部会话",
+            label = { it.second },
+            onSelect = { (mode, _) -> vm.setSessionViewMode(mode) },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        )
+
+        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = p.ink)
+        else HorizontalDivider(color = p.stroke)
+
+        // Workspaces & sessions tree
+        LazyColumn(
+            contentPadding = PaddingValues(horizontal = sidePad, vertical = if (layout.usePersistentSidebar) 10.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (layout.usePersistentSidebar) 3.dp else 0.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            if (query.isNotBlank()) {
+                val found = live.filter { (hits != null && it.id in hits) || it.title.contains(query, ignoreCase = true) }
+                if (found.isEmpty() && !state.busy) {
+                    item { EmptyHint("没有找到", "换个关键词试试", Modifier.fillMaxWidth()) }
+                }
+                items(found, key = { "q-" + it.id }) { row ->
+                    DrawerSessionRow(
+                        row = row,
+                        active = row.id == activeSessionId,
+                        unread = isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt),
+                        snippet = hits?.get(row.id),
+                        folder = ws.owner(row.id)?.title,
+                        waiting = pending[row.id]?.size ?: 0,
+                        pinned = row.id in pinnedIds,
+                        archived = false,
+                        actions = actions,
+                    )
+                }
+                return@LazyColumn
+            }
+
+            if (state.sessionViewMode != "workspace") {
+                if (pinned.isNotEmpty()) {
+                    val pinnedOpen = expanded["__pinned__"] ?: true
+                    item(key = "all-pinned-h") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "${if (pinnedOpen) "▾" else "▸"} 置顶 (${pinned.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.muted,
+                                modifier = Modifier.weight(1f).clickable { haptics?.tick(); expanded["__pinned__"] = !pinnedOpen },
+                            )
+                            Text(
+                                "清空",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = p.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { haptics?.click(); vm.clearAutoPins() }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    if (pinnedOpen) {
+                        items(pinned.sortedByDescending { it.updatedAt }, key = { "ap-" + it.id }) { row ->
+                            DrawerSessionRow(
+                                row = row,
+                                active = row.id == activeSessionId,
+                                unread = isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt),
+                                snippet = null,
+                                folder = ws.owner(row.id)?.title,
+                                waiting = pending[row.id]?.size ?: 0,
+                                pinned = true,
+                                archived = false,
+                                actions = actions,
+                            )
+                        }
+                    }
+                }
+                val flat = live.filter { it.id !in pinnedIds }.sortedByDescending { it.updatedAt }
+                if (flat.isEmpty() && pinned.isEmpty() && !state.busy) {
+                    item(key = "all-empty") { EmptyHint("暂无会话", "点上方「新会话」开始", Modifier.fillMaxWidth()) }
+                } else {
+                    if (pinned.isNotEmpty() && flat.isNotEmpty()) {
+                        item(key = "all-active-h") {
+                            Text("全部活跃会话 (${flat.size})", style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 4.dp))
+                        }
+                    }
+                    items(flat, key = { "a-" + it.id }) { row ->
+                        DrawerSessionRow(
+                            row = row,
+                            active = row.id == activeSessionId,
+                            unread = isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt),
+                            snippet = null,
+                            folder = ws.owner(row.id)?.title,
+                            waiting = pending[row.id]?.size ?: 0,
+                            pinned = false,
+                            archived = false,
+                            actions = actions,
+                        )
+                    }
+                }
+                if (archived.isNotEmpty()) {
+                    val open = expanded[GROUP_ARCHIVED] ?: false
+                    item(key = "all-" + GROUP_ARCHIVED) {
+                        DrawerWorkspaceHeader(
+                            title = "已归档",
+                            subtitle = "${archived.size} 个",
+                            icon = Icons.archive,
+                            open = open,
+                            running = false,
+                            waiting = 0,
+                            onToggle = { haptics?.tick(); expanded[GROUP_ARCHIVED] = !open },
+                            onAdd = null,
+                            menu = emptyList(),
+                        )
+                    }
+                    if (open) drawerGroup("all-" + GROUP_ARCHIVED, archived.sortedByDescending { it.updatedAt }, showAll, "") { row ->
+                        DrawerSessionRow(row, row.id == activeSessionId, false, null, ws.owner(row.id)?.title, 0, false, true, actions)
+                    }
+                }
+                return@LazyColumn
+            }
+
+            if (ws.items.isEmpty() && ws.loaded) {
+                item(key = "intro") {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.card)
+                            .border(1.dp, p.stroke, RoundedCornerShape(12.dp))
+                            .clickable { onCloseDrawer(); vm.browse() }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.folderAdd, null, tint = p.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("添加第一个工作区", style = MaterialTheme.typography.bodyMedium, color = p.text)
+                    }
+                }
+            }
+
+            if (pinned.isNotEmpty()) {
+                val pinnedOpen = expanded["__pinned__"] ?: true
+                item(key = "pinned-h") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "${if (pinnedOpen) "▾" else "▸"} 置顶 (${pinned.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.muted,
+                            modifier = Modifier.weight(1f).clickable { haptics?.tick(); expanded["__pinned__"] = !pinnedOpen },
+                        )
+                        Text(
+                            "清空",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { haptics?.click(); vm.clearAutoPins() }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                if (pinnedOpen) {
+                    items(pinned, key = { "p-" + it.id }) { row ->
+                        DrawerSessionRow(row, row.id == activeSessionId, isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt), null, ws.owner(row.id)?.title, pending[row.id]?.size ?: 0, true, false, actions)
+                    }
+                }
+            }
+
+            ws.items.forEach { w ->
+                val rows = w.sessionIds.mapNotNull { byId[it] }.filter { it.id !in pinnedIds }.sortedByDescending { it.updatedAt }
+                val open = expanded[w.id] ?: true
+                item(key = "w-" + w.id) {
+                    DrawerWorkspaceHeader(
+                        title = w.title,
+                        subtitle = "${rows.size} · ${compactPath(w.path)}",
+                        icon = Icons.folder,
+                        open = open,
+                        running = rows.any { it.running },
+                        waiting = rows.sumOf { pending[it.id]?.size ?: 0 },
+                        onToggle = { haptics?.tick(); expanded[w.id] = !open },
+                        onAdd = {
+                            haptics?.click()
+                            onCloseDrawer()
+                            if (state.agentPresets.size > 1) onPickPresetFor(w) else vm.newSession(w.id, null)
+                        },
+                        menu = listOf(
+                            Triple(Icons.add, "新建会话") {
+                                haptics?.click()
+                                onCloseDrawer()
+                                if (state.agentPresets.size > 1) onPickPresetFor(w) else vm.newSession(w.id, null)
+                            },
+                            Triple(Icons.edit, "重命名") { onRenameWs(w) },
+                            Triple(Icons.remove, "移除工作区") { onRemoveWs(w) },
+                        ),
+                    )
+                }
+                if (open) drawerGroup(w.id, rows, showAll, "暂无会话，点右边 + 新建") { row ->
+                    DrawerSessionRow(row, row.id == activeSessionId, isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt), null, null, pending[row.id]?.size ?: 0, false, false, actions)
+                }
+            }
+
+            if (others.isNotEmpty()) {
+                val open = expanded[GROUP_OTHERS] ?: ws.items.isEmpty()
+                item(key = GROUP_OTHERS) {
+                    DrawerWorkspaceHeader(
+                        title = "其他会话",
+                        subtitle = "${others.size} 个",
+                        icon = Icons.home,
+                        open = open,
+                        running = others.any { it.running },
+                        waiting = others.sumOf { pending[it.id]?.size ?: 0 },
+                        onToggle = { haptics?.tick(); expanded[GROUP_OTHERS] = !open },
+                        onAdd = null,
+                        menu = emptyList(),
+                    )
+                }
+                if (open) drawerGroup(GROUP_OTHERS, others.sortedByDescending { it.updatedAt }, showAll, "") { row ->
+                    DrawerSessionRow(row, row.id == activeSessionId, isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt), null, null, pending[row.id]?.size ?: 0, false, false, actions)
+                }
+            }
+
+            if (archived.isNotEmpty()) {
+                val open = expanded[GROUP_ARCHIVED] ?: false
+                item(key = GROUP_ARCHIVED) {
+                    DrawerWorkspaceHeader(
+                        title = "已归档",
+                        subtitle = "${archived.size} 个",
+                        icon = Icons.archive,
+                        open = open,
+                        running = false,
+                        waiting = 0,
+                        onToggle = { haptics?.tick(); expanded[GROUP_ARCHIVED] = !open },
+                        onAdd = null,
+                        menu = emptyList(),
+                    )
+                }
+                if (open) drawerGroup(GROUP_ARCHIVED, archived.sortedByDescending { it.updatedAt }, showAll, "") { row ->
+                    DrawerSessionRow(row, row.id == activeSessionId, false, null, ws.owner(row.id)?.title, 0, false, true, actions)
+                }
+            }
+        }
+
+        // Persistent bottom bar: quota + linkage + switch host + settings
+        HorizontalDivider(color = p.stroke)
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CommandCenterButton(commandCenterCount) { onCloseDrawer(); vm.openCommandCenter() }
+            Spacer(Modifier.width(8.dp))
+            Text("线程总控台", style = MaterialTheme.typography.labelSmall, color = p.muted)
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            val qPct = state.quotaRemainPercent
+            Row(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.card)
+                    .clickable { onCloseDrawer(); vm.openQuotas() }
+                    .padding(horizontal = 6.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.model, null, tint = p.accent, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(3.dp))
+                Text(qPct?.let { "${it}%" } ?: "额度", style = MaterialTheme.typography.labelMedium, color = p.text, maxLines = 1)
+            }
+            Row(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.card)
+                    .clickable { onCloseDrawer(); vm.openLinkageHub() }
+                    .padding(horizontal = 6.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.bolt, null, tint = p.accent, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("联动", style = MaterialTheme.typography.labelMedium, color = p.text, maxLines = 1)
+            }
+            Row(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.card)
+                    .clickable { onCloseDrawer(); vm.leaveHost() }
+                    .padding(horizontal = 6.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.swap, null, tint = p.muted, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("电脑", style = MaterialTheme.typography.labelMedium, color = p.text, maxLines = 1)
+            }
+            Row(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.card)
+                    .clickable { onCloseDrawer(); vm.openSettings() }
+                    .padding(horizontal = 6.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.settings, null, tint = p.muted, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("设置", style = MaterialTheme.typography.labelMedium, color = p.text, maxLines = 1)
+                if (state.availableUpdate != null) {
+                    Spacer(Modifier.width(3.dp))
+                    Dot(p.accent, size = 6)
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WorkspaceDashboard(
@@ -661,8 +795,10 @@ private fun WorkspaceDashboard(
     onOpenDrawer: () -> Unit,
     onStartNew: () -> Unit,
     onCopyId: (SessionRow) -> Unit,
+    sidebarPinned: Boolean = false,
 ) {
     val p = LocalPalette.current
+    val layout = LocalWindowLayout.current
     val haptics = LocalHaptics.current
     val ws = state.workspaces
     val recent = liveSessions.sortedByDescending { it.updatedAt }.take(8)
@@ -673,7 +809,7 @@ private fun WorkspaceDashboard(
             Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BarIcon(Icons.menu, "打开侧栏", onOpenDrawer)
+            BarIcon(Icons.menu, if (sidebarPinned) "收起或展开侧栏" else "打开侧栏", onOpenDrawer)
             Column(Modifier.weight(1f)) {
                 Text(state.host?.name ?: "工作台", style = MaterialTheme.typography.titleLarge, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${ws.items.size} 个工作区 · ${liveSessions.size} 个会话", style = MaterialTheme.typography.labelMedium, color = p.muted)
@@ -698,10 +834,18 @@ private fun WorkspaceDashboard(
             Text(it, color = p.amber, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
         }
 
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .constrainMaxWidth(layout.contentMaxWidthDp)
+                .fillMaxWidth(),
         ) {
             // Pending approvals banner
             if (waitingSessions.isNotEmpty()) {
@@ -855,6 +999,7 @@ private fun WorkspaceDashboard(
                 }
             }
         }
+        }
     }
 }
 
@@ -1000,6 +1145,7 @@ private fun DrawerSessionRow(
     actions: DrawerSessionActions,
 ) {
     val p = LocalPalette.current
+    val layout = LocalWindowLayout.current
     val glass = LocalGlassStyle.current
     val interactionSource = remember { MutableInteractionSource() }
     var menu by remember(row.id) { mutableStateOf(false) }
@@ -1009,7 +1155,7 @@ private fun DrawerSessionRow(
         unread -> p.cardHigh.copy(alpha = if (glass.active) (glass.cardAlpha + 0.08f).coerceAtMost(1f) else 0.9f)
         else -> p.card.copy(alpha = if (glass.active) glass.cardAlpha else 0.55f)
     }
-    Box(Modifier.fillMaxWidth().padding(start = 10.dp, top = 1.dp, bottom = 2.dp)) {
+    Box(Modifier.fillMaxWidth().padding(start = if (layout.usePersistentSidebar) 6.dp else 10.dp, top = 1.dp, bottom = 2.dp)) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -1030,7 +1176,10 @@ private fun DrawerSessionRow(
                     onClick = { actions.open(row) },
                     onLongClick = { menu = true },
                 )
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(
+                    horizontal = if (layout.usePersistentSidebar) 12.dp else 10.dp,
+                    vertical = if (layout.usePersistentSidebar) 8.dp else 7.dp,
+                ),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (pinned) {

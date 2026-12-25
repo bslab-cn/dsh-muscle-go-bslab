@@ -7,7 +7,9 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
@@ -74,10 +76,17 @@ object PhoneControlBridge {
     private var dispatchVoicePrompt: suspend (String) -> Result<Unit> =
         { Result.failure(IllegalStateException("未连接到电脑端会话")) }
     private var onResultSummarySpoken: ((String) -> Unit)? = null
+    private var onPollStalled: (() -> Unit)? = null
     private var voiceJob: Job? = null
     @Volatile private var hostSupportsAttachmentResult = true
 
     private var loopJob: Job? = null
+    @Volatile private var activeIdlePollJob: Job? = null
+    @Volatile private var turboUntilRealtimeMs: Long = 0L
+    private val wakeLockGuard = Any()
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var wifiPerfLock: WifiManager.WifiLock? = null
+    private var lockReleaseJob: Job? = null
     private val commandEpoch = AtomicLong(0L)
     @Volatile private var activeCommandJob: Job? = null
     @Volatile private var emergencyStopped = false
@@ -87,7 +96,10 @@ object PhoneControlBridge {
     @Volatile private var pendingConfirm: CompletableDeferred<Boolean>? = null
     @Volatile var pendingConfirmReason: String = ""
         private set
-    private val recentCmdIds = LinkedHashSet<String>()
+    internal data class CachedCommandOutcome(val ok: Boolean, val compactDataJson: String?, val error: String?)
+
+    private val inFlightCmdIds = HashSet<String>()
+    private val recentOutcomes = LinkedHashMap<String, CachedCommandOutcome>()
 
     private val auditLog = PhoneControlAuditLog()
     val auditEntries: StateFlow<List<PhoneControlAuditEntry>> = auditLog.entries
@@ -106,6 +118,7 @@ object PhoneControlBridge {
         bulkUpload: (suspend (String, String, String, Long) -> String?)? = null,
         execAttachments: (suspend (String, String, List<String>) -> String?)? = null,
         onResultSummary: ((String) -> Unit)? = null,
+        onPollStalled: (() -> Unit)? = null,
     ) {
         appContext = context.applicationContext
         sessionProvider = session
@@ -115,6 +128,7 @@ object PhoneControlBridge {
         this.transcribeAudio = transcribeAudio
         this.dispatchVoicePrompt = dispatchVoicePrompt
         this.onResultSummarySpoken = onResultSummary
+        this.onPollStalled = onPollStalled
         hostSupportsAttachmentResult = true
         val enabled = prefs()?.getBoolean(KEY_ENABLED, false) == true
         val overlay = prefs()?.getBoolean(KEY_OVERLAY_ENABLED, false) == true
@@ -287,8 +301,75 @@ object PhoneControlBridge {
         activeCommandJob = null
     }
 
+    private const val TURBO_WINDOW_MS = 95_000L
+    private const val TURBO_POLL_TIMEOUT_MS = 1_200
+    private const val TURBO_CLIENT_WAIT_CAP_MS = 3_800L
+    private const val IDLE_CLIENT_WAIT_CAP_MS = 15_500L
+
+    /**
+     * 激活控机极速防冻结窗口（默认 95 秒，任务完成/停止立即释放）：
+     * - 持有短时 PARTIAL_WAKE_LOCK 与低延迟 WifiLock，防止切到京东等前台重应用后被国产系统后台冻结 CPU 与网络；
+     * - 轮询自动从 8 秒长挂起切为 1.2 秒高频短轮询，并打断旧的慢速空闲轮询立即重发新连接。
+     */
+    @Suppress("DEPRECATION")
+    private fun activateTurboWindow(durationMs: Long = TURBO_WINDOW_MS, wakeIdlePoll: Boolean = false) {
+        val safeMs = durationMs.coerceIn(5_000L, 180_000L)
+        turboUntilRealtimeMs = maxOf(turboUntilRealtimeMs, SystemClock.elapsedRealtime() + safeMs)
+        val ctx = appContext
+        if (ctx != null) {
+            synchronized(wakeLockGuard) {
+                runCatching {
+                    val pm = ctx.getSystemService(PowerManager::class.java)
+                    if (pm != null) {
+                        val wl = cpuWakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dshmuscle:phone-control-turbo").apply {
+                            setReferenceCounted(false)
+                            cpuWakeLock = this
+                        }
+                        wl.acquire(safeMs)
+                    }
+                    val wm = ctx.applicationContext.getSystemService(WifiManager::class.java)
+                    if (wm != null) {
+                        val mode = if (Build.VERSION.SDK_INT >= 29) {
+                            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        } else {
+                            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                        }
+                        val wfl = wifiPerfLock ?: wm.createWifiLock(mode, "dshmuscle:phone-control-wifi").apply {
+                            setReferenceCounted(false)
+                            wifiPerfLock = this
+                        }
+                        if (!wfl.isHeld) wfl.acquire()
+                    }
+                }
+            }
+            lockReleaseJob?.cancel()
+            lockReleaseJob = scope.launch {
+                delay(safeMs + 500L)
+                if (SystemClock.elapsedRealtime() >= turboUntilRealtimeMs && !busy) {
+                    releaseTurboLocks()
+                }
+            }
+        }
+        if (wakeIdlePoll && activeCommandJob == null) {
+            activeIdlePollJob?.cancel()
+        }
+    }
+
+    private fun releaseTurboLocks() {
+        turboUntilRealtimeMs = 0L
+        lockReleaseJob?.cancel()
+        lockReleaseJob = null
+        synchronized(wakeLockGuard) {
+            runCatching { if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release() }
+            runCatching { if (wifiPerfLock?.isHeld == true) wifiPerfLock?.release() }
+        }
+    }
+
     private fun stopLoop() {
         cancelActiveCommand()
+        activeIdlePollJob?.cancel()
+        activeIdlePollJob = null
+        releaseTurboLocks()
         loopJob?.cancel()
         loopJob = null
         busy = false
@@ -304,28 +385,54 @@ object PhoneControlBridge {
                 delay(1500)
                 continue
             }
-            val line = PhoneControlProtocol.buildPoll(deviceInfo(svc))
+            val inTurbo = SystemClock.elapsedRealtime() < turboUntilRealtimeMs
+            val serverPollMs = if (inTurbo) TURBO_POLL_TIMEOUT_MS else PhoneControlProtocol.DEFAULT_POLL_TIMEOUT_MS
+            val clientWaitCapMs = if (inTurbo) TURBO_CLIENT_WAIT_CAP_MS else IDLE_CLIENT_WAIT_CAP_MS
+            val line = PhoneControlProtocol.buildPoll(deviceInfo(svc), timeoutMs = serverPollMs)
+            // 使用独立 IO async 任务包裹底层可能阻塞的 JNI/Socket 调用：
+            // 一旦切后台导致单条连接假死超过 clientWaitCapMs，主轮询协程立即脱身重发新轮询，绝不被阻塞 40–60 秒！
+            val pollDeferred = scope.async(Dispatchers.IO) { executor(sid, line) }
+            activeIdlePollJob = pollDeferred
+            var timedOutOrWoken = false
             val raw = try {
-                withTimeoutOrNull(18_000L) { executor(sid, line) }
+                withTimeoutOrNull(clientWaitCapMs) { pollDeferred.await() }.also {
+                    if (it == null) timedOutOrWoken = true
+                }
             } catch (e: CancellationException) {
-                throw e
+                if (!scope.isActive || !_ui.value.enabled || emergencyStopped) {
+                    pollDeferred.cancel()
+                    throw e
+                }
+                // 被 activateTurboWindow 主动唤醒以立即切换为 1.2s 极速轮询
+                timedOutOrWoken = true
+                null
             } catch (e: Exception) {
-                delay(3000)
+                delay(if (inTurbo) 450 else 2500)
                 continue
+            } finally {
+                if (activeIdlePollJob === pollDeferred) activeIdlePollJob = null
+                if (timedOutOrWoken) pollDeferred.cancel()
             }
             if (raw == null) {
-                delay(500)
+                if (timedOutOrWoken && !pollDeferred.isCompleted) {
+                    runCatching { onPollStalled?.invoke() }
+                }
+                delay(if (inTurbo) 80 else 400)
                 continue
             }
             when (val r = PhoneControlProtocol.parsePollResponse(raw)) {
-                is PollResponse.Idle -> delay(400)
-                is PollResponse.Failure -> delay(2500)
+                is PollResponse.Idle -> delay(if (SystemClock.elapsedRealtime() < turboUntilRealtimeMs) 80 else 400)
+                is PollResponse.Failure -> delay(if (SystemClock.elapsedRealtime() < turboUntilRealtimeMs) 500 else 2500)
                 is PollResponse.Command -> {
+                    activateTurboWindow()
                     val myEpoch = commandEpoch.get()
                     val job = scope.launch { runCommand(sid, svc, r.command, myEpoch) }
                     activeCommandJob = job
                     job.join()
                     if (activeCommandJob === job) activeCommandJob = null
+                    if (r.command.type == "notify" || r.command.type == "emergency_stop") {
+                        releaseTurboLocks()
+                    }
                 }
             }
         }
@@ -340,13 +447,24 @@ object PhoneControlBridge {
         currentPackage = svc.currentPackage(),
     )
 
-    private fun markCommandHandled(id: String): Boolean = synchronized(recentCmdIds) {
-        if (!recentCmdIds.add(id)) return false
-        while (recentCmdIds.size > 64) {
-            val first = recentCmdIds.iterator().next()
-            recentCmdIds.remove(first)
+    internal fun stripHeavyFieldsForReplay(data: JSONObject?): String? {
+        if (data == null) return null
+        val copy = JSONObject(data.toString())
+        copy.remove("screenshotBase64")
+        copy.optJSONObject("observation")?.remove("screenshotBase64")
+        return copy.toString()
+    }
+
+    private fun recordCommandOutcome(id: String, ok: Boolean, data: JSONObject?, error: String?) {
+        val outcome = CachedCommandOutcome(ok, stripHeavyFieldsForReplay(data), error)
+        synchronized(recentOutcomes) {
+            recentOutcomes.remove(id)
+            recentOutcomes[id] = outcome
+            while (recentOutcomes.size > 32) {
+                val oldestKey = recentOutcomes.keys.iterator().next()
+                recentOutcomes.remove(oldestKey)
+            }
         }
-        true
     }
 
     private suspend fun runCommand(
@@ -356,7 +474,14 @@ object PhoneControlBridge {
         myEpoch: Long,
     ) {
         if (!isEpochActive(commandEpoch.get(), myEpoch, emergencyStopped)) return
-        if (!markCommandHandled(cmd.id)) return
+        val cached = synchronized(recentOutcomes) { recentOutcomes[cmd.id] }
+        if (cached != null) {
+            val replayData = cached.compactDataJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+            runCatching { sendResultSmart(sid, cmd.id, cached.ok, replayData, cached.error, myEpoch) }
+            return
+        }
+        val acquired = synchronized(inFlightCmdIds) { inFlightCmdIds.add(cmd.id) }
+        if (!acquired) return
         busy = true
         _ui.update { it.copy(currentAction = actionLabel(cmd)) }
         refreshStatus()
@@ -372,12 +497,14 @@ object PhoneControlBridge {
         } catch (e: Exception) {
             error = e.message ?: e.javaClass.simpleName
         } finally {
+            synchronized(inFlightCmdIds) { inFlightCmdIds.remove(cmd.id) }
             if (commandEpoch.get() == myEpoch) {
                 busy = false
                 _ui.update { it.copy(currentAction = "") }
             }
         }
         if (!isEpochActive(commandEpoch.get(), myEpoch, emergencyStopped)) return
+        recordCommandOutcome(cmd.id, ok, data, error)
         refreshStatus()
         try {
             sendResultSmart(sid, cmd.id, ok, data, error, myEpoch)
@@ -501,6 +628,8 @@ object PhoneControlBridge {
             "swipe", "scroll", "drag" -> "滑动中…"
             "input", "type", "set_text", "input_text" -> "输入文字…"
             "open_app", "launch", "launch_app" -> "打开应用中…"
+            "open_search" -> "打开搜索…"
+            "navigate_home" -> "返回首页…"
             "close_app" -> "关闭应用中…"
             "back", "home", "recents" -> "导航中…"
             else -> "操作中…"
@@ -542,6 +671,8 @@ object PhoneControlBridge {
     }
 
     fun submitVoiceRecording(wavBytes: ByteArray) {
+        // 趁悬浮球松手触摸活跃期立即开启防冻结锁与极速轮询窗口，防止切到第三方应用后被系统冻结后台网络
+        activateTurboWindow(wakeIdlePoll = false)
         voiceJob?.cancel()
         voiceJob = scope.launch {
             setVoice(VoiceOrbPhase.TRANSCRIBING)
@@ -550,12 +681,14 @@ object PhoneControlBridge {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                releaseTurboLocks()
                 setVoice(VoiceOrbPhase.ERROR, TextLocalization.localizeThrowable(e, "识别失败").take(30))
                 delay(VOICE_RESET_MS)
                 setVoice(VoiceOrbPhase.IDLE)
                 return@launch
             }
             if (text.isBlank()) {
+                releaseTurboLocks()
                 setVoice(VoiceOrbPhase.ERROR, "未识别到清晰语音")
             } else {
                 val svc = PhoneControlAccessibilityService.instance
@@ -567,26 +700,54 @@ object PhoneControlBridge {
                 if (localAction != null && svc != null) {
                     val handledLocally = handleLocalVoiceAction(svc, text, localAction)
                     if (handledLocally) {
+                        releaseTurboLocks()
                         delay(VOICE_RESET_MS)
                         setVoice(VoiceOrbPhase.IDLE)
                         return@launch
                     }
                 }
+                val preLaunch = if (localAction == null && svc != null) {
+                    PhoneLocalVoiceRouter.extractCompoundPreLaunch(text, svc.currentPackage())
+                } else null
+                var preLaunchedPkg: String? = null
+                if (preLaunch != null && svc != null) {
+                    val preStartMs = SystemClock.elapsedRealtime()
+                    val preParams = JSONObject().apply {
+                        if (!preLaunch.packageName.isNullOrBlank()) put("packageName", preLaunch.packageName)
+                        put("appName", preLaunch.appName)
+                    }
+                    setVoice(VoiceOrbPhase.DISPATCHED, "正在打开：${preLaunch.appName}")
+                    val launchRes = runCatching { svc.act("launch_app", preParams) }.getOrNull()
+                    if (launchRes != null) {
+                        preLaunchedPkg = launchRes.optString("package").takeIf { it.isNotBlank() } ?: preLaunch.packageName
+                        svc.waitForUiSettle(preStartMs, minWaitMs = 240L, maxWaitMs = 750L, quietMs = 140L, noEventCapMs = 520L)
+                    }
+                }
                 val sid = sessionProvider()
                 val result = if (sid.isNullOrBlank()) {
+                    releaseTurboLocks()
                     Result.failure(IllegalStateException("请先连接电脑端并保持在线"))
                 } else {
                     cancelActiveCommand()
+                    // 打断切后台前挂着的旧慢速轮询，立刻用新连接启动 1.2s 高频短轮询接单
+                    activateTurboWindow(wakeIdlePoll = true)
                     try {
+                        val livePkg = svc?.currentPackage()
+                        val effectivePkg = if (livePkg.isNullOrBlank() || livePkg == "com.android.systemui" || livePkg == appContext?.packageName) {
+                            preLaunchedPkg ?: livePkg
+                        } else {
+                            livePkg
+                        }
                         val reqId = java.util.UUID.randomUUID().toString()
                         val raw = executor(
                             sid,
-                            PhoneControlProtocol.buildVoiceTask(text, svc?.currentPackage(), autoResume = true, requestId = reqId),
+                            PhoneControlProtocol.buildVoiceTask(text, effectivePkg, autoResume = true, requestId = reqId),
                         )
                         PhoneControlProtocol.parseVoiceTaskResponse(raw).map { Unit }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        releaseTurboLocks()
                         val friendly = PhoneControlProtocol.friendlyErrorFromThrowable(e, "派发失败")
                         Result.failure(IllegalStateException(friendly, e))
                     }
@@ -729,13 +890,17 @@ object PhoneControlBridge {
                 }
                 val actionStartMs = SystemClock.elapsedRealtime()
                 val actResult = svc.act(action, params)
+                val postActMs = SystemClock.elapsedRealtime()
                 val observeAfter = cmd.payload.optBoolean("observeAfter", false)
                 if (observeAfter && isEpochActive(commandEpoch.get(), myEpoch, emergencyStopped)) {
                     val settleUi = cmd.payload.optBoolean("settleUi", true)
                     if (settleUi) {
-                        when (action) {
-                            "launch_app" -> svc.waitForUiSettle(actionStartMs, minWaitMs = 280L, maxWaitMs = 1_250L, quietMs = 160L, noEventCapMs = 950L)
-                            "swipe" -> svc.waitForUiSettle(actionStartMs, minWaitMs = 120L, maxWaitMs = 500L, quietMs = 110L, noEventCapMs = 200L)
+                        when {
+                            action == "launch_app" -> svc.waitForUiSettle(actionStartMs, minWaitMs = 280L, maxWaitMs = 1_250L, quietMs = 160L, noEventCapMs = 950L)
+                            action == "open_search" || (action == "input_text" && actResult.optBoolean("submitted", false)) ->
+                                svc.waitForUiSettle(postActMs, minWaitMs = 380L, maxWaitMs = 1_350L, quietMs = 170L, noEventCapMs = 720L)
+                            action == "navigate_home" -> svc.waitForUiSettle(postActMs, minWaitMs = 180L, maxWaitMs = 800L, quietMs = 130L, noEventCapMs = 450L)
+                            action == "swipe" -> svc.waitForUiSettle(actionStartMs, minWaitMs = 120L, maxWaitMs = 500L, quietMs = 110L, noEventCapMs = 200L)
                             else -> svc.waitForUiSettle(actionStartMs, minWaitMs = 90L, maxWaitMs = 650L, quietMs = 110L, noEventCapMs = 220L)
                         }
                     } else {
@@ -923,6 +1088,7 @@ object PhoneControlBridge {
     /** 仅打断当前正在执行的任务，保持控机开启与后台轮询在线，随时可接下一句新指令。 */
     fun cancelCurrentTask(reason: String = "overlay_stop") {
         cancelActiveCommand()
+        releaseTurboLocks()
         busy = false
         pendingConfirm?.complete(false)
         _ui.update { it.copy(currentAction = "") }
@@ -950,6 +1116,7 @@ object PhoneControlBridge {
     fun emergencyStop(reason: String = "user", notifyHost: Boolean = true) {
         emergencyStopped = true
         cancelActiveCommand()
+        releaseTurboLocks()
         busy = false
         prefs()?.edit()?.putBoolean(KEY_ENABLED, false)?.apply()
         _ui.update { it.copy(enabled = false) }

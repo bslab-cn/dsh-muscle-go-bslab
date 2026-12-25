@@ -53,6 +53,7 @@ import com.bslab.dshmuscle.ui.LocalPdfPreviewOverlay
 import com.bslab.dshmuscle.ui.LoginScreen
 import com.bslab.dshmuscle.ui.OfficePdfPreviewOverlay
 import com.bslab.dshmuscle.ui.PocketTheme
+import com.bslab.dshmuscle.ui.ProvideWindowLayout
 import com.bslab.dshmuscle.ui.QuotaUsageSheet
 import com.bslab.dshmuscle.ui.RemoteScreenOverlay
 import com.bslab.dshmuscle.ui.SettingsScreen
@@ -94,6 +95,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 val p = LocalPalette.current
                 Backdrop {
+                    ProvideWindowLayout {
                     if (s.showSettings) {
                         BackHandler { vm.closeSettings() }
                         SettingsScreen(s, vm)
@@ -333,6 +335,7 @@ class MainActivity : ComponentActivity() {
                                 TextButton(onClick = { if (isError) vm.dismissError() else vm.dismissToast() }) { Text("好", color = p.accent) }
                             },
                         ) { Text(message) }
+                    }
                     }
                 }
             }

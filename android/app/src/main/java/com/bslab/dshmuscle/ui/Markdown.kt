@@ -221,6 +221,7 @@ fun LazyMarkdown(
                         styled,
                         style = MaterialTheme.typography.bodyLarge,
                         color = color,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
                 is Block.Table -> MarkdownTable(
@@ -335,6 +336,7 @@ fun Markdown(
                             styled,
                             style = MaterialTheme.typography.bodyLarge,
                             color = color,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     is Block.Table -> MarkdownTable(
@@ -555,6 +557,7 @@ private fun MarkdownTable(
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     onOpenFile = onOpenFile,
                                     onOpenUrl = onOpenUrl,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
                             }
                         }
@@ -578,6 +581,7 @@ private fun MarkdownTable(
                                         style = MaterialTheme.typography.bodyMedium,
                                         onOpenFile = onOpenFile,
                                         onOpenUrl = onOpenUrl,
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
                             }

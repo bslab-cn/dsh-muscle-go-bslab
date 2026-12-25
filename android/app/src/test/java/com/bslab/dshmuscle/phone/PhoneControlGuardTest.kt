@@ -216,4 +216,64 @@ class PhoneControlGuardTest {
         assertFalse(PhoneControlBridge.isEpochActive(currentEpoch = 4L, myEpoch = 3L, stopped = false))
         assertFalse(PhoneControlBridge.isEpochActive(currentEpoch = 3L, myEpoch = 3L, stopped = true))
     }
+
+    @Test fun jumpConfirmAllowLabelAndReplaySanitizerAreStrict() {
+        assertTrue(PhoneControlAccessibilityService.isJumpConfirmAllowLabel("允许"))
+        assertTrue(PhoneControlAccessibilityService.isJumpConfirmAllowLabel("打开"))
+        assertTrue(PhoneControlAccessibilityService.isJumpConfirmAllowLabel("始终允许"))
+        assertTrue(PhoneControlAccessibilityService.isJumpConfirmAllowLabel("本次允许"))
+        assertFalse(PhoneControlAccessibilityService.isJumpConfirmAllowLabel("拒绝"))
+        assertFalse(PhoneControlAccessibilityService.isJumpConfirmAllowLabel("取消"))
+        assertFalse(PhoneControlAccessibilityService.isJumpConfirmAllowLabel("不允许"))
+        assertFalse(PhoneControlAccessibilityService.isJumpConfirmAllowLabel("暂不打开"))
+        assertFalse(PhoneControlAccessibilityService.isJumpConfirmAllowLabel(""))
+
+        val raw = org.json.JSONObject()
+            .put("action", "click")
+            .put("done", true)
+            .put("screenshotBase64", "AAAA")
+            .put(
+                "observation",
+                org.json.JSONObject()
+                    .put("package", "com.jingdong.app.mall")
+                    .put("screenshotBase64", "BBBB"),
+            )
+        val stripped = org.json.JSONObject(PhoneControlBridge.stripHeavyFieldsForReplay(raw)!!)
+        assertEquals("click", stripped.optString("action"))
+        assertFalse(stripped.has("screenshotBase64"))
+        assertEquals("com.jingdong.app.mall", stripped.optJSONObject("observation")?.optString("package"))
+        assertFalse(stripped.optJSONObject("observation")!!.has("screenshotBase64"))
+    }
+
+    @Test fun medicineCheckoutAllowedBeforeCashierAndStrictlyBlockedAtPayment() {
+        val allowedTargets = listOf(
+            "立即购买", "去结算", "领券购买", "提交问诊", "免费问诊开方",
+            "提交病例", "确认用药人", "确认信息", "提交订单", "跳过", "在线支付",
+        )
+        for (label in allowedTargets) {
+            assertEquals(
+                "买药预购/问诊按钮应放行：$label",
+                GuardRisk.ALLOW,
+                click("com.jingdong.app.mall", label, listOf("阿卡波糖片", "补充问诊信息")).risk,
+            )
+        }
+
+        val blockedTargets = listOf(
+            "立即支付", "确认支付", "确认付款", "免密支付", "极速支付", "先用后付确认", "确认转账",
+        )
+        for (label in blockedTargets) {
+            assertTrue(
+                "真实扣款按钮必须拦截：$label",
+                click("com.jingdong.app.mall", label, listOf("订单总金额")).needsConfirm,
+            )
+        }
+
+        val blockedScreens = listOf("收银台", "立即支付", "确认支付", "请输入支付密码", "指纹支付", "免密支付")
+        for (signal in blockedScreens) {
+            assertTrue(
+                "收银台信号必须拦截：$signal",
+                click("com.jingdong.app.mall", "在线支付", listOf(signal)).needsConfirm,
+            )
+        }
+    }
 }

@@ -11,6 +11,34 @@ internal fun formatSelectionQuote(selected: String): String {
     return lines.joinToString("\n") { if (it.isBlank()) ">" else "> ${it.trimEnd()}" } + "\n\n"
 }
 
+/** 将单个选项格式化为可直接插入输入框的引用文本。 */
+internal fun formatChoiceItemQuote(groupTitle: String, marker: String, label: String): String {
+    val cleanMarker = marker.trim()
+    val cleanLabel = label.trim()
+    val item = "[$cleanMarker] $cleanLabel".trim()
+    val title = groupTitle.trim()
+    val raw = if (title.isNotEmpty()) "$title：$item" else item
+    return formatSelectionQuote(raw)
+}
+
+/** 将整道题（标题 + 说明行 + 选项列表）格式化为多行引用块。 */
+internal fun formatQuestionGroupQuote(
+    groupTitle: String,
+    notes: List<String>,
+    options: List<Pair<String, String>>,
+): String {
+    val lines = buildList {
+        groupTitle.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+        notes.forEach { note ->
+            note.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+        }
+        options.forEach { (marker, label) ->
+            add("- [${marker.trim()}] ${label.trim()}")
+        }
+    }
+    return formatSelectionQuote(lines.joinToString("\n"))
+}
+
 /**
  * 选区菜单的纵向位置（窗口坐标，像素）。
  * 优先放在选区上方；放不下就放在选区下方并让开手柄；仍放不下（长文选区撑满屏幕）则钉在可见区域内，保证菜单始终可见。

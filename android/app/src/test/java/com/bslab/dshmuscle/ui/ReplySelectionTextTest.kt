@@ -36,6 +36,35 @@ class ReplySelectionTextTest {
     }
 
     @Test
+    fun choiceItemQuoteHandlesGroupTitleAndWhitespace() {
+        assertEquals(
+            "> 施工方案：[1] 稳妥方案\n\n",
+            formatChoiceItemQuote("  施工方案  ", " 1 ", "  稳妥方案  "),
+        )
+        assertEquals(
+            "> [A] 仅选项\n\n",
+            formatChoiceItemQuote("   ", "A", " 仅选项 "),
+        )
+        assertEquals(
+            "> [2]\n\n",
+            formatChoiceItemQuote("", "2", "   "),
+        )
+    }
+
+    @Test
+    fun questionGroupQuoteFormatsHeadingNotesAndOptions() {
+        assertEquals(
+            "> 请选择方案\n> 可结合工期考虑\n> - [1] 方案甲\n> - [2] 方案乙\n\n",
+            formatQuestionGroupQuote(
+                groupTitle = "  请选择方案 ",
+                notes = listOf("  ", " 可结合工期考虑 "),
+                options = listOf(" 1 " to " 方案甲 ", "2" to "方案乙"),
+            ),
+        )
+        assertEquals("", formatQuestionGroupQuote("  ", listOf(""), emptyList()))
+    }
+
+    @Test
     fun menuGoesAboveSelectionWhenThereIsRoom() {
         assertEquals(200f, replyMenuTop(300f, 340f, 80f, 20f, 30f, 50f, 1800f), 0.001f)
     }

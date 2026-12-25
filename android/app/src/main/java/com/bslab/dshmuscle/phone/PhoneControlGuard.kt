@@ -43,31 +43,46 @@ object PhoneControlGuard {
         "com.android.permissioncontroller",
     )
 
+    /** 真实扣款/收银台强触发词：无论位于何处，命中即强制人工确认。 */
+    private val explicitPayActionKeywords = listOf(
+        "确认支付", "立即支付", "立即付款", "确认付款", "免密支付", "极速支付", "先用后付确认", "确认转账",
+    )
+
+    /** 结算/下单页上仅用于选择支付方式而非直接扣款的标签，收银台外放行。 */
+    private val safePaymentOptionLabels = setOf(
+        "在线支付", "货到付款", "先用后付", "支付方式",
+    )
+
     /** 目标操作按钮命中即拦截（短控件名）。 */
     private val targetRiskKeywords = listOf(
-        "确认支付", "立即支付", "立即付款", "确认转账", "支付", "付款", "转账", "收银台",
+        "确认支付", "立即支付", "立即付款", "确认付款", "免密支付", "极速支付", "先用后付确认", "确认转账",
+        "支付", "付款", "转账", "收银台",
         "红包", "提现", "删除", "清空", "卸载", "格式化", "恢复出厂", "允许所有权限",
     )
 
     /** 聚合列表条目（如短信/微信聊天/行情行）点开仅查看详情，只拦截明确强执行动词，避免误杀「微信支付通知」「提现提醒」等。 */
     private val strongTargetRiskKeywords = listOf(
-        "确认支付", "立即支付", "立即付款", "确认转账", "确认收款", "确认下单", "市价委托",
+        "确认支付", "立即支付", "立即付款", "确认付款", "免密支付", "极速支付", "先用后付确认",
+        "确认转账", "确认收款", "确认下单", "市价委托",
         "删除聊天", "确认删除", "卸载", "格式化", "恢复出厂", "允许所有权限",
     )
 
     /** 当前屏幕出现这些强收银台/破坏性信号时，任何点击都需要确认（不包含短信/账单里常见的泛词「提现」）。 */
-    private val screenRiskKeywords = listOf("收银台", "确认支付", "立即支付", "确认转账", "请输入支付密码", "恢复出厂", "允许所有权限")
+    private val screenRiskKeywords = listOf(
+        "收银台", "确认支付", "立即支付", "确认转账", "请输入支付密码", "指纹支付", "免密支付", "恢复出厂", "允许所有权限",
+    )
 
     /** 微信：目标按钮本身带资金/删除关键词即拦截。 */
     private val wechatTargetRiskKeywords = listOf(
-        "确认转账", "确认支付", "立即支付", "立即付款", "确认收款", "转账", "支付", "付款", "发红包", "红包",
+        "确认转账", "确认支付", "立即支付", "立即付款", "确认付款", "免密支付", "极速支付", "先用后付确认",
+        "确认收款", "转账", "支付", "付款", "发红包", "红包",
         "删除聊天", "删除", "收银台", "提现",
     )
 
     /** 微信：出现这些收银台/转账/红包专用界面强信号时，任何点击都拦截（聊天记录里的普通词不算）。 */
     private val wechatScreenStrongSignals = listOf(
-        "使用零钱支付", "立即支付", "确认支付", "请输入支付密码", "塞钱进红包", "微信支付收银台",
-        "转账给", "确认收款", "确认转账", "收银台",
+        "使用零钱支付", "立即支付", "确认支付", "请输入支付密码", "指纹支付", "免密支付",
+        "塞钱进红包", "微信支付收银台", "转账给", "确认收款", "确认转账", "收银台",
     )
 
     private val sendLabels = setOf("发送", "send", "Send", "SEND")
@@ -125,13 +140,19 @@ object PhoneControlGuard {
             }
         }
 
+        val explicitHit = explicitPayActionKeywords.firstOrNull { target.contains(it) }
+        if (explicitHit != null) return block("高危按钮：$explicitHit")
+
+        val isSafePayOptionRow = target in safePaymentOptionLabels
         val keywords = if (listEntry || (pkg == "com.tencent.mm" && isWechatMainTabsScreen(input.screenTexts))) {
             strongTargetRiskKeywords
         } else {
             targetRiskKeywords
         }
-        val targetHit = keywords.firstOrNull { target.contains(it) }
-        if (targetHit != null) return block("高危按钮：$targetHit")
+        if (!isSafePayOptionRow) {
+            val targetHit = keywords.firstOrNull { target.contains(it) }
+            if (targetHit != null) return block("高危按钮：$targetHit")
+        }
 
         if (!isSmsPackage(pkg) && !(pkg == "com.tencent.mm" && isWechatMainTabsScreen(input.screenTexts))) {
             val screenHit = screenRiskKeywords.firstOrNull { k -> input.screenTexts.any { it.contains(k) } }

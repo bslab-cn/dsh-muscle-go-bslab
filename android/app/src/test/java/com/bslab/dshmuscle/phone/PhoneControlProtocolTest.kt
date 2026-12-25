@@ -192,4 +192,129 @@ class PhoneControlProtocolTest {
         val rawObj = JSONObject(rawPayload)
         assertEquals(fakeB64, rawObj.getJSONObject("data").getString("screenshotBase64"))
     }
+
+    @Test fun inferSemanticRoleDetectsPseudoSearchBarAndTopLeftBack() {
+        // 混淆资源 ID (:id/a9f) + 主流电商顶部横条 -> 识别为「搜索框」
+        assertEquals(
+            "搜索框",
+            PhoneControlProtocol.inferSemanticRole(
+                packageName = "com.jingdong.app.mall",
+                className = "android.widget.LinearLayout",
+                text = "",
+                contentDescription = "",
+                viewId = "com.jingdong.app.mall:id/a9f",
+                clickable = true,
+                editable = false,
+                checkable = false,
+                left = 48,
+                top = 120,
+                right = 1120,
+                bottom = 240,
+                screenW = 1260,
+                screenH = 2800,
+                subtreeHint = "阿卡波糖",
+            ),
+        )
+        // 非主流包名但含搜索关键词/viewId 也可识别
+        assertEquals(
+            "搜索框",
+            PhoneControlProtocol.inferSemanticRole(
+                packageName = "com.custom.shop",
+                className = "android.view.ViewGroup",
+                text = "",
+                contentDescription = "",
+                viewId = "com.custom.shop:id/et_input_box",
+                clickable = true,
+                editable = false,
+                checkable = false,
+                left = 60,
+                top = 110,
+                right = 1000,
+                bottom = 220,
+                screenW = 1260,
+                screenH = 2800,
+                subtreeHint = "扫一扫",
+            ),
+        )
+        // 无文字左上角返回图标
+        assertEquals(
+            "左上角返回",
+            PhoneControlProtocol.inferSemanticRole(
+                packageName = "com.jingdong.app.mall",
+                className = "android.widget.ImageView",
+                text = "",
+                contentDescription = "",
+                viewId = "com.jingdong.app.mall:id/x1",
+                clickable = true,
+                editable = false,
+                checkable = false,
+                left = 12,
+                top = 110,
+                right = 132,
+                bottom = 230,
+                screenW = 1260,
+                screenH = 2800,
+            ),
+        )
+        // 有文字按钮不应被误判为「左上角返回」
+        assertNull(
+            PhoneControlProtocol.inferSemanticRole(
+                packageName = "com.jingdong.app.mall",
+                className = "android.widget.TextView",
+                text = "首页",
+                contentDescription = "",
+                viewId = "com.jingdong.app.mall:id/x2",
+                clickable = true,
+                editable = false,
+                checkable = false,
+                left = 12,
+                top = 110,
+                right = 132,
+                bottom = 230,
+                screenW = 1260,
+                screenH = 2800,
+            ),
+        )
+    }
+
+    @Test fun formOptionDetectionAndNodeSerializationPreserveRoleCheckedAndCheckableFlag() {
+        assertTrue(PhoneControlProtocol.looksLikeFormOptionOrControl("android.widget.CheckBox", "", "", false))
+        assertTrue(PhoneControlProtocol.looksLikeFormOptionOrControl("android.view.View", "", "", true))
+        assertTrue(PhoneControlProtocol.looksLikeFormOptionOrControl("android.widget.TextView", "是", "", false))
+        assertTrue(PhoneControlProtocol.looksLikeFormOptionOrControl("android.widget.TextView", "2型糖尿病", "", false))
+        assertTrue(PhoneControlProtocol.looksLikeFormOptionOrControl("android.widget.TextView", "无过敏史", "", false))
+        assertTrue(PhoneControlProtocol.looksLikeFormOptionOrControl("android.widget.TextView", "提交问诊", "", false))
+        assertTrue(PhoneControlProtocol.looksLikeFormOptionOrControl("android.widget.TextView", "已阅读并同意互联网医院协议", "", false))
+        assertFalse(PhoneControlProtocol.looksLikeFormOptionOrControl("android.widget.TextView", "拜唐苹 50mg*30片", "", false))
+        assertTrue(PhoneControlProtocol.shouldKeepNode(null, null, false, false, false, false, checkable = true))
+
+        val node = PhoneControlProtocol.buildNode(
+            7, "android.widget.CheckBox", "2型糖尿病", "", "com.demo:id/disease_cb",
+            clickable = true, editable = false, scrollable = false, enabled = true,
+            isPassword = false, left = 20, top = 400, right = 300, bottom = 480,
+            checkable = true, checked = true, role = "表单选项",
+        )
+        assertTrue(node.getBoolean("checkable"))
+        assertTrue(node.getBoolean("checked"))
+        assertEquals("表单选项", node.getString("role"))
+
+        // 触发压缩后仍保留 f 含 k、checked:true、role
+        val bigNodes = org.json.JSONArray().put(node)
+        for (i in 8..100) {
+            bigNodes.put(
+                PhoneControlProtocol.buildNode(
+                    i, "android.widget.TextView", "填充文案".repeat(12), "", "com.demo:id/t_$i",
+                    clickable = true, editable = false, scrollable = false, enabled = true,
+                    isPassword = false, left = 0, top = i * 10, right = 100, bottom = i * 10 + 10,
+                ),
+            )
+        }
+        val payload = JSONObject().put("observation", JSONObject().put("package", "com.jingdong.app.mall").put("nodes", bigNodes))
+        val safe = PhoneControlProtocol.buildSafeResult("cmd_form", true, payload, maxBytes = 3_000)
+        val firstCompact = JSONObject(safe.removePrefix("/phone-bridge "))
+            .getJSONObject("data").getJSONObject("observation").getJSONArray("nodes").getJSONObject(0)
+        assertTrue(firstCompact.getString("f").contains('k'))
+        assertTrue(firstCompact.getBoolean("checked"))
+        assertEquals("表单选项", firstCompact.getString("role"))
+    }
 }

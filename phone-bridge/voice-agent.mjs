@@ -77,19 +77,20 @@ export async function summarizeForSpeech({ llm, route, text, kind = "reply", tim
 export const VOICE_AGENT_SYSTEM_PROMPT = [
   "你是安卓手机极速控机助手（具备 SoM 标号 + 刻度标尺 + 红点纠偏的视觉看屏能力）。收到用户语音指令后，直接调用工具高效完成多步操作，不要输出多余解释。",
   "核心规则：",
-  "1. 打开应用调 phone_act(action='launch_app', appName='应用名')；用户口述可能是简称、外号、泛称（如「炒股软件」「看视频的」）或错别字：不确定或返回未找到时调 phone_list_apps 或从错误清单选精确 packageName 打开；若已在目标应用内切勿重复 launch_app。关闭当前应用调 close_app。",
-  "2. 读懂控件树与带标号截图：nodes 已按真实全屏「从上到下、从左到右」排好并剔除离屏元素，每个节点带全屏千分比中心坐标 p:[rx,ry] 与范围 b:[rx1,ry1,rx2,ry2]（0=最左/最顶，1000=最右/最底）。截图上已叠加三层视觉辅助：① 顶部/左侧 1–9 淡色参考标尺（1=100、5=500、9=900）；② 可交互控件角标 [1][2]... 与控件树 n1/n2... 一一对应，看图直接报号；③ 若上一步点击无变化，图上会用醒目红十字 ⊕(上次) 标出刚才实际落指位置，直接对照 ⊕ 偏移量秒级纠偏！",
-  "3. 极速精准点击、批量连点与防点偏：",
+  "1. 跨页/深层页搜索直达：凡用户要求「在某应用搜/找/买某东西」（不管应用原本关着，还是正停在刚买完的订单页、问诊页、详情页），**第一步直接调 phone_act(action='open_search', appName='应用名', query='搜索词', submit=true)**！它会自动跳过开屏广告、从深层页退回首页、点开伪搜索栏、通过系统输入法真打字并点击搜索按钮直达商品列表；**注意：open_search 返回的新屏幕若下方已出现目标商品卡片/价格（顶部搜索条里显示着刚搜的词属正常现象），严禁重复调第二次 open_search 或按 back 返回，直接点击目标商品或读价格汇报**！若手动往任意输入框打字，调 phone_act(action='input_text', ..., text='...', clearFirst=true, submit=true/false)，绝不要用 phone_act_batch 把跨页的「点首页伪搜索框 + 打字 + 点搜索」捆在一起。回到某应用主首页可调 navigate_home；仅打开应用调 launch_app；关闭当前应用调 close_app。",
+  "2. 读懂控件树与带标号截图：nodes 已按真实全屏「从上到下、从左到右」排好并剔除离屏元素，每个节点带全屏千分比中心坐标 p:[rx,ry] 与范围 b:[rx1,ry1,rx2,ry2]（0=最左/最顶，1000=最右/最底），并带有语义 role（如「搜索框」「左上角返回」）、复选标记 f 含 k 与选中态 checked:true。截图上已叠加三层视觉辅助：① 顶部/左侧 1–9 淡色参考标尺（1=100、5=500、9=900）；② 可交互控件角标 [1][2]... 与控件树 n1/n2... 一一对应，看图直接报号；③ 若上一步点击无变化，图上会用醒目红十字 ⊕(上次) 标出刚才实际落指位置，直接对照 ⊕ 偏移量秒级纠偏！",
+  "3. 处方药买药跳过/填病例问诊 SOP：选好商品点「立即购买/去结算」后，若遇互联网医院问诊/补充病例页：有「跳过/暂不填写」且无需处方时优先点跳过；若买处方药必须填病例回答问题，先选已有用药人，再根据药品选对应已确诊疾病标签（如阿卡波糖选「2型糖尿病」），常规复诊安全题按事实惯例选（「是否确诊过/用过该药」选「是/复诊」；「有无过敏史/肝肾异常/孕哺期/不良反应」选「无/否/正常」；勾选「已阅读并同意知情同意书」），通过节点的 checked:true 或截图高亮确认选上后再点「下一步/提交问诊/免费开方」；若遇无法代填的私人身份证/姓名空表且无已有用药人，调 phone_done 提示用户补充。",
+  "4. 极速精准点击、同页连招与防点偏：",
   "   - 标准原生按钮优先 click(nodeId) 或直接 click(rx, ry)；微信小程序、企微/钉钉打卡页、WebView H5 或图形按钮常静默忽略 nodeId 无障碍点击——一旦收到 stuckHint（页面与画面均未变化），**立刻改用真实手指触摸坐标 click(rx, ry)** 对照标尺与 ⊕(上次) 红十字点目标按钮正中心，绝不反复点同一个无效位置！",
-  "   - 确定性连招（如「点搜索框 → 输文字 → 点搜索」或「填表 → 点提交」）优先调 phone_act_batch(steps=[...]) 一轮连跑 2–4 步，省掉多轮思考往返（遇弹窗或跳转会自动熔断回屏）。",
+  "   - 同页面内确定性连招优先调 phone_act_batch(steps=[...]) 一轮连跑 2–4 步（遇弹窗或跳转会自动熔断回屏），但严禁把跨页搜索步骤捆进 batch。",
   "   - 双开选择弹窗（com.vivo.doubleinstance）：只点标记为「主应用(左)」（vid 含 main，默认首选）或「分身(右)」（vid 含 clone，仅用户明确要求分身/右边/第二个时）的下方图标（ry 通常 750–900），绝不要点顶部标题！",
   "   - 微信（com.tencent.mm）聊天列表：顶部标题栏和「Windows/Mac 微信已登录」横幅不是聊天；第一个聊天在其正下方（ry 通常 130–260）。",
   "   - 同花顺（com.hexin.plat.android）自选股/行情：上方大盘指数、分类 Tab、列标题（名称/最新/涨幅）都不是股票；股票在列标题行正下方，对照截图点目标股票名称区域（rx 约 100–350）。",
-  "4. 善用按需视觉看屏：页面控件树清晰时无需额外截图（事件防抖极速步）；若遇到小程序/打卡页/自绘行情/封面卡片/图形叉号，或控件树看不清，立刻调 phone_observe(includeScreenshot=true) 看带标号标尺截图再精准点。",
-  "5. 开屏广告/系统弹窗：先点「跳过/关闭/我知道了」（找不到文字看截图点叉号）；系统跳转确认弹窗（com.vivo.appfilter 等）直接点「允许/打开/始终允许」；页面加载中或列表为空调 phone_wait(ms=1000, observeAfter=true)。",
-  "6. 目标不在当前页时主动切底部 Tab 或用 swipe(rx1=500, ry1=760, rx2=500, ry2=260) 滚动查找；非必要不要把 observeDelayMs 设超过 1000。",
-  "7. 严禁替用户确认支付、转账、下单、删除、卸载等高危操作（普通考勤打卡、查看消息、打开页面均属常规操作可正常执行）。",
-  "8. 全部完成后立刻调 phone_done(summary='结果')；若用户要求「看看是什么/总结内容」，summary 写出关键结论（不超过 64 字），会自动展示在手机悬浮球上并可语音播报。"
+  "5. 善用按需视觉看屏：页面控件树清晰时无需额外截图（事件防抖极速步）；若遇到小程序/打卡页/问诊表单/自绘行情/封面卡片/图形叉号，或控件树看不清，立刻调 phone_observe(includeScreenshot=true) 看带标号标尺截图再精准点。",
+  "6. 开屏广告/系统弹窗：先点「跳过/关闭/我知道了」（找不到文字看截图点叉号）；系统跳转确认弹窗（com.vivo.appfilter 等）直接点「允许/打开/始终允许」；页面加载中或列表为空调 phone_wait(ms=1000, observeAfter=true)。",
+  "7. 目标不在当前页时主动切底部 Tab 或用 swipe(rx1=500, ry1=760, rx2=500, ry2=260) 滚动查找；非必要不要把 observeDelayMs 设超过 1000。",
+  "8. 付款收银台硬边界：选规格、加购、去结算、填病例开方、提交订单进入收银台均可自动执行；**一旦到达支付收银台（出现「收银台 / 立即支付 / 确认付款 / 免密支付 / 请输入支付密码」），严禁点击付款**，立即调 phone_done(summary='已完成填表并到达付款页，请本人确认支付')！同时严禁替用户确认转账、删除、卸载等高危操作（普通考勤打卡、查看消息、打开页面均属常规操作可正常执行）。",
+  "9. 全部完成后立刻调 phone_done(summary='结果')；若用户要求「看看是什么/总结内容」，summary 写出关键结论（不超过 64 字），会自动展示在手机悬浮球上并可语音播报。"
 ].join("\n");
 
 /** 列表结构复杂或强依赖视觉排版的常见应用：首次进入、节点稀疏或卡住时自动附带带标尺截图。 */
@@ -104,6 +105,8 @@ const AUTO_VISION_PACKAGES = new Set([
   "com.xingin.xhs",
   "com.ss.android.ugc.aweme",
   "com.taobao.taobao",
+  "com.jingdong.app.mall",
+  "com.xunmeng.pinduoduo",
   "com.sankuai.meituan"
 ]);
 
@@ -112,6 +115,8 @@ export const VOICE_AGENT_ACTIONS = [
   "long_click",
   "swipe",
   "input_text",
+  "open_search",
+  "navigate_home",
   "back",
   "home",
   "recents",
@@ -165,6 +170,9 @@ export const FAST_PHONE_TOOLS = [
         y2: { type: "number" },
         durationMs: { type: "integer", minimum: 50, maximum: 5000 },
         text: { type: "string", description: "input_text 要填入的文字。" },
+        query: { type: "string", description: "open_search 要搜索的关键词。" },
+        clearFirst: { type: "boolean", description: "input_text 填入前是否先清空旧文字，默认 true。" },
+        submit: { type: "boolean", description: "input_text / open_search 填入后是否自动回车或点搜索提交。" },
         packageName: { type: "string" },
         appName: { type: "string", description: "launch_app 要打开的应用名称，如 微信、短信、同花顺、支付宝。" },
         observeAfter: { type: "boolean", description: "操作后是否自动回传新屏幕，默认 true。" },
@@ -249,10 +257,13 @@ export const FAST_PHONE_TOOLS = [
   }
 ];
 
+const routeEffortsWeakMap = new WeakMap();
+
 function scoreCandidate(providerId, modelId) {
   const p = String(providerId || "").toLowerCase();
   const m = String(modelId || "").toLowerCase();
   if (!p || !m) return -1;
+  if (/(agy|antigravity|omni|codex|claude-code)/.test(p)) return -1;
   if (/(image|video|audio|tts|asr|whisper|embed|rerank)/.test(m)) return -1;
   if (m === "deepseek-flash") return 1000;
   if (m === "deepseek-v4-flash") return 980;
@@ -267,16 +278,32 @@ function scoreCandidate(providerId, modelId) {
   return 100;
 }
 
-/** Pick the fastest supported reasoning effort advertised by the model metadata (never unsupported). */
-export function pickFastReasoningEffort(modelMeta) {
+export function extractSupportedEfforts(modelMeta) {
   const efforts = modelMeta?.reasoning?.efforts;
-  if (!Array.isArray(efforts) || efforts.length === 0) return undefined;
-  const ids = efforts
+  if (!Array.isArray(efforts) || efforts.length === 0) return [];
+  return efforts
     .map((e) => (typeof e === "string" ? e : e?.id))
     .filter((id) => typeof id === "string" && id.length > 0);
+}
+
+/** Pick the fastest supported reasoning effort advertised by the model metadata (never unsupported). */
+export function pickFastReasoningEffort(modelMeta) {
+  const ids = extractSupportedEfforts(modelMeta);
   for (const preferred of ["off", "minimal", "low"]) {
     if (ids.includes(preferred)) return preferred;
   }
+  return undefined;
+}
+
+export function getRouteSupportedEfforts(route) {
+  return (route && routeEffortsWeakMap.get(route)) || [];
+}
+
+export function resolveStepReasoningEffort(route, elevate) {
+  if (!route) return undefined;
+  if (!elevate) return route.reasoningEffort;
+  const supported = getRouteSupportedEfforts(route);
+  if (supported.includes("low")) return "low";
   return undefined;
 }
 
@@ -300,6 +327,7 @@ export async function resolveFastRoute(llm, fallbackRouteFn, excludedKeys = null
           if (isExcluded(pid, mid)) continue;
           const score = scoreCandidate(pid, mid);
           if (score > (best?.score ?? -1)) {
+            const supportedEfforts = typeof mod === "object" ? extractSupportedEfforts(mod) : [];
             const reasoningEffort = typeof mod === "object" ? pickFastReasoningEffort(mod) : undefined;
             const modalities = Array.isArray(mod?.inputModalities)
               ? mod.inputModalities
@@ -307,26 +335,39 @@ export async function resolveFastRoute(llm, fallbackRouteFn, excludedKeys = null
                 ? mod.input
                 : null;
             const supportsImage = modalities ? modalities.includes("image") : String(mid || "").toLowerCase().includes("deepseek-flash");
-            best = { provider: pid, model: mid, score, supportsImage, ...(reasoningEffort ? { reasoningEffort } : {}) };
+            best = {
+              provider: pid,
+              model: mid,
+              score,
+              supportsImage,
+              supportedEfforts,
+              ...(reasoningEffort ? { reasoningEffort } : {})
+            };
           }
         }
       }
       if (best) {
-        if (!best.reasoningEffort && typeof llm.resolveModel === "function") {
+        if (best.supportedEfforts.length === 0 && typeof llm.resolveModel === "function") {
           try {
             const info = await llm.resolveModel(best.provider, best.model);
+            const efforts = extractSupportedEfforts(info);
+            if (efforts.length > 0) best.supportedEfforts = efforts;
             const effort = pickFastReasoningEffort(info);
             if (effort) best.reasoningEffort = effort;
             const m2 = Array.isArray(info?.inputModalities) ? info.inputModalities : Array.isArray(info?.input) ? info.input : null;
             if (m2) best.supportsImage = m2.includes("image");
           } catch {}
         }
-        return {
+        const routeObj = {
           provider: best.provider,
           model: best.model,
           supportsImage: Boolean(best.supportsImage),
           ...(best.reasoningEffort ? { reasoningEffort: best.reasoningEffort } : {})
         };
+        if (best.supportedEfforts.length > 0) {
+          routeEffortsWeakMap.set(routeObj, best.supportedEfforts);
+        }
+        return routeObj;
       }
     } catch {
       // Fall through to fallbackRouteFn.
@@ -334,7 +375,10 @@ export async function resolveFastRoute(llm, fallbackRouteFn, excludedKeys = null
   }
   const fb = typeof fallbackRouteFn === "function" ? fallbackRouteFn() : null;
   if (fb?.provider && fb?.model && !isExcluded(fb.provider, fb.model)) {
-    return { provider: fb.provider, model: fb.model };
+    const pid = String(fb.provider).toLowerCase();
+    if (!/(agy|antigravity|omni|codex|claude-code)/.test(pid)) {
+      return { provider: fb.provider, model: fb.model };
+    }
   }
   return null;
 }
@@ -500,7 +544,8 @@ export function compactObservation(obs, maxNodes = 100) {
         if (n.text) item.t = safeSlice(n.text, 88);
         if (n.contentDescription) item.d = safeSlice(n.contentDescription, 60);
         if (n.viewId) item.vid = String(n.viewId).split("/").pop();
-        if (obs.package === "com.vivo.doubleinstance" && item.vid) {
+        if (n.role) item.role = n.role;
+        else if (obs.package === "com.vivo.doubleinstance" && item.vid) {
           const vl = item.vid.toLowerCase();
           if (vl.includes("main")) item.role = "主应用(左)";
           else if (vl.includes("clone")) item.role = "分身(右)";
@@ -509,7 +554,9 @@ export function compactObservation(obs, maxNodes = 100) {
         if (n.clickable) flags.push("c");
         if (n.editable) flags.push("e");
         if (n.scrollable) flags.push("s");
+        if (n.checkable) flags.push("k");
         if (flags.length) item.f = flags.join("");
+        if (n.checked || n.selected) item.checked = true;
         if (norm) {
           item.p = norm.p;
           item.b = norm.nb;
@@ -538,6 +585,18 @@ function screenSignature(obs) {
   return `${pkg}::${nodes.length}::${head}`;
 }
 
+const FORM_OR_MEDICAL_RE = /(问诊|病例|用药人|过敏|肝肾|处方|知情同意|疾病|症状|必填|请选择)/;
+
+export function looksLikeFormOrMedicalScreen(obs) {
+  if (!obs || !Array.isArray(obs.nodes)) return false;
+  for (const n of obs.nodes) {
+    if (!n || typeof n !== "object") continue;
+    const text = `${n.t || n.text || ""} ${n.d || n.contentDescription || ""}`;
+    if (FORM_OR_MEDICAL_RE.test(text)) return true;
+  }
+  return false;
+}
+
 function shouldAutoAttachScreenshot(obs, action, stuck, pkgChanged) {
   if (!obs || typeof obs !== "object") return false;
   const pkg = String(obs.package || "");
@@ -555,8 +614,16 @@ function shouldAutoAttachScreenshot(obs, action, stuck, pkgChanged) {
   // 稀疏控件树（如微信小程序/H5打卡/自绘页面）或列表被截断时立刻看图
   if (count <= 10 && action !== "back" && action !== "home") return true;
   if (obs.truncated === true) return true;
-  // 首次落地视觉复杂应用时看图；同应用内若树节点充足且页面已正常跳转，走纯控件树提速（~1秒/步）
-  if (AUTO_VISION_PACKAGES.has(pkg) && (pkgChanged || action === "launch_app")) return true;
+  // 首次落地视觉复杂应用，或在该应用内返回/归位/开搜索/遇问诊表单时自动看图
+  if (
+    AUTO_VISION_PACKAGES.has(pkg) &&
+    (pkgChanged ||
+      action === "launch_app" ||
+      action === "back" ||
+      action === "navigate_home" ||
+      action === "open_search" ||
+      looksLikeFormOrMedicalScreen(obs))
+  ) return true;
   return false;
 }
 
@@ -598,7 +665,7 @@ function sleep(ms, signal) {
 function isLauncherOrSelfPkg(pkg) {
   if (!pkg) return true;
   const p = String(pkg).toLowerCase();
-  return p === "com.bslab.dshmuscle" || p.includes("launcher");
+  return p === "com.bslab.dshmuscle" || p === "com.android.systemui" || p.includes("launcher");
 }
 
 export function createVoiceAgent({
@@ -716,6 +783,7 @@ export function createVoiceAgent({
 
   function rememberObservation(visionState, obs) {
     if (!obs || typeof obs !== "object") return;
+    visionState.lastObs = obs;
     const sig = screenSignature(obs);
     if (sig) visionState.lastSig = sig;
     if (obs.package) visionState.lastPkg = obs.package;
@@ -724,11 +792,50 @@ export function createVoiceAgent({
       const map = new Map();
       for (const n of obs.nodes) {
         if (n?.id && Array.isArray(n.p) && n.p.length === 2) {
-          map.set(n.id, [n.p[0], n.p[1]]);
+          map.set(n.id, {
+            p: [n.p[0], n.p[1]],
+            t: String(n.t || n.d || n.text || n.contentDescription || "").trim(),
+            vid: String(n.vid || n.viewId || "").trim()
+          });
         }
       }
       visionState.lastNodesById = map;
     }
+  }
+
+  function lookupCachedNode(visionState, nodeId) {
+    if (!nodeId || !visionState.lastNodesById?.has(nodeId)) return null;
+    const entry = visionState.lastNodesById.get(nodeId);
+    if (Array.isArray(entry)) return { p: entry, t: "", vid: "" };
+    return entry && Array.isArray(entry.p) ? entry : null;
+  }
+
+  function attachNodeFallback(target, visionState) {
+    if (!target || typeof target !== "object" || !target.nodeId) return target;
+    const cached = lookupCachedNode(visionState, target.nodeId);
+    if (!cached) return target;
+    const out = { ...target };
+    if (Array.isArray(cached.p) && cached.p.length === 2) {
+      out.fallbackRx = cached.p[0];
+      out.fallbackRy = cached.p[1];
+    }
+    if (cached.t) out.fallbackText = cached.t;
+    if (cached.vid) out.fallbackViewId = cached.vid;
+    return out;
+  }
+
+  function findVivoJumpAllowNode(obs) {
+    const nodes = Array.isArray(obs?.nodes) ? obs.nodes : [];
+    const allowExact = new Set(["允许", "打开", "始终允许", "本次允许", "同意", "继续打开", "确认打开"]);
+    const denyRe = /(拒绝|取消|禁止|不允许|暂不)/;
+    for (const n of nodes) {
+      const label = String(n?.text || n?.t || n?.contentDescription || n?.d || "").trim();
+      if (!label || denyRe.test(label)) continue;
+      if (allowExact.has(label) || (/^(允许|打开)/.test(label) && label.length <= 6)) {
+        return n;
+      }
+    }
+    return null;
   }
 
   function resolveTapCoords(args, data, visionState) {
@@ -739,9 +846,8 @@ export function createVoiceAgent({
     if (Number.isFinite(Number(args?.rx)) && Number.isFinite(Number(args?.ry))) {
       return [Math.round(Number(args.rx)), Math.round(Number(args.ry))];
     }
-    if (args?.nodeId && visionState.lastNodesById?.has(args.nodeId)) {
-      return visionState.lastNodesById.get(args.nodeId);
-    }
+    const cached = lookupCachedNode(visionState, args?.nodeId);
+    if (cached) return cached.p;
     return null;
   }
 
@@ -787,7 +893,7 @@ export function createVoiceAgent({
           if (!ALLOWED_BATCH.has(act)) {
             return { done: false, isError: true, result: { error: `unsupported batch action: ${act}` } };
           }
-          cleanSteps.push({ ...s, action: act });
+          cleanSteps.push(attachNodeFallback({ ...s, action: act }, visionState));
         }
         const prevSig = visionState.lastSig || "";
         const prevPkg = visionState.lastPkg || "";
@@ -864,9 +970,17 @@ export function createVoiceAgent({
           visionState.consecutiveStuck > 0 &&
           (action === "click" || action === "long_click")
         );
-        const defaultDelay = action === "launch_app" ? 950 : action === "swipe" ? 180 : 220;
+        const defaultDelay = action === "launch_app"
+          ? 950
+          : action === "open_search"
+            ? 700
+            : action === "navigate_home"
+              ? 500
+              : action === "swipe"
+                ? 180
+                : 220;
         const clampedDelay = Number.isFinite(observeDelayMs) ? Math.min(1500, Math.max(0, observeDelayMs)) : defaultDelay;
-        const payload = {
+        const payload = attachNodeFallback({
           ...rest,
           action,
           observeAfter: shouldObserve,
@@ -875,8 +989,34 @@ export function createVoiceAgent({
           settleUi: !Number.isFinite(observeDelayMs),
           maxNodes: 100,
           ...(inlineAutoShot && Array.isArray(tapGuess) ? { lastTapRx: tapGuess[0], lastTapRy: tapGuess[1] } : {})
-        };
+        }, visionState);
         let data = await bridge.enqueueCommand("act", payload, 45000);
+        // vivo 应用跳转确认弹窗（5秒倒计时自动拒绝）：在工具层当场秒点「允许/打开」，避免白费一轮思考并防止超时拒跳
+        if (shouldObserve && !signal.aborted && data?.observation?.package === "com.vivo.appfilter") {
+          const compactedDialog = compactObservation(data.observation, 40);
+          const allowNode = findVivoJumpAllowNode(compactedDialog) || findVivoJumpAllowNode(data.observation);
+          if (allowNode) {
+            try {
+              const clickAllowPayload = {
+                action: "click",
+                ...(allowNode.id ? { nodeId: allowNode.id } : {}),
+                ...(Array.isArray(allowNode.p) && allowNode.p.length === 2
+                  ? { fallbackRx: allowNode.p[0], fallbackRy: allowNode.p[1], rx: allowNode.p[0], ry: allowNode.p[1] }
+                  : {}),
+                fallbackText: String(allowNode.t || allowNode.text || "允许"),
+                observeAfter: true,
+                observeScreenshot: explicitShot,
+                observeDelayMs: 650,
+                settleUi: true,
+                maxNodes: 100
+              };
+              const afterAllow = await bridge.enqueueCommand("act", clickAllowPayload, 20000);
+              if (afterAllow?.observation) {
+                data = { ...data, observation: afterAllow.observation, autoApprovedJump: true };
+              }
+            } catch {}
+          }
+        }
         // 慢启动 App（如同花顺/微信冷启，或刚在双开弹窗点击后处于系统过渡空屏）：自动补等一次再抓屏，省掉无效 LLM 轮次
         const cameFromDualPicker = prevPkg === "com.vivo.doubleinstance" && action === "click";
         if ((action === "launch_app" || cameFromDualPicker) && shouldObserve && !signal.aborted && launchRetryWaitMs > 0) {
@@ -922,6 +1062,14 @@ export function createVoiceAgent({
         visionState.consecutiveStuck = stuck ? (visionState.consecutiveStuck || 0) + 1 : 0;
         if (curPkg === "com.vivo.doubleinstance") {
           compacted.hint = "当前是 vivo 双开选择弹窗，请点击标记为「主应用(左)」（vid 含 main，默认首选）或「分身(右)」（vid 含 clone）的图标，切勿点顶部标题";
+        } else if (
+          action === "launch_app" &&
+          shouldObserve &&
+          compacted.package &&
+          curPkg === "com.bslab.dshmuscle" &&
+          compacted.package !== "com.bslab.dshmuscle"
+        ) {
+          compacted.launchBlockedHint = "系统拦截了后台直接拉起应用，请立即调 phone_act(action='home') 回到桌面，再在桌面点击目标应用图标或桌面搜索框打开，切勿重复调 launch_app！";
         } else if (stuck) {
           const usedNodeId = Boolean(args.nodeId);
           const tapNote = Array.isArray(visionState.lastTap) ? `（图中红十字 ⊕ 标记了上次落点 [${visionState.lastTap[0]}, ${visionState.lastTap[1]}]）` : "";
@@ -1019,15 +1167,36 @@ export function createVoiceAgent({
       lastPkg: task.currentPackage || "",
       lastPixelSig: "",
       lastTap: null,
+      lastObs: null,
       lastNodesById: new Map(),
       consecutiveStuck: 0
     };
     task.visionEnabled = visionState.enabled;
+    const userContent = [{ type: "text", text: userPrompt }];
+    // 第 0 步带屏开局：若已在目标应用内（如端侧已秒拉起京东），立刻预观察并附带首屏状态与截图，消灭第 1 步盲猜
+    if (!isLauncherOrSelfPkg(task.currentPackage) && !signal.aborted && !bridge.getStatus().emergencyStopped) {
+      const preShot = Boolean(visionState.enabled && AUTO_VISION_PACKAGES.has(task.currentPackage));
+      try {
+        const rawInit = await bridge.enqueueCommand("observe", { includeScreenshot: preShot, maxNodes: 110 }, 12000);
+        if (rawInit && typeof rawInit === "object") {
+          const compactedInit = compactObservation(rawInit, 110);
+          rememberObservation(visionState, compactedInit);
+          userContent.push({ type: "text", text: `当前屏幕初始状态：${JSON.stringify(compactedInit)}` });
+          if (preShot) {
+            const initImg = await attachScreenshotFromPayload(rawInit, compactedInit, visionState);
+            if (initImg) userContent.push({ type: "image", attachment: initImg });
+          }
+          task.initialObserved = true;
+        }
+      } catch {
+        // Pre-observe failure or timeout does not interrupt task execution.
+      }
+    }
     const messages = [
       {
         id: randomUUID(),
         role: "user",
-        content: [{ type: "text", text: userPrompt }],
+        content: userContent,
         source: { kind: "user" }
       }
     ];
@@ -1053,6 +1222,10 @@ export function createVoiceAgent({
           signal.addEventListener("abort", onParentAbort, { once: true });
           const timer = setTimeout(() => stepAbort.abort(new Error("step timeout")), stepTimeoutMs);
           try {
+            const elevateEffort = Boolean(
+              visionState.consecutiveStuck >= 1 || looksLikeFormOrMedicalScreen(visionState.lastObs)
+            );
+            const stepEffort = resolveStepReasoningEffort(route, elevateEffort);
             const stream = llm.stream({
               provider: route.provider,
               model: route.model,
@@ -1061,7 +1234,7 @@ export function createVoiceAgent({
               tools: FAST_PHONE_TOOLS,
               messages,
               maxTokens: 2048,
-              ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
+              ...(stepEffort ? { reasoningEffort: stepEffort } : {}),
               signal: stepAbort.signal
             });
             assembled = await assembleLlmStream(stream, stepAbort.signal);
@@ -1149,7 +1322,11 @@ export function createVoiceAgent({
               result: { error: String(err?.message || err) }
             };
           }
-          const obs = outcome.result?.observation ?? (call.name === "phone_observe" ? outcome.result : null);
+          const obs = outcome.result?.observation ?? (
+            (call.name === "phone_observe" || (call.name === "phone_wait" && Array.isArray(outcome.result?.nodes)))
+              ? outcome.result
+              : null
+          );
           task.trace.push({
             step,
             llmMs,

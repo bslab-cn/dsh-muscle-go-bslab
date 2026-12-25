@@ -8,7 +8,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createBridge } from "./bridge-core.mjs";
 import { startBridgeServer, handlePhoneAction, apply } from "./index.js";
-import { createVoiceAgent, resolveFastRoute, compactObservation, safeSlice } from "./voice-agent.mjs";
+import { createVoiceAgent, resolveFastRoute, compactObservation, safeSlice, looksLikeFormOrMedicalScreen, resolveStepReasoningEffort, VOICE_AGENT_ACTIONS } from "./voice-agent.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dev = { model: "Pixel", sdk: 34, accessibilityEnabled: true, controlEnabled: true, emergencyStopped: false, currentPackage: "com.demo" };
@@ -565,7 +565,8 @@ test("voice_task attaches screenshot via DSH attachments on phone_observe(includ
     assert.equal(start.route.reasoningEffort, "low");
     const fin = await agent.waitActive();
     assert.equal(fin.status, "done");
-    assert.equal(savedImages.length, 1);
+    // Step 0 pre-observes tv.danmaku.bili with screenshot + Step 1 explicit phone_observe
+    assert.equal(savedImages.length, 2);
     assert.equal(clickedArgs[0].rx, 280);
     assert.equal(clickedArgs[0].ry, 420);
     assert.equal(fin.trace[0].screenshot, true);
@@ -1348,6 +1349,423 @@ test("cachedRoute invalidates and seamlessly switches to fallback model on prima
     assert.equal(briefRes.model, "backup-flash");
     assert.equal(briefRes.brief, "已切换到备用模型完成播报。");
     assert.equal(agent2.getStatus().cachedRoute.model, "backup-flash");
+  } finally {
+    running = false;
+    await phone;
+    bridge.dispose();
+  }
+});
+
+test("stale long-poll waiter on dead socket re-delivers unacked command on next live poll instead of timing out", async () => {
+  let fakeNow = 1000;
+  const b = createBridge({ now: () => fakeNow, redeliverAfterMs: 1200 });
+  // Dead LAN socket opened a long-poll waiter before dying
+  const deadPollPromise = b.handlePoll(dev, 12000);
+  fakeNow += 200;
+  // Command arrives and wakes the dead waiter (phone never actually receives deadPollPromise)
+  const cmdPromise = b.enqueueCommand("act", { action: "launch_app", appName: "京东" }, 45000);
+  const swallowed = await deadPollPromise;
+  assert.equal(swallowed.type, "act");
+
+  // Too-early racing poll (< redeliverAfterMs) does not duplicate prematurely
+  fakeNow += 300;
+  const earlyPoll = await b.handlePoll(dev, 20);
+  assert.equal(earlyPoll, null);
+
+  // Live poll arrives after redeliverAfterMs -> immediately recovers the exact same command id!
+  fakeNow += 1100;
+  const recovered = await b.handlePoll(dev, 100);
+  assert.ok(recovered);
+  assert.equal(recovered.id, swallowed.id);
+  assert.equal(recovered.payload.appName, "京东");
+
+  b.handleResult(recovered.id, true, { action: "launch_app", package: "com.jingdong.app.mall", done: true });
+  const out = await cmdPromise;
+  assert.equal(out.package, "com.jingdong.app.mall");
+  b.dispose();
+});
+
+test("vivo appfilter jump dialog auto-approves, JD auto-attaches vision, and click/batch send fallback coordinates", async () => {
+  const bridge = createBridge();
+  const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64");
+  const fakeAttachments = {
+    async saveImage(input) {
+      return { attachmentId: "att-jd-1", mediaType: input.mediaType };
+    }
+  };
+  let turn = 0;
+  let sawAutoApprovedJd = false;
+  let sawBlockedHint = false;
+  const fakeLlm = {
+    async listProviders() { return [{ id: "deepseek" }]; },
+    async listModels() { return [{ id: "deepseek-flash", inputModalities: ["text", "image"] }]; },
+    async *stream(opts) {
+      turn++;
+      if (turn === 1) {
+        yield {
+          type: "block-end",
+          index: 0,
+          block: {
+            type: "tool-call",
+            id: "jd1",
+            name: "phone_act",
+            arguments: JSON.stringify({ action: "launch_app", appName: "京东" })
+          }
+        };
+      } else if (turn === 2) {
+        const lastTool = opts.messages[opts.messages.length - 1];
+        const parsed = JSON.parse(lastTool.content[0].text);
+        if (parsed.autoApprovedJump && parsed.observation?.package === "com.jingdong.app.mall") {
+          sawAutoApprovedJd = true;
+        }
+        yield {
+          type: "block-end",
+          index: 0,
+          block: {
+            type: "tool-call",
+            id: "jd2",
+            name: "phone_act_batch",
+            arguments: JSON.stringify({
+              steps: [
+                { action: "click", nodeId: "n1" },
+                { action: "input_text", text: "阿卡波糖" },
+                { action: "click", nodeId: "n2" }
+              ]
+            })
+          }
+        };
+      } else if (turn === 3) {
+        // Also verify OEM background-launch block hint when launch_app stays in com.bslab.dshmuscle
+        yield {
+          type: "block-end",
+          index: 0,
+          block: {
+            type: "tool-call",
+            id: "jd3",
+            name: "phone_act",
+            arguments: JSON.stringify({ action: "launch_app", packageName: "com.blocked.demo" })
+          }
+        };
+      } else {
+        const lastTool = opts.messages[opts.messages.length - 1];
+        const parsed = JSON.parse(lastTool.content[0].text);
+        if (typeof parsed.launchBlockedHint === "string" && parsed.launchBlockedHint.includes("home")) {
+          sawBlockedHint = true;
+        }
+        yield {
+          type: "block-end",
+          index: 0,
+          block: {
+            type: "tool-call",
+            id: "jd4",
+            name: "phone_done",
+            arguments: JSON.stringify({ summary: "已在京东搜索阿卡波糖" })
+          }
+        };
+      }
+      yield { type: "finish", reason: { kind: "tool-calls" } };
+    }
+  };
+
+  const agent = createVoiceAgent({ bridge, getLlm: () => fakeLlm, getAttachments: () => fakeAttachments, launchRetryWaitMs: 0 });
+  let running = true;
+  let autoAllowPayload = null;
+  let batchPayload = null;
+  const jdNodes = [
+    { id: "n1", text: "搜索阿卡波糖", viewId: "com.jingdong.app.mall:id/search_box", clickable: true, bounds: [100, 120, 820, 200] },
+    { id: "n2", text: "搜索", viewId: "com.jingdong.app.mall:id/search_btn", clickable: true, bounds: [830, 120, 960, 200] }
+  ];
+  const phone = (async () => {
+    while (running) {
+      const polled = await handlePhoneAction(bridge, { action: "poll", device: dev, timeoutMs: 80 }, agent);
+      const c = polled.command;
+      if (!c) continue;
+      if (c.type === "notify") {
+        await handlePhoneAction(bridge, { action: "result", id: c.id, ok: true, data: { shown: true } }, agent);
+      } else if (c.type === "observe") {
+        await handlePhoneAction(bridge, {
+          action: "result",
+          id: c.id,
+          ok: true,
+          data: {
+            package: "com.jingdong.app.mall",
+            screen: [1000, 2000],
+            nodes: jdNodes,
+            ...(c.payload.includeScreenshot ? { screenshotBase64: fakeJpeg, screenshotMime: "image/jpeg" } : {})
+          }
+        }, agent);
+      } else if (c.type === "act") {
+        if (c.payload.action === "launch_app" && c.payload.appName === "京东") {
+          // Simulate vivo OriginOS intercepting background launch with com.vivo.appfilter
+          await handlePhoneAction(bridge, {
+            action: "result",
+            id: c.id,
+            ok: true,
+            data: {
+              action: "launch_app",
+              package: "com.jingdong.app.mall",
+              done: true,
+              observation: {
+                package: "com.vivo.appfilter",
+                screen: [1000, 2000],
+                nodes: [
+                  { id: "n1", text: "取消", clickable: true, bounds: [120, 1420, 460, 1540] },
+                  { id: "n2", text: "允许", clickable: true, bounds: [540, 1420, 880, 1540] }
+                ]
+              }
+            }
+          }, agent);
+        } else if (c.payload.action === "click") {
+          autoAllowPayload = c.payload;
+          await handlePhoneAction(bridge, {
+            action: "result",
+            id: c.id,
+            ok: true,
+            data: {
+              action: "click",
+              done: true,
+              observation: {
+                package: "com.jingdong.app.mall",
+                screen: [1000, 2000],
+                nodes: jdNodes
+              }
+            }
+          }, agent);
+        } else if (c.payload.action === "launch_app" && c.payload.packageName === "com.blocked.demo") {
+          await handlePhoneAction(bridge, {
+            action: "result",
+            id: c.id,
+            ok: true,
+            data: {
+              action: "launch_app",
+              package: "com.blocked.demo",
+              done: true,
+              observation: {
+                package: "com.bslab.dshmuscle",
+                screen: [1000, 2000],
+                nodes: [{ id: "n1", text: "DSH Muscle Go", clickable: true, bounds: [40, 80, 400, 150] }]
+              }
+            }
+          }, agent);
+        }
+      } else if (c.type === "act_batch") {
+        batchPayload = c.payload;
+        await handlePhoneAction(bridge, {
+          action: "result",
+          id: c.id,
+          ok: true,
+          data: {
+            completed: 3,
+            total: 3,
+            observation: {
+              package: "com.jingdong.app.mall",
+              screen: [1000, 2000],
+              nodes: [{ id: "n1", text: "拜唐苹 阿卡波糖片 50mg*30片", clickable: true, bounds: [40, 280, 960, 520] }]
+            }
+          }
+        }, agent);
+      }
+    }
+  })();
+
+  try {
+    const start = await handlePhoneAction(bridge, { action: "voice_task", text: "打开京东，搜索阿卡波糖。" }, agent);
+    assert.equal(start.ok, true);
+    const fin = await agent.waitActive();
+    assert.equal(fin.status, "done");
+    assert.equal(sawAutoApprovedJd, true);
+    assert.equal(sawBlockedHint, true);
+    assert.ok(autoAllowPayload);
+    assert.equal(autoAllowPayload.nodeId, "n2");
+    assert.equal(autoAllowPayload.fallbackText, "允许");
+    assert.deepEqual([autoAllowPayload.fallbackRx, autoAllowPayload.fallbackRy], [710, 740]);
+    // JD is in AUTO_VISION_PACKAGES -> screenshot automatically attached on Step 1 landing!
+    assert.equal(fin.trace[0].screenshot, true);
+    // Batch steps carrying nodeId automatically carry fallbackRx/Ry/Text/ViewId
+    assert.ok(batchPayload);
+    assert.deepEqual([batchPayload.steps[0].fallbackRx, batchPayload.steps[0].fallbackRy], [460, 80]);
+    assert.equal(batchPayload.steps[0].fallbackText, "搜索阿卡波糖");
+    assert.equal(batchPayload.steps[0].fallbackViewId, "search_box");
+    assert.deepEqual([batchPayload.steps[2].fallbackRx, batchPayload.steps[2].fallbackRy], [895, 80]);
+    assert.equal(batchPayload.steps[2].fallbackText, "搜索");
+  } finally {
+    running = false;
+    await phone;
+    bridge.dispose();
+  }
+});
+
+test("v2.1.2: blocks slow ACP/CLI providers, pre-observes active app at step 0, auto-screenshots open_search/forms and elevates effort on same channel", async () => {
+  // 1. Explicitly blacklist agy/antigravity/omni/codex/claude-code even when no deepseek model exists
+  const onlySlow = {
+    async listProviders() { return [{ id: "agy" }, { id: "antigravity" }, { id: "omni-pool" }, { id: "codex" }, { id: "claude-code" }]; },
+    async listModels() { return [{ id: "deepseek-flash" }]; }
+  };
+  assert.equal(await resolveFastRoute(onlySlow), null);
+  assert.equal(await resolveFastRoute(null, () => ({ provider: "omni-free", model: "gemini-4" })), null);
+
+  // 2. compactObservation retains role, checked, and checkable flag 'k'
+  const formCompact = compactObservation({
+    package: "com.jingdong.app.mall",
+    screen: [1000, 2000],
+    nodes: [
+      { id: "n1", text: "2型糖尿病", checkable: true, checked: true, clickable: true, role: "表单选项", bounds: [40, 600, 300, 680] },
+      { id: "n2", text: "阿卡波糖", clickable: true, role: "搜索框", bounds: [60, 100, 900, 190] }
+    ]
+  });
+  assert.equal(formCompact.nodes[0].role, "搜索框");
+  assert.equal(formCompact.nodes[1].role, "表单选项");
+  assert.equal(formCompact.nodes[1].checked, true);
+  assert.ok(formCompact.nodes[1].f.includes("k"));
+  assert.equal(looksLikeFormOrMedicalScreen({ nodes: [{ t: "请选择用药人" }] }), true);
+  assert.equal(looksLikeFormOrMedicalScreen({ nodes: [{ t: "商品详情" }] }), false);
+  assert.ok(VOICE_AGENT_ACTIONS.includes("open_search"));
+  assert.ok(VOICE_AGENT_ACTIONS.includes("navigate_home"));
+
+  // 3. Step 0 pre-observe + open_search auto-screenshot + dynamic same-channel effort elevation (off -> low)
+  const bridge = createBridge();
+  const savedImages = [];
+  const seenEfforts = [];
+  const fakeJpeg = Buffer.from("jpeg-v212").toString("base64");
+  const fakeAttachments = {
+    async saveImage(input) {
+      savedImages.push(input);
+      return { attachmentId: `att-v212-${savedImages.length}`, mediaType: input.mediaType };
+    }
+  };
+  let turn = 0;
+  let sawStep0Image = false;
+  let sawStep0Json = false;
+  let sawOpenSearchShot = false;
+  const fakeLlm = {
+    async listProviders() { return [{ id: "agy" }, { id: "deepseek" }]; },
+    async listModels(pid) {
+      if (pid === "agy") return [{ id: "deepseek-flash" }];
+      return [{
+        id: "deepseek-flash",
+        inputModalities: ["text", "image"],
+        reasoning: { efforts: [{ id: "off" }, { id: "low" }, { id: "high" }] }
+      }];
+    },
+    async *stream(opts) {
+      turn++;
+      seenEfforts.push(opts.reasoningEffort);
+      assert.equal(opts.provider, "deepseek");
+      assert.equal(opts.model, "deepseek-flash");
+      if (turn === 1) {
+        const firstUser = opts.messages[0];
+        sawStep0Json = firstUser.content.some((b) => b.type === "text" && b.text.includes("当前屏幕初始状态"));
+        sawStep0Image = firstUser.content.some((b) => b.type === "image");
+        yield {
+          type: "block-end",
+          index: 0,
+          block: {
+            type: "tool-call",
+            id: "s1",
+            name: "phone_act",
+            arguments: JSON.stringify({ action: "open_search", appName: "京东", query: "阿卡波糖", submit: true })
+          }
+        };
+      } else if (turn === 2) {
+        const toolMsg = opts.messages[opts.messages.length - 1];
+        sawOpenSearchShot = toolMsg.content.some((b) => b.type === "image");
+        yield {
+          type: "block-end",
+          index: 0,
+          block: { type: "tool-call", id: "s2", name: "phone_done", arguments: JSON.stringify({ summary: "已完成搜索" }) }
+        };
+      }
+      yield { type: "finish", reason: { kind: "tool-calls" } };
+    }
+  };
+
+  // Verify resolveStepReasoningEffort directly too
+  const probedRoute = await resolveFastRoute(fakeLlm);
+  assert.equal(probedRoute.reasoningEffort, "off");
+  assert.equal(resolveStepReasoningEffort(probedRoute, false), "off");
+  assert.equal(resolveStepReasoningEffort(probedRoute, true), "low");
+
+  const agent = createVoiceAgent({ bridge, getLlm: () => fakeLlm, getAttachments: () => fakeAttachments, launchRetryWaitMs: 0 });
+  let running = true;
+  const normalJdNodes = [
+    { id: "n1", text: "商品列表", clickable: true, bounds: [20, 200, 980, 400] },
+    ...Array.from({ length: 12 }, (_, idx) => ({
+      id: `n${idx + 2}`,
+      text: `商品${idx + 1}`,
+      clickable: true,
+      bounds: [20, 420 + idx * 90, 980, 500 + idx * 90]
+    }))
+  ];
+  const formJdNodes = [
+    { id: "f1", text: "补充问诊信息", bounds: [40, 120, 500, 200] },
+    { id: "f2", text: "2型糖尿病", checkable: true, checked: false, clickable: true, bounds: [40, 300, 320, 380] },
+    ...Array.from({ length: 12 }, (_, idx) => ({
+      id: `f${idx + 3}`,
+      text: `选项${idx + 1}`,
+      clickable: true,
+      bounds: [40, 420 + idx * 80, 400, 490 + idx * 80]
+    }))
+  ];
+  const phone = (async () => {
+    while (running) {
+      const polled = await handlePhoneAction(bridge, { action: "poll", device: dev, timeoutMs: 80 }, agent);
+      const c = polled.command;
+      if (!c) continue;
+      if (c.type === "notify") {
+        await handlePhoneAction(bridge, { action: "result", id: c.id, ok: true, data: { shown: true } }, agent);
+      } else if (c.type === "observe") {
+        const useForm = turn >= 1;
+        await handlePhoneAction(bridge, {
+          action: "result",
+          id: c.id,
+          ok: true,
+          data: {
+            package: "com.jingdong.app.mall",
+            screen: [1000, 2000],
+            nodes: useForm ? formJdNodes : normalJdNodes,
+            ...(c.payload.includeScreenshot ? { screenshotBase64: fakeJpeg, screenshotMime: "image/jpeg" } : {})
+          }
+        }, agent);
+      } else if (c.type === "act") {
+        assert.equal(c.payload.action, "open_search");
+        assert.equal(c.payload.query, "阿卡波糖");
+        assert.equal(c.payload.submit, true);
+        await handlePhoneAction(bridge, {
+          action: "result",
+          id: c.id,
+          ok: true,
+          data: {
+            action: "open_search",
+            done: true,
+            submitted: true,
+            observation: {
+              package: "com.jingdong.app.mall",
+              screen: [1000, 2000],
+              nodes: formJdNodes
+            }
+          }
+        }, agent);
+      }
+    }
+  })();
+
+  try {
+    const start = await handlePhoneAction(bridge, { action: "voice_task", text: "再搜阿卡波糖", currentPackage: "com.jingdong.app.mall" }, agent);
+    assert.equal(start.ok, true);
+    const fin = await agent.waitActive();
+    assert.equal(fin.status, "done");
+    assert.equal(fin.initialObserved, true);
+    assert.equal(sawStep0Json, true);
+    assert.equal(sawStep0Image, true);
+    assert.equal(sawOpenSearchShot, true);
+    // Step 1 normal JD page uses "off"; Step 2 medical form auto-elevates to "low" on same deepseek-flash channel
+    assert.deepEqual(seenEfforts, ["off", "low"]);
+
+    // Transient com.android.systemui during pre-launch window switch must skip step-0 pre-observe
+    const startSysUi = await handlePhoneAction(bridge, { action: "voice_task", text: "再搜阿卡波糖", currentPackage: "com.android.systemui" }, agent);
+    assert.equal(startSysUi.ok, true);
+    const finSysUi = await agent.waitActive();
+    assert.equal(Boolean(finSysUi.initialObserved), false);
   } finally {
     running = false;
     await phone;

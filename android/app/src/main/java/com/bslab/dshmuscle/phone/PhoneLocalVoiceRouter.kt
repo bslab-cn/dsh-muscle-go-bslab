@@ -78,6 +78,7 @@ object PhoneLocalVoiceRouter {
     )
 
     private val LAUNCH_REGEX = Regex("^(?:帮我|请|给我)?(?:打开|启动)(?:我的|一下)?(.+)$")
+    private val COMPOUND_PRELAUNCH_REGEX = Regex("^(?:帮我|请|给我)?(?:打开|启动|去|上|进|进入|用|在)(?:我的|一下)?(.+)$")
 
     private val CLAUSE_MARKERS = listOf(
         "给", "帮", "查", "发", "搜", "点", "买", "看", "问", "说", "找",
@@ -92,14 +93,19 @@ object PhoneLocalVoiceRouter {
         "短信" to null,
         "信息" to null,
         "淘宝" to "com.taobao.taobao",
+        "tb" to "com.taobao.taobao",
         "抖音" to "com.ss.android.ugc.aweme",
         "美团" to "com.sankuai.meituan",
+        "美团外卖" to "com.sankuai.meituan.takeoutnew",
+        "饿了么" to "me.ele",
         "高德地图" to "com.autonavi.minimap",
         "高德" to "com.autonavi.minimap",
         "百度地图" to "com.baidu.BaiduMap",
         "设置" to "com.android.settings",
         "相机" to "com.android.camera",
         "小红书" to "com.xingin.xhs",
+        "xhs" to "com.xingin.xhs",
+        "微博" to "com.sina.weibo",
         "哔哩哔哩" to "tv.danmaku.bili",
         "b站" to "tv.danmaku.bili",
         "qq" to "com.tencent.mobileqq",
@@ -108,10 +114,26 @@ object PhoneLocalVoiceRouter {
         "企业微信" to "com.tencent.wework",
         "企微" to "com.tencent.wework",
         "京东" to "com.jingdong.app.mall",
+        "jd" to "com.jingdong.app.mall",
         "拼多多" to "com.xunmeng.pinduoduo",
+        "pdd" to "com.xunmeng.pinduoduo",
+        "东方财富" to "com.eastmoney.android.berlin",
+        "雪球" to "com.xueqiu.android",
+        "wps" to "cn.wps.moffice_eng",
         "网易云音乐" to "com.netease.cloudmusic",
+        "网易云" to "com.netease.cloudmusic",
         "酷狗" to "com.kugou.android",
         "浏览器" to null,
+    )
+
+    private val SORTED_KNOWN_APP_ENTRIES = APP_PACKAGE_MAP.entries.sortedByDescending { it.key.length }
+
+    private val CLOSE_OR_NEGATIVE_TAIL_REGEX = Regex("^(?:并|然后|再)?(?:关掉|关闭|退出|划掉|卸载|删除)")
+    private val EXPLICIT_COMPOUND_SPLIT_REGEX = Regex("^([^，,、；;\\s]{2,8})[，,、；;\\s]+(.+)$")
+    private val SYSTEM_TOGGLE_NOUNS = setOf(
+        "蓝牙", "wifi", "wlan", "无线网", "热点", "个人热点", "飞行模式",
+        "静音", "勿扰", "勿扰模式", "定位", "gps", "手电筒", "闪光灯",
+        "夜间模式", "深色模式", "自动旋转", "录屏", "权限", "通知", "开关",
     )
 
     fun match(spokenText: String, foregroundPackage: String? = null): LocalVoiceAction? {
@@ -143,5 +165,46 @@ object PhoneLocalVoiceRouter {
         } else {
             null
         }
+    }
+
+    /**
+     * 复合口述指令的端侧预拉起提取（如「打开京东，搜索阿卡波糖」「打开JD搜阿卡波糖」「打开微信给张三发消息」）：
+     * - 仅当 match() 返回 null（即含后续复合动作）时生效；
+     * - 松开悬浮球瞬间先在手机本地趁手势窗口秒拉起目标应用，既消除国产 ROM 后台切应用拦截，又省掉电脑端第 1 轮 LLM 往返；
+     * - 完整复合指令与切换后的前台包名仍照常派发给电脑端 AI 接续执行搜索/点按。
+     */
+    fun extractCompoundPreLaunch(spokenText: String, foregroundPackage: String? = null): LocalVoiceAction.LaunchApp? {
+        val text = spokenText.trim().trimEnd { it in TRAILING_PUNCTUATION }.trim()
+        if (text.isEmpty() || match(text, foregroundPackage) != null) return null
+        val compoundMatch = COMPOUND_PRELAUNCH_REGEX.matchEntire(text) ?: return null
+        val compoundRest = compoundMatch.groupValues[1].trim()
+        if (compoundRest.length >= 3) {
+            for ((key, pkg) in SORTED_KNOWN_APP_ENTRIES) {
+                if (!compoundRest.startsWith(key, ignoreCase = true) || compoundRest.length <= key.length) continue
+                val lastKeyChar = key.last()
+                val nextChar = compoundRest[key.length]
+                if (lastKeyChar.code < 128 && lastKeyChar.isLetterOrDigit() && nextChar.code < 128 && nextChar.isLetterOrDigit()) {
+                    continue
+                }
+                val tail = compoundRest.substring(key.length).trimStart { it in "，,、；; \t" }
+                if (tail.isEmpty() || CLOSE_OR_NEGATIVE_TAIL_REGEX.containsMatchIn(tail)) return null
+                if (!pkg.isNullOrBlank() && pkg == foregroundPackage) return null
+                val displayApp = compoundRest.substring(0, key.length)
+                return LocalVoiceAction.LaunchApp(displayApp, pkg)
+            }
+        }
+
+        val launchMatch = LAUNCH_REGEX.matchEntire(text) ?: return null
+        val rest = launchMatch.groupValues[1].trim()
+        if (rest.length < 3) return null
+
+        val split = EXPLICIT_COMPOUND_SPLIT_REGEX.matchEntire(rest) ?: return null
+        val candidate = split.groupValues[1].trim()
+        val tail = split.groupValues[2].trim()
+        if (candidate.isEmpty() || tail.isEmpty()) return null
+        if (candidate.lowercase() in SYSTEM_TOGGLE_NOUNS) return null
+        if (CLAUSE_MARKERS.any { candidate.contains(it) }) return null
+        if (CLOSE_OR_NEGATIVE_TAIL_REGEX.containsMatchIn(tail)) return null
+        return LocalVoiceAction.LaunchApp(candidate, null)
     }
 }

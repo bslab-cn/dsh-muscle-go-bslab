@@ -28,8 +28,10 @@ function pickDevice(device) {
 export function createBridge(options = {}) {
   const now = options.now ?? (() => Date.now());
   const onlineWindowMs = options.onlineWindowMs ?? ONLINE_WINDOW_MS;
+  const redeliverAfterMs = options.redeliverAfterMs ?? 2800;
+  const maxDeliveries = options.maxDeliveries ?? 4;
   const queue = []; // commands waiting to be picked up: { id, type, payload }
-  const pending = new Map(); // id -> { cmd, resolve, reject, timer }
+  const pending = new Map(); // id -> { cmd, resolve, reject, timer, dispatchedAt, deliveries }
   let waiter = null; // single active long-poll: { resolve, timer }
   let lastPollAt = 0;
   let device = {};
@@ -46,13 +48,44 @@ export function createBridge(options = {}) {
     w.resolve(value);
   }
 
-  function takeNext() {
+  function markDispatched(cmd) {
+    if (!cmd || !cmd.id) return cmd;
+    const p = pending.get(cmd.id);
+    if (p) {
+      p.dispatchedAt = now();
+      p.deliveries = (p.deliveries || 0) + 1;
+    }
+    return cmd;
+  }
+
+  function takeRedeliverable() {
+    const t = now();
+    for (const p of pending.values()) {
+      if (
+        p.dispatchedAt > 0 &&
+        !chunkBuffers.has(p.cmd.id) &&
+        t - p.dispatchedAt >= redeliverAfterMs &&
+        (p.deliveries || 0) < maxDeliveries
+      ) {
+        p.dispatchedAt = t;
+        p.deliveries = (p.deliveries || 0) + 1;
+        return p.cmd;
+      }
+    }
+    return null;
+  }
+
+  function takeNext(allowRedeliver = false) {
     if (stopNoticePending) {
       stopNoticePending = false;
       return { id: `stop-${randomUUID()}`, type: "emergency_stop", payload: { reason: emergencyReason } };
     }
+    if (allowRedeliver) {
+      const redelivered = takeRedeliverable();
+      if (redelivered) return redelivered;
+    }
     const cmd = queue.shift();
-    return cmd ?? null;
+    return cmd ? markDispatched(cmd) : null;
   }
 
   function updateDevice(info) {
@@ -104,16 +137,16 @@ export function createBridge(options = {}) {
           if (qi >= 0) queue.splice(qi, 1);
           reject(new BridgeError(`command ${type} timed out after ${ms}ms`, "timeout"));
         }, ms);
-        pending.set(id, { cmd, resolve, reject, timer });
+        pending.set(id, { cmd, resolve, reject, timer, dispatchedAt: 0, deliveries: 0 });
         queue.push(cmd);
-        if (waiter) wake(takeNext());
+        if (waiter) wake(takeNext(false));
       });
     },
 
     /** Long poll: resolves with a command, or null after min(timeoutMs, 15000). */
     handlePoll(deviceInfo, timeoutMs = MAX_POLL_MS) {
       updateDevice(deviceInfo);
-      const immediate = takeNext();
+      const immediate = takeNext(true);
       if (immediate) return Promise.resolve(immediate);
       const ms = Math.max(0, Math.min(Number.isFinite(timeoutMs) ? timeoutMs : MAX_POLL_MS, MAX_POLL_MS));
       wake(null); // a newer poll supersedes an older one

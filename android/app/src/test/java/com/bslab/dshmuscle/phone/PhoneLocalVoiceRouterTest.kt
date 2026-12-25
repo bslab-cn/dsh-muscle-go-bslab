@@ -68,6 +68,14 @@ class PhoneLocalVoiceRouterTest {
             PhoneLocalVoiceRouter.match("给我打开高德"),
         )
         assertEquals(
+            LocalVoiceAction.LaunchApp("JD", "com.jingdong.app.mall"),
+            PhoneLocalVoiceRouter.match("打开JD"),
+        )
+        assertEquals(
+            LocalVoiceAction.LaunchApp("pdd", "com.xunmeng.pinduoduo"),
+            PhoneLocalVoiceRouter.match("打开pdd。"),
+        )
+        assertEquals(
             LocalVoiceAction.LaunchApp("浏览器", null),
             PhoneLocalVoiceRouter.match("打开浏览器"),
         )
@@ -95,5 +103,60 @@ class PhoneLocalVoiceRouterTest {
         assertNull(PhoneLocalVoiceRouter.match("打开同花顺把第一只打开"))
         assertNull(PhoneLocalVoiceRouter.match("打开微信并关掉"))
         assertNull(PhoneLocalVoiceRouter.match("   。！？  "))
+    }
+
+    @Test fun compoundPreLaunchExtractsLeadingAppSafely() {
+        assertEquals(
+            LocalVoiceAction.LaunchApp("京东", "com.jingdong.app.mall"),
+            PhoneLocalVoiceRouter.extractCompoundPreLaunch("打开京东，搜索阿卡波糖。"),
+        )
+        assertEquals(
+            LocalVoiceAction.LaunchApp("jd", "com.jingdong.app.mall"),
+            PhoneLocalVoiceRouter.extractCompoundPreLaunch("打开 jd 搜索阿卡波糖"),
+        )
+        assertEquals(
+            LocalVoiceAction.LaunchApp("JD", "com.jingdong.app.mall"),
+            PhoneLocalVoiceRouter.extractCompoundPreLaunch("帮我打开JD搜阿卡波糖"),
+        )
+        assertEquals(
+            LocalVoiceAction.LaunchApp("微信", "com.tencent.mm"),
+            PhoneLocalVoiceRouter.extractCompoundPreLaunch("打开微信给张三发消息"),
+        )
+        assertEquals(
+            LocalVoiceAction.LaunchApp("企业微信", "com.tencent.wework"),
+            PhoneLocalVoiceRouter.extractCompoundPreLaunch("打开企业微信看打卡"),
+        )
+        assertEquals(
+            LocalVoiceAction.LaunchApp("知乎", null),
+            PhoneLocalVoiceRouter.extractCompoundPreLaunch("打开知乎，搜索阿卡波糖"),
+        )
+
+        // Already in target foreground app -> skip redundant pre-launch
+        assertNull(PhoneLocalVoiceRouter.extractCompoundPreLaunch("打开京东，搜索阿卡波糖", "com.jingdong.app.mall"))
+        // Pure single launch is handled by match(), not extractCompoundPreLaunch
+        assertNull(PhoneLocalVoiceRouter.extractCompoundPreLaunch("打开京东"))
+        // Negative/close tail or system toggle or ASCII non-boundary -> null
+        assertNull(PhoneLocalVoiceRouter.extractCompoundPreLaunch("打开微信并关掉"))
+        assertNull(PhoneLocalVoiceRouter.extractCompoundPreLaunch("打开蓝牙，连接耳机"))
+        assertNull(PhoneLocalVoiceRouter.extractCompoundPreLaunch("打开JDX搜东西"))
+
+        // Extended colloquial prefixes for known apps
+        assertEquals(
+            LocalVoiceAction.LaunchApp("京东", "com.jingdong.app.mall"),
+            PhoneLocalVoiceRouter.extractCompoundPreLaunch("去京东找 OPPO Mini Pad"),
+        )
+        assertEquals(
+            LocalVoiceAction.LaunchApp("淘宝", "com.taobao.taobao"),
+            PhoneLocalVoiceRouter.extractCompoundPreLaunch("上淘宝搜耳机"),
+        )
+        assertEquals(
+            LocalVoiceAction.LaunchApp("美团", "com.sankuai.meituan"),
+            PhoneLocalVoiceRouter.extractCompoundPreLaunch("用美团点外卖"),
+        )
+        // Already in JD -> do not pre-launch redundantly
+        assertNull(PhoneLocalVoiceRouter.extractCompoundPreLaunch("在京东再买一遍阿卡波糖", "com.jingdong.app.mall"))
+        // Unknown phrase with non-open prefix must not trigger unknown pre-launch
+        assertNull(PhoneLocalVoiceRouter.extractCompoundPreLaunch("在家里，喝杯水"))
+        assertNull(PhoneLocalVoiceRouter.extractCompoundPreLaunch("去超市，买牛奶"))
     }
 }

@@ -7,12 +7,16 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import android.os.SystemClock
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,6 +57,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +76,7 @@ import com.bslab.dshmuscle.data.formatDurationMs
 import com.bslab.dshmuscle.data.formatSpeed
 import com.bslab.dshmuscle.data.isAudioFileName
 import com.bslab.dshmuscle.data.isVideoFileName
+import com.bslab.dshmuscle.data.stripLeadingRecommendedTag
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -83,6 +90,7 @@ fun ChatRow(
     item: ChatItem,
     conciseMode: Boolean = false,
     speakingKey: String? = null,
+    fullQuoteText: String? = null,
     onCopied: () -> Unit = {},
     onQuote: (String) -> Unit = {},
     onQuoteSelection: (String) -> Unit = {},
@@ -106,6 +114,7 @@ fun ChatRow(
                 interrupted = item.interrupted,
                 speaking = speakingKey == item.key,
                 telemetry = if (conciseMode) null else item.telemetry,
+                fullQuoteText = fullQuoteText?.ifBlank { visibleText } ?: visibleText,
                 onCopied = onCopied,
                 onQuote = onQuote,
                 onQuoteSelection = onQuoteSelection,
@@ -176,7 +185,7 @@ private fun UserBubble(item: ChatItem.User, onCopied: () -> Unit, onQuote: (Stri
         Box {
             Column(
                 Modifier
-                    .widthIn(max = 320.dp)
+                    .widthIn(max = LocalWindowLayout.current.userBubbleMaxWidthDp.dp)
                     .alpha(if (item.pending) 0.6f else 1f)
                     .clip(BubbleUser)
                     .background(p.userBubble.copy(alpha = glass.userBubbleAlpha))
@@ -259,6 +268,7 @@ private fun AssistantBubble(
     streamStartedAtMs: Long = 0L,
     streamFirstTokenAtMs: Long? = null,
     streamEstTokens: Int = 0,
+    fullQuoteText: String = text,
     onCopied: () -> Unit = {},
     onQuote: (String) -> Unit = {},
     onQuoteSelection: (String) -> Unit = {},
@@ -274,7 +284,13 @@ private fun AssistantBubble(
     val clipboard = LocalClipboardManager.current
     // 选字期间固定流式正文快照，避免文本增长/重排让选区错位；结束后恢复最新文本。
     val latestText by rememberUpdatedState(text)
+    val latestFullQuote by rememberUpdatedState(fullQuoteText)
+    val latestOnQuote by rememberUpdatedState(onQuote)
     var frozenText by remember { mutableStateOf<String?>(null) }
+    var bubbleSelectionHold by remember { mutableStateOf(false) }
+    var reasoningHold by remember { mutableStateOf(false) }
+    val anyHoldNow by rememberUpdatedState(bubbleSelectionHold || reasoningHold)
+    var childHandledAtMs by remember { mutableLongStateOf(0L) }
     val shownText = if (streaming) frozenText ?: text else text
     // Pure reasoning block (streaming or completed): render directly as a clean single scrolling box without double borders.
     if (text.isBlank() && reasoning.isNotBlank() && !interrupted) {
@@ -284,6 +300,10 @@ private fun AssistantBubble(
             streamStartedAtMs = streamStartedAtMs,
             streamFirstTokenAtMs = streamFirstTokenAtMs,
             streamEstTokens = streamEstTokens,
+            onCopied = onCopied,
+            onQuote = if (!streaming) { raw -> onQuote(fullQuoteText.ifBlank { raw }) } else null,
+            onQuoteSelection = onQuoteSelection,
+            onHoldChange = onSelectionHold,
             onTranslateReasoning = onTranslateReasoning,
         )
         return
@@ -298,6 +318,36 @@ private fun AssistantBubble(
                 else it.border(1.dp, glass.glassBorderBrush(p), BubbleBot)
             }
             .let { if (!streaming) it.animateContentSize() else it }
+            .let { mod ->
+                if (!streaming && fullQuoteText.isNotBlank()) {
+                    mod.pointerInput(fullQuoteText) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Main)
+                            val timeout = viewConfiguration.longPressTimeoutMillis + 60L
+                            val slop = viewConfiguration.touchSlop
+                            val ended = withTimeoutOrNull(timeout) {
+                                var done = false
+                                while (!done) {
+                                    val c = awaitPointerEvent(PointerEventPass.Main).changes.firstOrNull { it.id == down.id }
+                                    when {
+                                        c == null -> done = true
+                                        !c.pressed -> done = true
+                                        c.isConsumed -> done = true
+                                        (c.position - down.position).getDistance() > slop -> done = true
+                                    }
+                                }
+                                true
+                            }
+                            if (ended == null && !anyHoldNow && childHandledAtMs < down.uptimeMillis) {
+                                haptics?.click()
+                                latestOnQuote(latestFullQuote)
+                            }
+                        }
+                    }
+                } else {
+                    mod
+                }
+            }
             .padding(11.dp),
     ) {
         if (reasoning.isNotBlank()) {
@@ -307,6 +357,16 @@ private fun AssistantBubble(
                 streamStartedAtMs = streamStartedAtMs,
                 streamFirstTokenAtMs = streamFirstTokenAtMs,
                 streamEstTokens = streamEstTokens,
+                onCopied = onCopied,
+                onQuote = if (!streaming) { raw ->
+                    childHandledAtMs = SystemClock.uptimeMillis()
+                    onQuote(fullQuoteText.ifBlank { raw })
+                } else null,
+                onQuoteSelection = onQuoteSelection,
+                onHoldChange = { holding ->
+                    reasoningHold = holding
+                    onSelectionHold(holding || bubbleSelectionHold)
+                },
                 onTranslateReasoning = onTranslateReasoning,
             )
             if (text.isNotEmpty()) Spacer(Modifier.height(10.dp))
@@ -323,9 +383,16 @@ private fun AssistantBubble(
                         onCopied = onCopied,
                         onQuoteSelection = onQuoteSelection,
                         onHoldChange = { holding ->
+                            bubbleSelectionHold = holding
                             frozenText = if (holding && streaming) latestText else null
-                            onSelectionHold(holding)
+                            onSelectionHold(holding || reasoningHold)
                         },
+                        onUnhandledLongPress = if (!streaming && fullQuoteText.isNotBlank()) {
+                            {
+                                childHandledAtMs = SystemClock.uptimeMillis()
+                                onQuote(fullQuoteText)
+                            }
+                        } else null,
                         content = content,
                     )
                 },
@@ -377,7 +444,7 @@ private fun AssistantBubble(
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { onQuote(text) }
+                        .clickable { onQuote(fullQuoteText.ifBlank { text }) }
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -703,6 +770,7 @@ private fun Cursor() {
     Box(Modifier.size(width = 8.dp, height = 14.dp).alpha(a).clip(RoundedCornerShape(2.dp)).background(p.accent))
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ReasoningBox(
     text: String,
@@ -711,6 +779,10 @@ fun ReasoningBox(
     streamStartedAtMs: Long = 0L,
     streamFirstTokenAtMs: Long? = null,
     streamEstTokens: Int = 0,
+    onCopied: () -> Unit = {},
+    onQuote: ((String) -> Unit)? = null,
+    onQuoteSelection: ((String) -> Unit)? = null,
+    onHoldChange: (Boolean) -> Unit = {},
     onTranslateReasoning: (suspend (String) -> String?)? = null,
 ) {
     val p = LocalPalette.current
@@ -721,6 +793,7 @@ fun ReasoningBox(
     var showTranslated by remember(text) { mutableStateOf(false) }
     var translating by remember(text) { mutableStateOf(false) }
     var translateError by remember(text) { mutableStateOf<String?>(null) }
+    val shownReasoningText = if (showTranslated && !translated.isNullOrBlank()) translated.orEmpty() else text
     val showBody = live || open
     val scroll = rememberScrollState()
     LaunchedEffect(text.length, live, showBody) {
@@ -740,7 +813,15 @@ fun ReasoningBox(
         Row(
             Modifier
                 .fillMaxWidth()
-                .clickable { haptics?.tick(); open = !open },
+                .combinedClickable(
+                    onClick = { haptics?.tick(); open = !open },
+                    onLongClick = if (onQuote != null && text.isNotBlank()) {
+                        {
+                            haptics?.click()
+                            onQuote(shownReasoningText)
+                        }
+                    } else null,
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (live) {
@@ -832,11 +913,30 @@ fun ReasoningBox(
                     .heightIn(max = if (open) 340.dp else 156.dp)
                     .verticalScroll(scroll),
             ) {
-                Text(
-                    if (showTranslated && !translated.isNullOrBlank()) translated.orEmpty() else text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = p.muted,
-                )
+                if (onQuoteSelection != null) {
+                    ReplySelectionHost(
+                        onCopied = onCopied,
+                        onQuoteSelection = onQuoteSelection,
+                        onHoldChange = onHoldChange,
+                        onUnhandledLongPress = if (!live && onQuote != null && shownReasoningText.isNotBlank()) {
+                            { onQuote(shownReasoningText) }
+                        } else null,
+                    ) {
+                        Text(
+                            shownReasoningText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = p.muted,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                } else {
+                    Text(
+                        shownReasoningText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = p.muted,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
     }
@@ -1521,16 +1621,33 @@ fun ApprovalCard(req: HostRequest.Approval, busy: Boolean = false, onAnswer: (Bo
 }
 
 /** Inline clickable choice card for ask_user_question requests: tap to answer directly without extra popups. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun InlineQuestionCard(
     req: HostRequest.Ask,
     onSubmit: (List<Triple<String, List<String>, String?>>) -> Unit,
     onOpenFull: () -> Unit,
     onDecline: () -> Unit,
+    onQuoteSelection: (String) -> Unit = {},
+    onOpenFullQuote: ((String) -> Unit)? = null,
+    onCopied: () -> Unit = {},
 ) {
     val p = LocalPalette.current
+    val haptics = LocalHaptics.current
+    val clipboard = LocalClipboardManager.current
     val singleQuick = req.questions.size == 1 && !req.questions[0].multi
     val picked = remember(req.eventId) { androidx.compose.runtime.mutableStateMapOf<String, List<String>>() }
+    val fullAskText = remember(req) {
+        req.questions.joinToString("\n\n") { q ->
+            buildList {
+                q.question.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                q.options.forEachIndexed { idx, opt ->
+                    val desc = opt.description?.trim().takeIf { !it.isNullOrEmpty() }
+                    add(if (desc != null) "${idx + 1}. ${opt.label}（$desc）" else "${idx + 1}. ${opt.label}")
+                }
+            }.joinToString("\n")
+        }
+    }
 
     Column(
         Modifier
@@ -1570,44 +1687,128 @@ fun InlineQuestionCard(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             req.questions.forEach { q ->
-                Text(q.question, style = MaterialTheme.typography.bodyMedium, color = p.text)
+                var qMenuExpanded by remember(req.eventId, q.id) { mutableStateOf(false) }
+                Box(Modifier.fillMaxWidth()) {
+                    Text(
+                        q.question,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = p.text,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                                onLongClick = {
+                                    haptics?.click()
+                                    qMenuExpanded = true
+                                },
+                            ),
+                    )
+                    DropdownMenu(
+                        expanded = qMenuExpanded,
+                        onDismissRequest = { qMenuExpanded = false },
+                        containerColor = p.cardHigh,
+                    ) {
+                        MenuRow(Icons.quote, "引用此题") {
+                            qMenuExpanded = false
+                            val quote = formatQuestionGroupQuote(
+                                groupTitle = q.question,
+                                notes = emptyList(),
+                                options = q.options.mapIndexed { i, opt -> "${i + 1}" to opt.label },
+                            )
+                            if (quote.isNotEmpty()) onQuoteSelection(quote)
+                        }
+                        if (onOpenFullQuote != null && fullAskText.isNotBlank()) {
+                            MenuRow(Icons.quote, "选段引用整卡") {
+                                qMenuExpanded = false
+                                onOpenFullQuote(fullAskText)
+                            }
+                        }
+                        MenuRow(Icons.copy, "复制此题") {
+                            qMenuExpanded = false
+                            val plain = buildList {
+                                if (q.question.isNotBlank()) add(q.question.trim())
+                                q.options.forEachIndexed { i, opt ->
+                                    val desc = opt.description?.trim().takeIf { !it.isNullOrEmpty() }
+                                    add(if (desc != null) "[${i + 1}] ${opt.label}（$desc）" else "[${i + 1}] ${opt.label}")
+                                }
+                            }.joinToString("\n")
+                            clipboard.setText(AnnotatedString(plain))
+                            onCopied()
+                        }
+                    }
+                }
                 q.options.forEachIndexed { idx, opt ->
                     val sel = picked[q.id].orEmpty().contains(opt.label)
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (sel) p.accent.copy(alpha = 0.16f) else p.cardHigh)
-                            .border(1.dp, if (sel) p.accent else p.stroke, RoundedCornerShape(12.dp))
-                            .clickable {
-                                if (singleQuick) {
-                                    onSubmit(listOf(Triple(q.id, listOf(opt.label), null)))
-                                } else {
-                                    val cur = picked[q.id].orEmpty()
-                                    picked[q.id] = when {
-                                        q.multi && sel -> cur - opt.label
-                                        q.multi -> cur + opt.label
-                                        else -> listOf(opt.label)
-                                    }
+                    var optMenuExpanded by remember(req.eventId, q.id, idx) { mutableStateOf(false) }
+                    val marker = "${idx + 1}"
+                    val copyLabel = opt.description?.trim().takeIf { !it.isNullOrEmpty() }?.let { "${opt.label}（$it）" } ?: opt.label
+                    Box(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (sel) p.accent.copy(alpha = 0.16f) else p.cardHigh)
+                                .border(1.dp, if (sel) p.accent else p.stroke, RoundedCornerShape(12.dp))
+                                .combinedClickable(
+                                    onClick = {
+                                        if (singleQuick) {
+                                            onSubmit(listOf(Triple(q.id, listOf(opt.label), null)))
+                                        } else {
+                                            val cur = picked[q.id].orEmpty()
+                                            picked[q.id] = when {
+                                                q.multi && sel -> cur - opt.label
+                                                q.multi -> cur + opt.label
+                                                else -> listOf(opt.label)
+                                            }
+                                        }
+                                    },
+                                    onLongClick = {
+                                        haptics?.click()
+                                        optMenuExpanded = true
+                                    },
+                                )
+                                .padding(horizontal = 11.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                marker,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (sel) p.ink else p.accent,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (sel) p.accent else p.accent.copy(alpha = 0.14f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(opt.label, style = MaterialTheme.typography.bodyMedium, color = if (sel) p.accent else p.text)
+                                opt.description?.takeIf { it.isNotBlank() }?.let {
+                                    Text(it, style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            .padding(horizontal = 11.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            "${idx + 1}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (sel) p.ink else p.accent,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (sel) p.accent else p.accent.copy(alpha = 0.14f))
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text(opt.label, style = MaterialTheme.typography.bodyMedium, color = if (sel) p.accent else p.text)
-                            opt.description?.takeIf { it.isNotBlank() }?.let {
-                                Text(it, style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        DropdownMenu(
+                            expanded = optMenuExpanded,
+                            onDismissRequest = { optMenuExpanded = false },
+                            containerColor = p.cardHigh,
+                        ) {
+                            MenuRow(Icons.quote, "引用此项") {
+                                optMenuExpanded = false
+                                val quote = formatChoiceItemQuote(q.question, marker, opt.label)
+                                if (quote.isNotEmpty()) onQuoteSelection(quote)
+                            }
+                            if (onOpenFullQuote != null && fullAskText.isNotBlank()) {
+                                MenuRow(Icons.quote, "选段引用整卡") {
+                                    optMenuExpanded = false
+                                    onOpenFullQuote(fullAskText)
+                                }
+                            }
+                            MenuRow(Icons.copy, "复制此项") {
+                                optMenuExpanded = false
+                                clipboard.setText(AnnotatedString("[$marker] $copyLabel"))
+                                onCopied()
                             }
                         }
                     }
@@ -1653,45 +1854,83 @@ fun splitNumberedChoices(text: String): ParsedChoices {
 
 fun extractNumberedChoices(text: String): List<QuickChoice> = splitNumberedChoices(text).choices
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun QuickChoiceCards(
     choices: List<QuickChoice>,
     enabled: Boolean = true,
     busy: Boolean = false,
     onPick: (QuickChoice) -> Unit,
+    onQuoteSelection: (String) -> Unit = {},
+    onQuoteFullReply: (() -> Unit)? = null,
+    onCopied: () -> Unit = {},
 ) {
     val p = LocalPalette.current
+    val haptics = LocalHaptics.current
+    val clipboard = LocalClipboardManager.current
     Column(
         Modifier.fillMaxWidth().padding(top = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         choices.forEach { c ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (c.recommended) p.accent.copy(alpha = 0.12f) else p.cardHigh)
-                    .border(1.dp, if (c.recommended) p.accent.copy(alpha = 0.55f) else p.stroke, RoundedCornerShape(12.dp))
-                    .clickable(enabled = enabled && !busy) { onPick(c) }
-                    .padding(horizontal = 11.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    c.index,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (c.recommended) p.ink else p.accent,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (c.recommended) p.accent else p.accent.copy(alpha = 0.14f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                )
-                Text(
-                    c.label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (enabled) p.text else p.muted,
-                    modifier = Modifier.weight(1f),
-                )
+            var menuExpanded by remember { mutableStateOf(false) }
+            val cleanLabel = stripLeadingRecommendedTag(c.label)
+            Box(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (c.recommended) p.accent.copy(alpha = 0.12f) else p.cardHigh)
+                        .border(1.dp, if (c.recommended) p.accent.copy(alpha = 0.55f) else p.stroke, RoundedCornerShape(12.dp))
+                        .combinedClickable(
+                            onClick = { if (enabled && !busy) onPick(c) },
+                            onLongClick = {
+                                haptics?.click()
+                                menuExpanded = true
+                            },
+                        )
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        c.index,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (c.recommended) p.ink else p.accent,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (c.recommended) p.accent else p.accent.copy(alpha = 0.14f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                    Text(
+                        c.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (enabled) p.text else p.muted,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = p.cardHigh,
+                ) {
+                    MenuRow(Icons.quote, "引用此项") {
+                        menuExpanded = false
+                        val quote = formatChoiceItemQuote("", c.index, cleanLabel)
+                        if (quote.isNotEmpty()) onQuoteSelection(quote)
+                    }
+                    if (onQuoteFullReply != null) {
+                        MenuRow(Icons.quote, "选段引用全文") {
+                            menuExpanded = false
+                            onQuoteFullReply()
+                        }
+                    }
+                    MenuRow(Icons.copy, "复制此项") {
+                        menuExpanded = false
+                        clipboard.setText(AnnotatedString("[${c.index}] $cleanLabel"))
+                        onCopied()
+                    }
+                }
             }
         }
     }

@@ -143,8 +143,11 @@ object PhoneControlProtocol {
                         if (n.optBoolean("clickable")) append('c')
                         if (n.optBoolean("editable")) append('e')
                         if (n.optBoolean("scrollable")) append('s')
+                        if (n.optBoolean("checkable")) append('k')
                     }
                     if (flags.isNotEmpty()) compact.put("f", flags)
+                    if (n.optBoolean("checked") || n.optBoolean("selected")) compact.put("checked", true)
+                    n.optString("role").takeIf { it.isNotBlank() }?.let { compact.put("role", it) }
                     n.optJSONArray("bounds")?.let { compact.put("b", it) }
                     arr.put(compact)
                 }
@@ -315,9 +318,10 @@ object PhoneControlProtocol {
         editable: Boolean,
         scrollable: Boolean,
         isPassword: Boolean,
+        checkable: Boolean = false,
     ): Boolean {
         if (isPassword) return true
-        return !text.isNullOrEmpty() || !contentDescription.isNullOrEmpty() || clickable || editable || scrollable
+        return !text.isNullOrEmpty() || !contentDescription.isNullOrEmpty() || clickable || editable || scrollable || checkable
     }
 
     fun clampMaxNodes(requested: Int?): Int =
@@ -362,6 +366,104 @@ object PhoneControlProtocol {
         return MEANINGFUL_VIEW_ID_TOKENS.any { tail.contains(it) }
     }
 
+    private val SEARCH_VIEW_ID_TOKENS = listOf("search", "query", "keyword", "et_input")
+    private val SEARCH_TEXT_TOKENS = listOf("搜索", "搜一搜", "查找", "扫一扫", "拍照", "相机")
+    private val MAINSTREAM_SEARCH_BAR_PACKAGES = setOf(
+        "com.jingdong.app.mall",
+        "com.taobao.taobao",
+        "com.xunmeng.pinduoduo",
+        "com.sankuai.meituan",
+        "com.sankuai.meituan.takeoutnew",
+        "com.ss.android.ugc.aweme",
+        "com.xingin.xhs",
+        "tv.danmaku.bili",
+        "com.sina.weibo",
+        "com.autonavi.minimap",
+        "com.baidu.BaiduMap",
+        "com.hexin.plat.android",
+        "com.eastmoney.android.berlin",
+    )
+
+    private val FORM_CONTROL_CLASS_TOKENS = listOf(
+        "CheckBox", "RadioButton", "Switch", "ToggleButton", "EditText", "Spinner", "CompoundButton",
+    )
+    private val FORM_OPTION_EXACT_LABELS = setOf(
+        "是", "否", "无", "有", "男", "女", "正常", "异常", "跳过", "暂不填写",
+        "无过敏", "无过敏史", "已确诊", "复诊", "首诊", "2型糖尿病", "1型糖尿病",
+        "高血压", "高血脂", "同意", "不同意", "下一步", "提交问诊", "免费开方",
+    )
+
+    fun inferSemanticRole(
+        packageName: String?,
+        className: CharSequence?,
+        text: CharSequence?,
+        contentDescription: CharSequence?,
+        viewId: String?,
+        clickable: Boolean,
+        editable: Boolean,
+        checkable: Boolean,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        screenW: Int,
+        screenH: Int,
+        subtreeHint: String = "",
+    ): String? {
+        if (screenW <= 0 || screenH <= 0) return null
+        val w = right - left
+        val h = bottom - top
+        val ownText = text?.toString()?.trim().orEmpty()
+        val ownDesc = contentDescription?.toString()?.trim().orEmpty()
+
+        // 顶部伪搜索栏识别
+        if ((editable || clickable) &&
+            top >= 0 && bottom <= (screenH * 22) / 100 && top <= (screenH * 16) / 100 &&
+            w >= (screenW * 42) / 100 && h in ((screenH * 22) / 1000)..((screenH * 88) / 1000)
+        ) {
+            val vidLower = viewId?.lowercase().orEmpty()
+            val idHit = SEARCH_VIEW_ID_TOKENS.any { vidLower.contains(it) }
+            val combined = "$ownText $ownDesc $subtreeHint"
+            val textHit = SEARCH_TEXT_TOKENS.any { combined.contains(it) }
+            val pkgHit = !packageName.isNullOrBlank() &&
+                packageName in MAINSTREAM_SEARCH_BAR_PACKAGES &&
+                left <= (screenW * 35) / 100 &&
+                right >= (screenW * 65) / 100 &&
+                h <= (screenH * 85) / 1000
+            if (idHit || textHit || pkgHit) return "搜索框"
+        }
+
+        // 无文字左上角返回/关闭图标识别
+        if (clickable && !editable && ownText.isEmpty() && ownDesc.isEmpty() &&
+            right <= (screenW * 20) / 100 && top <= (screenH * 14) / 100 &&
+            w in 16..((screenW * 16) / 100) && h in 16..((screenH * 10) / 100)
+        ) {
+            return "左上角返回"
+        }
+
+        return null
+    }
+
+    fun looksLikeFormOptionOrControl(
+        className: CharSequence?,
+        text: CharSequence?,
+        contentDescription: CharSequence?,
+        checkable: Boolean,
+    ): Boolean {
+        if (checkable) return true
+        val cls = className?.toString().orEmpty()
+        if (cls.isNotEmpty() && FORM_CONTROL_CLASS_TOKENS.any { cls.contains(it, ignoreCase = true) }) {
+            return true
+        }
+        for (raw in listOf(text, contentDescription)) {
+            val clean = raw?.toString()?.replace(Regex("\\s+"), "").orEmpty()
+            if (clean.isEmpty()) continue
+            if (clean in FORM_OPTION_EXACT_LABELS) return true
+            if (clean.startsWith("我已阅读") || clean.startsWith("已阅读并同意")) return true
+        }
+        return false
+    }
+
     fun buildNode(
         index: Int,
         className: CharSequence?,
@@ -377,6 +479,10 @@ object PhoneControlProtocol {
         top: Int,
         right: Int,
         bottom: Int,
+        checkable: Boolean = false,
+        checked: Boolean = false,
+        selected: Boolean = false,
+        role: String? = null,
     ): JSONObject = JSONObject()
         .put("id", "n$index")
         .put("className", shortClassName(className))
@@ -388,4 +494,9 @@ object PhoneControlProtocol {
         .put("scrollable", scrollable)
         .put("enabled", enabled)
         .put("bounds", JSONArray().put(left).put(top).put(right).put(bottom))
+        .apply {
+            if (checkable) put("checkable", true)
+            if (checked || selected) put("checked", true)
+            if (!role.isNullOrBlank()) put("role", role)
+        }
 }
