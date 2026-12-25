@@ -229,6 +229,10 @@ impl SecureMessageCodec {
         self.limit = LARGE_SECURE_MESSAGE_BYTES;
     }
 
+    pub fn is_large_messages_enabled(&self) -> bool {
+        self.limit == LARGE_SECURE_MESSAGE_BYTES
+    }
+
     pub fn encode(&mut self, message: &[u8]) -> Result<Vec<Vec<u8>>> {
         if message.len() > self.limit {
             return Err(DshError::Protocol {
@@ -421,5 +425,32 @@ mod tests {
     fn parse_js_json_still_rejects_broken_json() {
         let broken = br#"{"v":1,"type":}"#;
         assert!(RemoteMessage::decode(broken).is_err());
+    }
+
+    #[test]
+    fn large_messages_codec_reassembles_over_4mib_dshf_fragments() {
+        let mut enc = SecureMessageCodec::default();
+        let mut dec = SecureMessageCodec::default();
+        assert!(!enc.is_large_messages_enabled());
+        assert!(!dec.is_large_messages_enabled());
+
+        let payload_len = MAX_SECURE_MESSAGE_BYTES + 128 * 1024;
+        let payload: Vec<u8> = (0..payload_len).map(|i| (i % 251) as u8).collect();
+        assert!(enc.encode(&payload).is_err());
+
+        enc.enable_large_messages();
+        dec.enable_large_messages();
+        assert!(enc.is_large_messages_enabled());
+        assert!(dec.is_large_messages_enabled());
+
+        let frames = enc.encode(&payload).expect("large message should fragment");
+        assert!(frames.len() > 2);
+        let mut assembled = None;
+        for frame in &frames {
+            if let Some(done) = dec.decode(frame).expect("fragment should decode") {
+                assembled = Some(done);
+            }
+        }
+        assert_eq!(assembled.expect("final fragment should finish"), payload);
     }
 }

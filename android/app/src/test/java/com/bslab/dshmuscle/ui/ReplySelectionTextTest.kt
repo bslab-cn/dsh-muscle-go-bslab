@@ -1,5 +1,13 @@
 package com.bslab.dshmuscle.ui
 
+import com.bslab.dshmuscle.data.ChatEngine
+import com.bslab.dshmuscle.data.ChatItem
+import com.bslab.dshmuscle.data.FileChangeKind
+import com.bslab.dshmuscle.data.TOOL_RESULT_TRUNCATION_SUFFIX
+import com.bslab.dshmuscle.data.capToolResultText
+import com.bslab.dshmuscle.data.extractSessionChanges
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -87,5 +95,121 @@ class ReplySelectionTextTest {
         assertTrue(g.blocked())
         g.onDown(selectionActive = false)
         assertFalse(g.blocked())
+    }
+
+    @Test
+    fun chatEngineIndexesThreeHundredToolsAndCapsSurrogateSafeToolOutput() {
+        val engine = ChatEngine()
+        val bigWithBoundaryEmoji = "a".repeat(7_999) + "🎄" + "b".repeat(13_000)
+
+        for (n in 1..300) {
+            val callEv = JSONObject()
+                .put("seq", n.toLong())
+                .put("type", "tool/call")
+                .put(
+                    "data",
+                    JSONObject()
+                        .put("callId", "c$n")
+                        .put("name", "run_command")
+                        .put("arguments", "{}"),
+                )
+            engine.event(callEv)
+        }
+
+        // Prepend an older page to shift all indices and verify index rebuild.
+        val olderUser = JSONObject()
+            .put("seq", 0L)
+            .put("type", "user/message")
+            .put(
+                "data",
+                JSONObject()
+                    .put("source", JSONObject().put("kind", "user"))
+                    .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", "hi"))),
+            )
+        engine.prependPage(listOf(olderUser), more = false)
+
+        for (n in 1..300) {
+            val output = if (n == 150) bigWithBoundaryEmoji else "ok-$n"
+            val resultEv = JSONObject()
+                .put("seq", (300 + n).toLong())
+                .put("type", "tool/result")
+                .put(
+                    "data",
+                    JSONObject().put(
+                        "message",
+                        JSONObject()
+                            .put("toolCallId", "c$n")
+                            .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", output))),
+                    ),
+                )
+            engine.event(resultEv)
+        }
+
+        val tools = engine.rows().filterIsInstance<ChatItem.Tool>()
+        assertEquals(300, tools.size)
+        for (n in 1..300) {
+            val tool = tools[n - 1]
+            assertEquals("tc$n", tool.key)
+            if (n == 150) {
+                val res = tool.result.orEmpty()
+                assertTrue(res.endsWith(TOOL_RESULT_TRUNCATION_SUFFIX))
+                val prefix = res.removeSuffix(TOOL_RESULT_TRUNCATION_SUFFIX)
+                assertEquals(7_999, prefix.length)
+                assertFalse(Character.isHighSurrogate(prefix.last()))
+                assertEquals(capToolResultText(bigWithBoundaryEmoji), res)
+            } else {
+                assertEquals("ok-$n", tool.result)
+            }
+        }
+    }
+
+    @Test
+    fun sessionChangesUnwrapsAgyToolInputAndSkipsReadAndRunTools() {
+        val rows = listOf(
+            ChatItem.Tool(
+                key = "t1",
+                name = "agy_tool",
+                arguments = """{"tool":"edit_file","input":{"Path":"/a/b.kt","Target":"x","Replacement":"y"}}""",
+            ),
+            ChatItem.Tool(
+                key = "t2",
+                name = "agy_tool",
+                arguments = """{"tool":"run_command","input":{"CommandLine":"ls -la"}}""",
+            ),
+            ChatItem.Tool(
+                key = "t3",
+                name = "agy_tool",
+                arguments = """{"tool":"read_file","input":{"Path":"/a/c.kt"}}""",
+            ),
+            ChatItem.Tool(
+                key = "t4",
+                name = "run_command",
+                arguments = "not-json-should-be-skipped",
+            ),
+            ChatItem.Tool(
+                key = "t5",
+                name = "read_file",
+                arguments = "not-json-should-be-skipped",
+            ),
+            ChatItem.Tool(
+                key = "t6",
+                name = "mcp__host__omni_tool",
+                arguments = """{"tool":"write_file","input":{"Path":"/a/new.kt","Content":"hello"}}""",
+            ),
+        )
+        val summary = extractSessionChanges(rows)
+        assertEquals(2, summary.files.size)
+
+        val edited = summary.files[0]
+        assertEquals("/a/b.kt", edited.path)
+        assertEquals(FileChangeKind.Modified, edited.kind)
+        assertEquals(1, edited.hunks.size)
+        assertEquals("x", edited.hunks[0].oldText)
+        assertEquals("y", edited.hunks[0].newText)
+
+        val created = summary.files[1]
+        assertEquals("/a/new.kt", created.path)
+        assertEquals(FileChangeKind.Created, created.kind)
+        assertEquals("hello", created.hunks[0].newText)
     }
 }

@@ -297,7 +297,7 @@ private fun AssistantBubble(
                 if (streaming) it.border(1.dp, p.accent.copy(alpha = 0.35f), BubbleBot)
                 else it.border(1.dp, glass.glassBorderBrush(p), BubbleBot)
             }
-            .animateContentSize()
+            .let { if (!streaming) it.animateContentSize() else it }
             .padding(11.dp),
     ) {
         if (reasoning.isNotBlank()) {
@@ -312,16 +312,24 @@ private fun AssistantBubble(
             if (text.isNotEmpty()) Spacer(Modifier.height(10.dp))
         }
         if (shownText.isNotEmpty()) {
-            ReplySelectionHost(
+            Markdown(
+                shownText,
+                p.text,
                 onCopied = onCopied,
-                onQuoteSelection = onQuoteSelection,
-                onHoldChange = { holding ->
-                    frozenText = if (holding && streaming) latestText else null
-                    onSelectionHold(holding)
+                onOpenFile = onOpenFile,
+                imagePreviews = !streaming,
+                selectionWrapper = { content ->
+                    ReplySelectionHost(
+                        onCopied = onCopied,
+                        onQuoteSelection = onQuoteSelection,
+                        onHoldChange = { holding ->
+                            frozenText = if (holding && streaming) latestText else null
+                            onSelectionHold(holding)
+                        },
+                        content = content,
+                    )
                 },
-            ) {
-                Markdown(shownText, p.text, onCopied = onCopied, onOpenFile = onOpenFile, imagePreviews = !streaming)
-            }
+            )
         }
         if (streaming && frozenText != null) {
             Text(
@@ -331,40 +339,18 @@ private fun AssistantBubble(
                 modifier = Modifier.padding(top = 8.dp),
             )
         } else if (streaming) {
-            val liveLabel = rememberLiveStreamLabel(
-                active = true,
+            LiveStreamFooter(
+                statusText = when {
+                    tool != null -> preparingToolLabel(tool)
+                    text.isEmpty() && reasoning.isNotEmpty() -> "思考中"
+                    text.isEmpty() -> "等待模型"
+                    else -> "输出中"
+                },
                 startedAtMs = streamStartedAtMs,
                 firstTokenAtMs = streamFirstTokenAtMs,
                 estimatedTokens = streamEstTokens,
+                topPadding = if (text.isEmpty() && reasoning.isEmpty()) 0.dp else 8.dp,
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(top = if (text.isEmpty() && reasoning.isEmpty()) 0.dp else 8.dp),
-            ) {
-                Cursor()
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    when {
-                        tool != null -> preparingToolLabel(tool)
-                        text.isEmpty() && reasoning.isNotEmpty() -> "思考中"
-                        text.isEmpty() -> "等待模型"
-                        else -> "输出中"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = p.muted,
-                )
-                if (!liveLabel.isNullOrBlank()) {
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        liveLabel,
-                        fontFamily = Mono,
-                        fontSize = 11.sp,
-                        color = p.muted,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
         }
         if (interrupted) Text("（已中断）", style = MaterialTheme.typography.labelMedium, color = p.amber, modifier = Modifier.padding(top = 6.dp))
         if (!streaming && text.isNotBlank()) {
@@ -433,6 +419,62 @@ private fun AssistantBubble(
             Spacer(Modifier.height(6.dp))
             TurnTelemetryPill(telemetry)
         }
+    }
+}
+
+@Composable
+private fun LiveStreamFooter(
+    statusText: String,
+    startedAtMs: Long,
+    firstTokenAtMs: Long?,
+    estimatedTokens: Int,
+    topPadding: androidx.compose.ui.unit.Dp,
+) {
+    val p = LocalPalette.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(top = topPadding),
+    ) {
+        Cursor()
+        Spacer(Modifier.width(8.dp))
+        Text(
+            statusText,
+            style = MaterialTheme.typography.labelMedium,
+            color = p.muted,
+        )
+        Spacer(Modifier.weight(1f))
+        LiveStreamRateText(
+            startedAtMs = startedAtMs,
+            firstTokenAtMs = firstTokenAtMs,
+            estimatedTokens = estimatedTokens,
+        )
+    }
+}
+
+@Composable
+private fun LiveStreamRateText(
+    startedAtMs: Long,
+    firstTokenAtMs: Long?,
+    estimatedTokens: Int,
+    trailingSpacer: Boolean = false,
+) {
+    val p = LocalPalette.current
+    val liveLabel = rememberLiveStreamLabel(
+        active = true,
+        startedAtMs = startedAtMs,
+        firstTokenAtMs = firstTokenAtMs,
+        estimatedTokens = estimatedTokens,
+    )
+    if (!liveLabel.isNullOrBlank()) {
+        Text(
+            liveLabel,
+            fontFamily = Mono,
+            fontSize = 11.sp,
+            color = p.muted,
+            maxLines = 1,
+            softWrap = false,
+        )
+        if (trailingSpacer) Spacer(Modifier.width(4.dp))
     }
 }
 
@@ -731,23 +773,12 @@ fun ReasoningBox(
                 Spacer(Modifier.weight(1f))
             }
             if (live) {
-                val liveLabel = rememberLiveStreamLabel(
-                    active = true,
+                LiveStreamRateText(
                     startedAtMs = streamStartedAtMs,
                     firstTokenAtMs = streamFirstTokenAtMs,
                     estimatedTokens = streamEstTokens,
+                    trailingSpacer = true,
                 )
-                if (!liveLabel.isNullOrBlank()) {
-                    Text(
-                        liveLabel,
-                        fontFamily = Mono,
-                        fontSize = 11.sp,
-                        color = p.muted,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                }
             }
             if (!live && onTranslateReasoning != null && text.isNotBlank()) {
                 if (translating) {

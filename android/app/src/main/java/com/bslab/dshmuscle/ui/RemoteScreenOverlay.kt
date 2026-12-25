@@ -96,8 +96,10 @@ import com.bslab.dshmuscle.data.FreefallActiveTask
 import com.bslab.dshmuscle.data.FreefallScreenClient
 import com.bslab.dshmuscle.data.HostDisplayAction
 import com.bslab.dshmuscle.data.ImageAttachment
+import com.bslab.dshmuscle.data.RemoteActionSerializer
 import com.bslab.dshmuscle.data.RemoteDisplay
 import com.bslab.dshmuscle.data.RemoteWindow
+import com.bslab.dshmuscle.data.clampZoomOffset
 import com.bslab.dshmuscle.data.freefallModeLabel
 import com.bslab.dshmuscle.data.mapTapToRemotePoint
 import com.bslab.dshmuscle.data.matchVoiceDisplayCommand
@@ -273,10 +275,34 @@ fun RemoteScreenOverlay(
         }
     }
 
-    // Pending touchpad delta coalescing
-    var pendingDx by remember { mutableFloatStateOf(0f) }
-    var pendingDy by remember { mutableFloatStateOf(0f) }
-    var flushingMove by remember { mutableStateOf(false) }
+    // Strictly ordered FIFO input queue (coalesces touchpad deltas & flushes before clicks/keys)
+    val actionSerializer = remember(sessionId, client, scope) {
+        RemoteActionSerializer(
+            scope = scope,
+            onMoveFlush = { dx, dy ->
+                client.move(sessionId, dx, dy, originX, originY, screenW, screenH)
+            },
+        )
+    }
+    DisposableEffect(actionSerializer) {
+        onDispose { actionSerializer.clearPending() }
+    }
+
+    // Re-clamp zoom pan offset if remote screen resolution changes while zoomed in
+    LaunchedEffect(screenW, screenH) {
+        if (boxSize.width > 0 && boxSize.height > 0) {
+            val (cx, cy) = clampZoomOffset(
+                offsetX = zoomOffset.x,
+                offsetY = zoomOffset.y,
+                boxW = boxSize.width.toFloat(),
+                boxH = boxSize.height.toFloat(),
+                zoomScale = zoomScale,
+                screenW = screenW,
+                screenH = screenH,
+            )
+            zoomOffset = Offset(cx, cy)
+        }
+    }
 
     suspend fun refreshStatus() {
         runCatching { client.status(sessionId) }
@@ -375,32 +401,28 @@ fun RemoteScreenOverlay(
     }
 
     fun postAction(toast: String? = null, block: suspend () -> Unit) {
-        scope.launch {
-            runCatching { block() }
-                .onSuccess { if (!toast.isNullOrBlank()) onToast(toast) }
-                .onFailure { onToast(com.bslab.dshmuscle.data.TextLocalization.localizeThrowable(it, "操作失败")) }
-        }
+        actionSerializer.enqueue(
+            onSuccess = { if (!toast.isNullOrBlank()) onToast(toast) },
+            onError = { onToast(com.bslab.dshmuscle.data.TextLocalization.localizeThrowable(it, "操作失败")) },
+            block = block,
+        )
     }
 
-    fun flushTouchpadMove() {
-        if (flushingMove) return
-        flushingMove = true
-        scope.launch {
-            try {
-                while (kotlin.math.abs(pendingDx) >= 1f || kotlin.math.abs(pendingDy) >= 1f) {
-                    val dx = pendingDx.toInt()
-                    val dy = pendingDy.toInt()
-                    pendingDx -= dx
-                    pendingDy -= dy
-                    if (dx != 0 || dy != 0) {
-                        runCatching { client.move(sessionId, dx, dy, originX, originY, screenW, screenH) }
-                    }
-                    delay(45)
-                }
-            } finally {
-                flushingMove = false
-            }
-        }
+    fun scrollTargetPoint(): Pair<Int, Int> {
+        val mapped = mapTapToRemotePoint(
+            tapX = boxSize.width / 2f,
+            tapY = boxSize.height / 2f,
+            boxW = boxSize.width.toFloat(),
+            boxH = boxSize.height.toFloat(),
+            screenW = screenW,
+            screenH = screenH,
+            originX = originX,
+            originY = originY,
+            zoomScale = zoomScale,
+            offsetX = zoomOffset.x,
+            offsetY = zoomOffset.y,
+        )
+        return mapped ?: Pair(originX + screenW / 2, originY + screenH / 2)
     }
 
     fun cycleDisplay() {
@@ -412,6 +434,8 @@ fun RemoteScreenOverlay(
         val next = displays[(idx + 1) % displays.size]
         selectedDisplayId = next.displayId
         lastHash = null
+        zoomScale = 1f
+        zoomOffset = Offset.Zero
         onToast("已切换至 ${next.detailLabel}")
     }
 
@@ -491,7 +515,10 @@ fun RemoteScreenOverlay(
                     text = "急停",
                     color = Color.White,
                     bg = p.danger.copy(alpha = 0.85f),
-                    onClick = { postAction("已发送急停") { client.stop(sessionId); refreshStatus() } },
+                    onClick = {
+                        actionSerializer.clearPending()
+                        postAction("已发送急停") { client.stop(sessionId); refreshStatus() }
+                    },
                 )
             }
         }
@@ -601,7 +628,19 @@ fun RemoteScreenOverlay(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .onSizeChanged { boxSize = it }
+                .onSizeChanged { newSize ->
+                    boxSize = newSize
+                    val (cx, cy) = clampZoomOffset(
+                        offsetX = zoomOffset.x,
+                        offsetY = zoomOffset.y,
+                        boxW = newSize.width.toFloat(),
+                        boxH = newSize.height.toFloat(),
+                        zoomScale = zoomScale,
+                        screenW = screenW,
+                        screenH = screenH,
+                    )
+                    zoomOffset = Offset(cx, cy)
+                }
                 .pointerInput(annotateMode, annotTool, annotColor, frameBitmap, boxSize) {
                     if (annotateMode) {
                         detectDragGestures(
@@ -634,7 +673,7 @@ fun RemoteScreenOverlay(
                         )
                     }
                 }
-                .pointerInput(annotateMode, touchpadMode, screenW, screenH, originX, originY, doubleTapMode) {
+                .pointerInput(actionSerializer, annotateMode, touchpadMode, screenW, screenH, originX, originY, doubleTapMode) {
                     if (!annotateMode && !touchpadMode) {
                         detectTapGestures(
                             onTap = { pos ->
@@ -647,6 +686,9 @@ fun RemoteScreenOverlay(
                                     screenH = screenH,
                                     originX = originX,
                                     originY = originY,
+                                    zoomScale = zoomScale,
+                                    offsetX = zoomOffset.x,
+                                    offsetY = zoomOffset.y,
                                 ) ?: return@detectTapGestures
                                 tapRipple = pos to false
                                 scope.launch {
@@ -667,6 +709,9 @@ fun RemoteScreenOverlay(
                                     screenH = screenH,
                                     originX = originX,
                                     originY = originY,
+                                    zoomScale = zoomScale,
+                                    offsetX = zoomOffset.x,
+                                    offsetY = zoomOffset.y,
                                 ) ?: return@detectTapGestures
                                 tapRipple = pos to true
                                 scope.launch {
@@ -684,8 +729,18 @@ fun RemoteScreenOverlay(
                     if (!annotateMode && !touchpadMode) {
                         detectTransformGestures { _, pan, zoom, _ ->
                             val next = (zoomScale * zoom).coerceIn(1f, 4f)
+                            val rawOffset = zoomOffset + pan
+                            val (clampedX, clampedY) = clampZoomOffset(
+                                offsetX = rawOffset.x,
+                                offsetY = rawOffset.y,
+                                boxW = boxSize.width.toFloat(),
+                                boxH = boxSize.height.toFloat(),
+                                zoomScale = next,
+                                screenW = screenW,
+                                screenH = screenH,
+                            )
                             zoomScale = next
-                            zoomOffset = if (next <= 1.02f) Offset.Zero else zoomOffset + pan
+                            zoomOffset = Offset(clampedX, clampedY)
                         }
                     }
                 },
@@ -841,19 +896,17 @@ fun RemoteScreenOverlay(
                         .clip(RoundedCornerShape(14.dp))
                         .background(Color(0xFF19202D))
                         .border(1.dp, BorderCol, RoundedCornerShape(14.dp))
-                        .pointerInput(Unit) {
+                        .pointerInput(actionSerializer) {
                             detectTapGestures(
                                 onTap = { postAction { client.clickCurrent(sessionId, rightClick = false, doubleTap = false) } },
                                 onDoubleTap = { postAction { client.clickCurrent(sessionId, rightClick = false, doubleTap = true) } },
                                 onLongPress = { postAction("右键") { client.clickCurrent(sessionId, rightClick = true, doubleTap = false) } },
                             )
                         }
-                        .pointerInput(Unit) {
+                        .pointerInput(actionSerializer) {
                             detectDragGestures { change, dragAmount ->
                                 change.consume()
-                                pendingDx += dragAmount.x * 2.2f
-                                pendingDy += dragAmount.y * 2.2f
-                                flushTouchpadMove()
+                                actionSerializer.addMoveDelta(dragAmount.x * 2.2f, dragAmount.y * 2.2f)
                             }
                         },
                     contentAlignment = Alignment.Center,
@@ -1115,10 +1168,12 @@ fun RemoteScreenOverlay(
                     )
                 }
                 ScreenPill("滚↑", Color.White, PillBg) {
-                    postAction { client.scroll(sessionId, originX + screenW / 2, originY + screenH / 2, 4) }
+                    val (sx, sy) = scrollTargetPoint()
+                    postAction { client.scroll(sessionId, sx, sy, 4) }
                 }
                 ScreenPill("滚↓", Color.White, PillBg) {
-                    postAction { client.scroll(sessionId, originX + screenW / 2, originY + screenH / 2, -4) }
+                    val (sx, sy) = scrollTargetPoint()
+                    postAction { client.scroll(sessionId, sx, sy, -4) }
                 }
                 ScreenPill("输入", Color.White, PillBg) { showTypeDialog = true }
                 ScreenPill(

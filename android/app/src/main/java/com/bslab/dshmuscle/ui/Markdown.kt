@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -152,9 +153,8 @@ private fun blocks(src: String): List<Block> {
     return out
 }
 
-/** Splits large prose blocks by blank lines / headings so LazyColumn only measures visible chunks. */
-private fun chunkBlocksForLazy(src: String): List<Block> {
-    val raw = blocks(src)
+/** Splits prose blocks on blank lines or ATX headings so completed prefixes keep stable identity. */
+private fun splitProseParagraphs(raw: List<Block>, maxLinesPerChunk: Int = Int.MAX_VALUE): List<Block> {
     val out = ArrayList<Block>(raw.size * 2)
     for (block in raw) {
         if (block !is Block.Prose) {
@@ -165,7 +165,7 @@ private fun chunkBlocksForLazy(src: String): List<Block> {
         var lineCount = 0
         for (line in block.text.lines()) {
             val isHeading = HEADING_REGEX.containsMatchIn(line)
-            if (buf.isNotEmpty() && (line.isBlank() || (isHeading && lineCount >= 1) || lineCount >= 18)) {
+            if (buf.isNotEmpty() && (line.isBlank() || (isHeading && lineCount >= 1) || lineCount >= maxLinesPerChunk)) {
                 val piece = buf.toString().trim('\n')
                 if (piece.isNotBlank()) out += Block.Prose(piece)
                 buf.clear()
@@ -181,6 +181,10 @@ private fun chunkBlocksForLazy(src: String): List<Block> {
     }
     return out
 }
+
+/** Splits large prose blocks by blank lines / headings so LazyColumn only measures visible chunks. */
+private fun chunkBlocksForLazy(src: String): List<Block> =
+    splitProseParagraphs(blocks(src), maxLinesPerChunk = 18)
 
 /**
  * Lazy-scrolling Markdown renderer for full-document readers (.md files).
@@ -286,15 +290,12 @@ fun Markdown(
     onCopied: () -> Unit = {},
     onOpenFile: (String) -> Unit = {},
     imagePreviews: Boolean = false,
+    selectionWrapper: @Composable (@Composable () -> Unit) -> Unit = { it() },
 ) {
     val p = LocalPalette.current
     val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
     val openUrl: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
-    // 正文内联链接：长按选字或已有选区时不触发打开；普通短按照常打开。
-    val linkGuard = LocalReplyLinkGuard.current
-    val inlineOpenUrl: (String) -> Unit = { url -> if (linkGuard?.blocked() != true) openUrl(url) }
-    val inlineOpenFile: (String) -> Unit = { path -> if (linkGuard?.blocked() != true) onOpenFile(path) }
     val imageSource = LocalChatImages.current
     val previewsOn = imagePreviews && imageSource != null
     val imageRefs = remember(text, previewsOn) { if (previewsOn) ChatImageRefs.extract(text) else emptyList() }
@@ -304,16 +305,38 @@ fun Markdown(
         if (htmlCards) ChatHtmlRefs.stripEmbeds(text, linkRemaining = imagePreviews) else text
     }
     val body = remember(shownText, shownImages) { if (shownImages.isEmpty()) shownText else ChatImageRefs.removePreviewedLinks(shownText, shownImages) }
-    val parsed = remember(body) { blocks(body) }
-    val fileLinks = remember(shownText, shownImages) { ChatImageRefs.fileLinks(shownText, shownImages) }
+    val parsed = remember(body) { splitProseParagraphs(blocks(body)) }
+    val fileLinks = remember(shownText, shownImages) {
+        ChatImageRefs.fileLinks(shownText, shownImages)
+            .sortedByDescending { it.path.lowercase().endsWith(".apk") }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (parsed.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for (block in parsed) when (block) {
-                    is Block.Prose -> Text(
-                        inline(block.text, color, p.code, p.accent, inlineOpenFile, inlineOpenUrl),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = color,
-                    )
+        if (parsed.isNotEmpty()) selectionWrapper {
+            // 正文内联链接：在选区宿主内读取守卫，长按选字或已有选区时不触发打开；普通短按照常打开。
+            val linkGuard = LocalReplyLinkGuard.current
+            val inlineOpenUrl: (String) -> Unit = { url -> if (linkGuard?.blocked() != true) openUrl(url) }
+            val inlineOpenFile: (String) -> Unit = { path -> if (linkGuard?.blocked() != true) onOpenFile(path) }
+            val latestOpenFile by rememberUpdatedState(inlineOpenFile)
+            val latestOpenUrl by rememberUpdatedState(inlineOpenUrl)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (block in parsed) when (block) {
+                    is Block.Prose -> {
+                        val styled = remember(block.text, color, p.code, p.accent) {
+                            inline(
+                                block.text,
+                                color,
+                                p.code,
+                                p.accent,
+                                { path -> latestOpenFile(path) },
+                                { url -> latestOpenUrl(url) },
+                            )
+                        }
+                        Text(
+                            styled,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = color,
+                        )
+                    }
                     is Block.Table -> MarkdownTable(
                         headers = block.headers,
                         aligns = block.aligns,
@@ -361,13 +384,14 @@ fun Markdown(
                             softWrap = false,
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                         )
+                    }
                 }
             }
         }
 
-        if (imageRefs.isNotEmpty()) DisableSelection { ChatImageGrid(imageRefs) }
+        if (imageRefs.isNotEmpty()) ChatImageGrid(imageRefs)
 
-        if (fileLinks.isNotEmpty()) DisableSelection {
+        if (fileLinks.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -428,6 +452,38 @@ private fun computeTableColumnWidths(headers: List<String>, rows: List<List<Stri
         }
         (maxUnits * 7.6f + 22f).coerceIn(66f, 224f).dp
     }
+}
+
+@Composable
+private fun RememberedInlineText(
+    text: String,
+    color: Color,
+    style: androidx.compose.ui.text.TextStyle,
+    onOpenFile: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    textAlign: TextAlign? = null,
+) {
+    val p = LocalPalette.current
+    val latestOpenFile by rememberUpdatedState(onOpenFile)
+    val latestOpenUrl by rememberUpdatedState(onOpenUrl)
+    val styled = remember(text, color, p.code, p.accent) {
+        inline(
+            text,
+            color,
+            p.code,
+            p.accent,
+            { path -> latestOpenFile(path) },
+            { url -> latestOpenUrl(url) },
+        )
+    }
+    Text(
+        styled,
+        style = style,
+        color = color,
+        textAlign = textAlign,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -493,10 +549,12 @@ private fun MarkdownTable(
                                         color = p.muted,
                                     )
                                 }
-                                Text(
-                                    inline(firstCell, textColor, p.code, p.accent, onOpenFile, onOpenUrl),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                RememberedInlineText(
+                                    text = firstCell,
                                     color = textColor,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    onOpenFile = onOpenFile,
+                                    onOpenUrl = onOpenUrl,
                                 )
                             }
                         }
@@ -514,10 +572,12 @@ private fun MarkdownTable(
                                             color = p.muted,
                                         )
                                     }
-                                    Text(
-                                        inline(cellText, textColor, p.code, p.accent, onOpenFile, onOpenUrl),
-                                        style = MaterialTheme.typography.bodyMedium,
+                                    RememberedInlineText(
+                                        text = cellText,
                                         color = textColor,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        onOpenFile = onOpenFile,
+                                        onOpenUrl = onOpenUrl,
                                     )
                                 }
                             }
@@ -543,11 +603,13 @@ private fun MarkdownTable(
                             TableAlign.End -> TextAlign.End
                             else -> TextAlign.Start
                         }
-                        Text(
-                            inline(headers.getOrElse(c) { "" }, textColor, p.code, p.accent, onOpenFile, onOpenUrl),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        RememberedInlineText(
+                            text = headers.getOrElse(c) { "" },
                             color = textColor,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             textAlign = align,
+                            onOpenFile = onOpenFile,
+                            onOpenUrl = onOpenUrl,
                             modifier = Modifier
                                 .width(colWidths[c])
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -568,11 +630,13 @@ private fun MarkdownTable(
                                 TableAlign.End -> TextAlign.End
                                 else -> TextAlign.Start
                             }
-                            Text(
-                                inline(row.getOrElse(c) { "" }, textColor, p.code, p.accent, onOpenFile, onOpenUrl),
-                                style = MaterialTheme.typography.bodyMedium,
+                            RememberedInlineText(
+                                text = row.getOrElse(c) { "" },
                                 color = textColor,
+                                style = MaterialTheme.typography.bodyMedium,
                                 textAlign = align,
+                                onOpenFile = onOpenFile,
+                                onOpenUrl = onOpenUrl,
                                 modifier = Modifier
                                     .width(colWidths[c])
                                     .padding(horizontal = 10.dp, vertical = 7.dp),

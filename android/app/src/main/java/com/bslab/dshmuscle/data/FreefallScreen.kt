@@ -3,7 +3,15 @@ package com.bslab.dshmuscle.data
 import android.util.Base64
 import com.bslab.dshmuscle.data.Json.objects
 import com.bslab.dshmuscle.data.Json.str
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.util.ArrayDeque
+import kotlin.math.abs
 
 data class RemoteDisplay(
     val index: Int,
@@ -250,7 +258,61 @@ fun freefallModeLabel(mode: String): String = when (mode) {
     else -> mode
 }
 
-/** Maps a viewport tap inside a ContentScale.Fit box to macOS global logical coordinates. */
+data class FittedBounds(
+    val padX: Float,
+    val padY: Float,
+    val renderW: Float,
+    val renderH: Float,
+)
+
+/** Computes the drawn rectangle of a remote screen frame inside a ContentScale.Fit viewport. */
+fun computeFittedBounds(boxW: Float, boxH: Float, screenW: Int, screenH: Int): FittedBounds? {
+    if (!boxW.isFinite() || !boxH.isFinite() || boxW <= 0f || boxH <= 0f || screenW <= 0 || screenH <= 0) {
+        return null
+    }
+    val imgAspect = screenW.toFloat() / screenH.toFloat()
+    val boxAspect = boxW / boxH
+    return if (boxAspect > imgAspect) {
+        val renderH = boxH
+        val renderW = renderH * imgAspect
+        FittedBounds(padX = (boxW - renderW) / 2f, padY = 0f, renderW = renderW, renderH = renderH)
+    } else {
+        val renderW = boxW
+        val renderH = renderW / imgAspect
+        FittedBounds(padX = 0f, padY = (boxH - renderH) / 2f, renderW = renderW, renderH = renderH)
+    }
+}
+
+/**
+ * Inverts a center-pivot graphicsLayer transform:
+ *   x = cx + (x0 - cx) * zoomScale + offsetX
+ *   y = cy + (y0 - cy) * zoomScale + offsetY
+ */
+fun invertZoomedViewportPoint(
+    tapX: Float,
+    tapY: Float,
+    boxW: Float,
+    boxH: Float,
+    zoomScale: Float,
+    offsetX: Float,
+    offsetY: Float,
+): Pair<Float, Float>? {
+    if (!tapX.isFinite() || !tapY.isFinite() ||
+        !boxW.isFinite() || !boxH.isFinite() || boxW <= 0f || boxH <= 0f ||
+        !zoomScale.isFinite() || zoomScale <= 0f ||
+        !offsetX.isFinite() || !offsetY.isFinite()
+    ) {
+        return null
+    }
+    val cx = boxW / 2f
+    val cy = boxH / 2f
+    val ux = cx + (tapX - cx - offsetX) / zoomScale
+    val uy = cy + (tapY - cy - offsetY) / zoomScale
+    if (!ux.isFinite() || !uy.isFinite()) return null
+    return ux to uy
+}
+
+/** Maps a viewport tap inside a (possibly zoomed/panned) ContentScale.Fit box to macOS global logical coordinates. */
 fun mapTapToRemotePoint(
     tapX: Float,
     tapY: Float,
@@ -260,27 +322,169 @@ fun mapTapToRemotePoint(
     screenH: Int,
     originX: Int,
     originY: Int,
+    zoomScale: Float = 1f,
+    offsetX: Float = 0f,
+    offsetY: Float = 0f,
 ): Pair<Int, Int>? {
-    if (boxW <= 0f || boxH <= 0f || screenW <= 0 || screenH <= 0) return null
-    val imgAspect = screenW.toFloat() / screenH.toFloat()
-    val boxAspect = boxW / boxH
-    val renderW: Float
-    val renderH: Float
-    val padX: Float
-    val padY: Float
-    if (boxAspect > imgAspect) {
-        renderH = boxH
-        renderW = renderH * imgAspect
-        padX = (boxW - renderW) / 2f
-        padY = 0f
-    } else {
-        renderW = boxW
-        renderH = renderW / imgAspect
-        padX = 0f
-        padY = (boxH - renderH) / 2f
+    val unzoomed = invertZoomedViewportPoint(tapX, tapY, boxW, boxH, zoomScale, offsetX, offsetY) ?: return null
+    val bounds = computeFittedBounds(boxW, boxH, screenW, screenH) ?: return null
+    val (ux, uy) = unzoomed
+    if (ux < bounds.padX || ux > bounds.padX + bounds.renderW || uy < bounds.padY || uy > bounds.padY + bounds.renderH) {
+        return null
     }
-    if (tapX < padX || tapX > padX + renderW || tapY < padY || tapY > padY + renderH) return null
-    val relX = ((tapX - padX) / renderW).coerceIn(0f, 1f)
-    val relY = ((tapY - padY) / renderH).coerceIn(0f, 1f)
-    return Pair(originX + (relX * screenW).toInt(), originY + (relY * screenH).toInt())
+    val relX = ((ux - bounds.padX) / bounds.renderW).coerceIn(0f, 1f)
+    val relY = ((uy - bounds.padY) / bounds.renderH).coerceIn(0f, 1f)
+    val px = (relX * screenW).toInt().coerceIn(0, screenW - 1)
+    val py = (relY * screenH).toInt().coerceIn(0, screenH - 1)
+    return Pair(originX + px, originY + py)
+}
+
+/** Clamps zoom translation so edges are reachable when zoomed in while never dragging the screen out of view. */
+fun clampZoomOffset(
+    offsetX: Float,
+    offsetY: Float,
+    boxW: Float,
+    boxH: Float,
+    zoomScale: Float,
+    screenW: Int = 0,
+    screenH: Int = 0,
+): Pair<Float, Float> {
+    if (!boxW.isFinite() || !boxH.isFinite() || boxW <= 0f || boxH <= 0f ||
+        !zoomScale.isFinite() || zoomScale <= 1.01f ||
+        !offsetX.isFinite() || !offsetY.isFinite()
+    ) {
+        return 0f to 0f
+    }
+    val fitted = if (screenW > 0 && screenH > 0) computeFittedBounds(boxW, boxH, screenW, screenH) else null
+    val renderW = fitted?.renderW ?: boxW
+    val renderH = fitted?.renderH ?: boxH
+    val maxPanX = ((renderW * zoomScale - boxW) / 2f).coerceAtLeast(0f)
+    val maxPanY = ((renderH * zoomScale - boxH) / 2f).coerceAtLeast(0f)
+    return offsetX.coerceIn(-maxPanX, maxPanX) to offsetY.coerceIn(-maxPanY, maxPanY)
+}
+
+/**
+ * Serializes all remote screen input commands on a single FIFO coroutine worker.
+ * Coalesced touchpad deltas are flushed at [moveFlushIntervalMs] during pure drag,
+ * and flushed immediately before any queued action so cursor movement never races clicks.
+ */
+class RemoteActionSerializer(
+    private val scope: CoroutineScope,
+    private val moveFlushIntervalMs: Long = 40L,
+    private val onMoveFlush: suspend (dx: Int, dy: Int) -> Unit,
+) {
+    private data class QueuedAction(
+        val onSuccess: (() -> Unit)?,
+        val onError: ((Throwable) -> Unit)?,
+        val block: suspend () -> Unit,
+    )
+
+    private val lock = Any()
+    private val queue = ArrayDeque<QueuedAction>()
+    private var pendingDx = 0f
+    private var pendingDy = 0f
+    private var lastMoveFlushAtMs = 0L
+    private var worker: Job? = null
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    fun addMoveDelta(dx: Float, dy: Float) {
+        if (!dx.isFinite() || !dy.isFinite()) return
+        synchronized(lock) {
+            pendingDx += dx
+            pendingDy += dy
+            ensureWorkerLocked()
+            wake.trySend(Unit)
+        }
+    }
+
+    fun enqueue(
+        onSuccess: (() -> Unit)? = null,
+        onError: ((Throwable) -> Unit)? = null,
+        block: suspend () -> Unit,
+    ) {
+        synchronized(lock) {
+            queue.addLast(QueuedAction(onSuccess, onError, block))
+            ensureWorkerLocked()
+            wake.trySend(Unit)
+        }
+    }
+
+    fun clearPending() {
+        synchronized(lock) {
+            queue.clear()
+            pendingDx = 0f
+            pendingDy = 0f
+            wake.trySend(Unit)
+        }
+    }
+
+    private fun ensureWorkerLocked() {
+        if (worker?.isActive == true) return
+        worker = scope.launch {
+            while (true) {
+                var action: QueuedAction? = null
+                var moveToFlush: Pair<Int, Int>? = null
+                var waitMs = 0L
+
+                synchronized(lock) {
+                    val hasMove = abs(pendingDx) >= 1f || abs(pendingDy) >= 1f
+                    if (queue.isNotEmpty()) {
+                        if (hasMove) {
+                            moveToFlush = takeWholeMoveLocked()
+                        } else {
+                            action = queue.removeFirst()
+                        }
+                    } else if (hasMove) {
+                        val elapsed = currentTimeMs() - lastMoveFlushAtMs
+                        if (lastMoveFlushAtMs == 0L || elapsed >= moveFlushIntervalMs) {
+                            moveToFlush = takeWholeMoveLocked()
+                        } else {
+                            waitMs = (moveFlushIntervalMs - elapsed).coerceAtLeast(1L)
+                            wake.tryReceive()
+                        }
+                    } else {
+                        worker = null
+                        return@launch
+                    }
+                }
+
+                if (moveToFlush != null) {
+                    val (mx, my) = moveToFlush
+                    try {
+                        onMoveFlush(mx, my)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        // Best-effort move delivery; keep processing subsequent input in order.
+                    }
+                } else if (action != null) {
+                    val item = action
+                    try {
+                        item.block()
+                        item.onSuccess?.invoke()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        item.onError?.invoke(t)
+                    }
+                } else if (waitMs > 0L) {
+                    withTimeoutOrNull(waitMs) {
+                        wake.receive()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun takeWholeMoveLocked(): Pair<Int, Int>? {
+        val ix = pendingDx.toInt()
+        val iy = pendingDy.toInt()
+        if (ix == 0 && iy == 0) return null
+        pendingDx -= ix
+        pendingDy -= iy
+        lastMoveFlushAtMs = currentTimeMs()
+        return ix to iy
+    }
+
+    private fun currentTimeMs(): Long = System.nanoTime() / 1_000_000L
 }

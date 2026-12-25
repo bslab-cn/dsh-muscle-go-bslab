@@ -147,11 +147,12 @@ class MainActivity : ComponentActivity() {
                     if (s.drivingMode) {
                         val chat = s.chat
                         val pendingApp = vm.currentDrivingPendingApproval()
+                        val pendingQ = if (pendingApp == null) vm.currentDrivingPendingQuestion() else null
                         val latestRow = chat?.rows?.lastOrNull {
                             it is com.bslab.dshmuscle.data.ChatItem.Assistant && it.text.isNotBlank()
                         } as? com.bslab.dshmuscle.data.ChatItem.Assistant
-                        val choiceDoc = remember(latestRow?.key, latestRow?.text, chat?.running, pendingApp?.eventId) {
-                            if (pendingApp == null && chat != null && !chat.running && latestRow != null) {
+                        val choiceDoc = remember(latestRow?.key, latestRow?.text, chat?.running, pendingApp?.eventId, pendingQ?.eventId) {
+                            if (pendingApp == null && pendingQ == null && chat != null && !chat.running && latestRow != null) {
                                 val cleanText = com.bslab.dshmuscle.data.DrivingBriefEngine.stripVoiceBriefMarkup(latestRow.text)
                                 com.bslab.dshmuscle.data.NumberedChoicesParser.parse(cleanText).takeIf { it.hasChoices }
                             } else {
@@ -168,6 +169,7 @@ class MainActivity : ComponentActivity() {
                             lastHeard = s.drivingLastHeard,
                             speechRate = s.ttsSpeechRate,
                             pendingApproval = pendingApp,
+                            pendingQuestion = pendingQ,
                             choiceDoc = choiceDoc,
                             approveCountdownSec = s.drivingApproveCountdownSec,
                             onExit = vm::exitDrivingMode,
@@ -178,6 +180,8 @@ class MainActivity : ComponentActivity() {
                             onCancelApproveCountdown = vm::cancelDrivingApproveCountdown,
                             onApproveNow = vm::approveDrivingApprovalNow,
                             onDenyNow = vm::denyDrivingApprovalNow,
+                            onAnswerQuestion = vm::answerDrivingQuestionNow,
+                            onDeclineQuestion = vm::declineDrivingQuestionNow,
                             onPickChoice = vm::submitDrivingChoice,
                             onVoiceRecorded = vm::submitDrivingVoice,
                             onError = { vm.showError(it) },

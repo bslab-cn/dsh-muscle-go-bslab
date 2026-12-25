@@ -11,8 +11,8 @@
 
 <sub><em>Formerly <code>dsh-muscle-go</code>, renamed to <code>dsh-muscle-go-bslab</code> to align with the BSLab <code>-bslab</code> suite. Old links redirect automatically, and Android package ID <code>com.bslab.dshmuscle</code> stays unchanged for seamless in-place upgrades.</em></sub>
 
-<h3>6.5 MB pure native Android client vs 250 MB heavy shells — live Mac secondary screen, floating-orb vision phone control &amp; zero-extra-cost driving voice cockpit, all in your pocket.</h3>
-<p>Just <strong>6.5 MB APK</strong>, ~300ms cold start, zero cross-platform bloat. <strong>v2.0.0 Milestone</strong> turns your phone into an all-in-one pocket AI cockpit: <strong>hands-free Driving Mode that distills long answers into crisp spoken briefings with zero extra API billing</strong>; <strong>global floating voice orb that sees your phone screen, self-corrects missed taps, and runs multi-step actions across apps</strong>; <strong>live Mac secondary screen where you circle a bug and send it straight to AI</strong>; plus full-speed self-hosted cloud relay and automatic same-Wi-Fi LAN acceleration. Free, open source, end-to-end encrypted, zero telemetry.</p>
+<h3>6.6 MB pure native Android client vs 250 MB heavy shells — live Mac secondary screen, floating-orb vision phone control &amp; zero-extra-cost driving voice cockpit, all in your pocket.</h3>
+<p>Just <strong>6.6 MB APK</strong>, ~300ms cold start, zero cross-platform bloat. <strong>v2.1.0</strong> refines the entire pocket AI cockpit end to end — smooth even on hundred-step engineering sessions: <strong>closed-loop hands-free Driving Mode with voice replies to <code>ask_question</code>, one-shot multi-card voice selection &amp; zero extra API billing</strong>; <strong>floating voice orb that self-heals across model faults and cancels in-flight actions instantly</strong>; <strong>live Mac secondary screen with pixel-accurate zoomed taps &amp; strict FIFO gesture ordering</strong>; plus zero-loss first stream frames, 16 MiB ordered frame reassembly, and single-flight refresh-token rotation. Free, open source, end-to-end encrypted, zero telemetry.</p>
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
@@ -21,7 +21,7 @@
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases">
     <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go-bslab/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
   </a>
-  <img src="https://img.shields.io/badge/APK-6.5%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.5 MB" />
+  <img src="https://img.shields.io/badge/APK-6.6%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.6 MB" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-AGPL--3.0-f59e0b?style=for-the-badge" alt="AGPL-3.0" />
@@ -31,7 +31,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v2.0.0)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK v2.0.0" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v2.1.0)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK v2.1.0" />
   </a>
   &nbsp;
   <a href="deploy/README.md">
@@ -43,39 +43,47 @@
 
 ---
 
-## v2.0.0 Milestone: From Remote Chat Client to Pocket AI Cockpit
+## v2.1.0: Full-Stack Refinement — Smooth Even on Hundred-Step Sessions
 
-Four headline capabilities you feel the moment you install `v2.0.0`:
+Four headline capabilities you feel the moment you install `v2.1.0`:
 
-### 1. 🚗 Hands-Free Driving & Walking Voice Briefing Mode (Zero Extra API Cost)
-- **Hear the point in 3 sentences — no staring at walls of text**: Tap the car icon in the chat top bar to launch the high-contrast, keep-screen-on Driving Cockpit (your full detailed Markdown stays untouched in chat). Instead of reading file paths and hashes aloud or blindly truncating the first line, replies are delivered as a crisp spoken briefing covering the conclusion, any risks, and numbered choices with the recommended option.
-- **Zero extra API billing**: Your active session model appends a hidden spoken summary in the exact same turn (cleanly stripped from bubbles and live streaming text — instant playback with zero wait and zero extra model calls). Older history messages fall back to instant on-device structured extraction.
-- **Car-friendly ducking TTS & half-screen blind voice pad**: Offline native Android `TextToSpeech` gently ducks Bluetooth/car music while speaking and restores volume immediately after, with `1.0x / 1.15x / 1.3x` rate presets. Tap the giant lower half-screen to interrupt speech; hold and speak to approve (with a 2-second cancelable safety countdown), deny, modify, pick `[1]/[2]`, or continue the conversation hands-free.
-- **Concise Mode & Orb integration**: Enable the auto voice brief toggle under Concise Mode to get automatic spoken readouts for replies, approvals, and completed floating-orb phone actions even outside full-screen Driving Mode.
+### 1. 🚗 Closed-Loop Driving & Walking Voice Cockpit (Zero Extra API Cost)
+- **Hear the point in 3 sentences — no staring at walls of text**: Tap the car icon in the chat top bar to launch the high-contrast, keep-screen-on Driving Cockpit (your full detailed Markdown stays untouched in chat). Replies are distilled into a crisp spoken briefing covering the conclusion, any risks, and numbered choices with the recommended option.
+- **Zero extra API billing**: Your active session model appends a hidden spoken summary in the exact same turn (cleanly stripped from bubbles and live streaming text — instant playback with zero extra model calls). Older history messages fall back to instant on-device structured extraction.
+- **Voice replies to prompts & multi-card dictation**: Answer desktop `ask_question` prompts straight by voice instead of stalling on a modal card; submit multi-group plan/model cards in one spoken sentence (e.g., *"pick 1 for the plan and follow the recommended model"*); and rely on automatic wrap-up submission at 115 seconds with single-pass WAV assembly that halves peak memory.
+- **Reliable car-Bluetooth TTS & natural phrasing**: Offline native Android `TextToSpeech` ducks Bluetooth/car music while speaking and restores volume cleanly, with `1.0x / 1.15x / 1.3x` rate presets. Eliminates stale-callback cutoffs and stuck audio-focus ducking, and improves punctuation phrasing. Tap the giant lower half-screen to interrupt; hold and speak to approve (2-second cancelable safety countdown), deny, modify, pick options, or follow up hands-free.
+- **Concise Mode & Orb integration**: Enable the auto voice brief toggle under Concise Mode for automatic spoken readouts of replies, approvals, and completed floating-orb phone actions outside full-screen Driving Mode.
 
-### 2. 🎙️ Global Floating Voice Orb × High-Speed Vision Phone Control
+### 2. 🎙️ Global Floating Voice Orb × Self-Healing Vision Phone Control
 - **One sentence to drive any app on your phone**: Hold the edge voice orb from any screen to ask AI to check your latest message, inspect your stock watchlist, or complete a multi-step check-in (up to 24 steps), and optionally hear the summary read aloud.
-- **Major leap in speed and precision**:
+- **Faster, sharper, and resilient**:
   - **Single-shot bulk screenshot upload**: Eliminates 30–50 chunk roundtrips over both self-hosted cloud relays and LAN direct via native file-attachment receipts (with seamless chunked fallback on older hosts);
-  - **Event-driven UI settle & batch chains**: Advances the instant the screen stabilizes instead of blind sleeps, and runs deterministic multi-step chains (tap search → type → submit) in a single turn;
-  - **Visual numbering + red-crosshair self-correction**: Screenshots overlay `1–9` rulers and non-overlapping interactive badges; if a tap misses on a mini-program or WebView, the next frame marks the previous tap with a red `⊕` crosshair for instant correction, backed by `16×16` perceptual pixel-change detection.
-- **Unobtrusive & safe**: One-tap hide/show via Quick Settings tile or notification (background keep-alive stays online), automatic anti-tapjacking avoidance on Android 12+ PackageInstaller/permission dialogs, Android 14+ foreground microphone support, and strict confirmation guardrails on payments, transfers, orders, deletions, and uninstalls.
+  - **Post-wait visual memory sync & sparse-page snapshots**: Syncs visual context right after `phone_wait` settles and automatically attaches ruled screenshots on sparse or custom-drawn apps; event-driven settle detection and guarded micro-batches cut wait times in half;
+  - **Automatic model failover & instant cancellation**: Routes around quota or API faults on the fast control model automatically, while `commandEpoch` fencing aborts in-flight actions and concurrent uploads within seconds when you tap Stop or issue a new command;
+  - **Visual numbering, red-crosshair self-correction & zero leaks**: Overlays `1–9` rulers and interactive badges, marks missed taps with a red `⊕` crosshair on retry, and performs single-pass off-main-thread screenshot annotation with explicit `HardwareBuffer` release.
+- **Unobtrusive & safe**: One-tap hide/show via Quick Settings tile or notification (background keep-alive stays online), anti-tapjacking avoidance on Android 12+ installers/permission dialogs, Android 14+ foreground microphone support, and strict guardrails aligned with a 30-second high-risk confirmation timeout.
 
 ### 3. 🖥️ Live Mac Secondary Screen & Circle-to-Ask AI
 - No separate remote-desktop app required: switch monitors, toggle HD/smooth, drive via direct touch or virtual trackpad + shortcuts, **draw red circles and arrows straight on a live bug to ask AI to fix it**, and trigger one-tap sleep, wake, or lock.
+- **Pixel-accurate `2x–4x` zoomed taps & right-clicks**: Center-anchor inverse coordinate mapping keeps taps dead-on while zoomed and panned, with multi-monitor edge clamping so the viewport reaches every corner without drifting off-screen; scroll events automatically target the zoomed viewport center.
+- **Strict FIFO gesture ordering**: A single-coroutine dispatch queue coalesces rapid trackpad moves and flushes residual deltas synchronously before every click, eliminating out-of-order jumps.
 
-### 4. ⚡ 6.5 MB Pure Native Foundation
-- Still just **6.5 MB APK** with ~300ms cold start and instant long-session loads;
-- **Saturates your self-hosted public relay bandwidth over 5G/WAN**, automatically switches to full-speed same-Wi-Fi [`lan-direct/`](lan-direct/) at home/office, opens high-res images/SVGs/videos/PDF/Office/APKs directly in-app, and tracks true per-turn `tok/s` and quota endurance.
+### 4. ⚡ 6.6 MB Pure Native Foundation Built for Heavy Sessions
+- Still just **6.6 MB APK** with ~300ms cold start;
+- **Zero-jank hundred-step coding sessions**: Extracts diffs and deliverables off the UI thread with debouncing, indexes tool outputs in `O(1)` with surrogate-safe memory caps, and streams replies with `StringBuilder`, `O(1)` incremental token estimates, 24ms frame coalescing, and Markdown paragraph caching; native text selection stays strictly scoped to message bodies and APK install buttons pin to the top so links never get blocked;
+- **Hardened transport & credentials**: Pre-registers `streamId` before opening streams to prevent first-frame race drops, reassembles >4 MiB frames strictly in FIFO order up to 16 MiB, keeps encrypted relay probes running independently alongside LAN direct, enforces 180-second tiered transcription timeouts to prevent duplicate submits, and protects single-use `refresh_token` values with concurrent single-flight rotation and monotonic synchronous persistence;
+- **Saturates your self-hosted public relay over 5G/WAN** and shifts seamlessly to [`lan-direct/`](lan-direct/) on the same Wi-Fi, opening high-res images/SVGs/videos/PDF/Office/APKs directly in-app.
 
 <details>
-<summary><strong>🔧 Under the Hood for Engineers (v2.0.0 Architecture)</strong></summary>
+<summary><strong>🔧 Under the Hood for Engineers (v2.1.0 Architecture)</strong></summary>
 
-- **Single-shot attachment transport (`result_attachment`)**: `/phone-bridge` declares `input.attachments = true`; large trees and screenshots upload once via `fileUploads/upload` and pass a file receipt (automatic fallback to 8-way concurrent `result_chunk` on legacy hosts).
-- **Event-driven UI quiescence (`waitForUiSettle`)**: Observes `TYPE_WINDOW_STATE_CHANGED` / `TYPE_WINDOW_CONTENT_CHANGED` settle timestamps (~90ms on crisp screens, bounded wait on slow mini-programs).
-- **3-layer visual grounding + perceptual diff**: Unified physical full-screen metrics (`WindowManager.maximumWindowMetrics`), `1–9` coordinate rulers, collision-avoided Set-of-Mark `[1][2]...` badges, red `⊕` last-tap marker on stuck retries, and `16×16` luminance hash `pixelSig`.
-- **Guarded micro-batching (`phone_act_batch`)**: Executes 1–5 deterministic actions per roundtrip with per-step `PhoneControlGuard` evaluation and immediate abort on unexpected package switches or errors.
-- **Zero-extra-cost voice brief pipeline**: Hidden `<!--VOICE_BRIEF-->...<!--/VOICE_BRIEF-->` extraction + streaming/bubble sanitizer + `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` focus management + structured offline fallback.
+- **Zero-loss streaming & 16 MiB ordered reassembly**: Pre-registered `streamId` before stream open eliminates initial snapshot races with auto-resync on overflow; per-stream FIFO reassembly prevents ordinary frames from overtaking >4 MiB chunked snapshots, decoding frames up to 16 MiB.
+- **Single-flight token rotation & monotonic storage**: Rust client uses read-lock fast-path reuse plus write-lock double-checked single-flight rotation for single-use `refresh_token` values; Android adds a monotonic timestamp guard and synchronous persistence to prevent stale rollback and redundant encrypted writes.
+- **Independent relay health & tiered timeouts**: Encrypted relay probes remain active while LAN direct bypass is engaged; speech transcription uses 180-second tiered timeouts distinguishing pre-send vs. post-send failures to avoid non-idempotent retries.
+- **Heavy-session rendering pipeline**: Off-main-thread debounced diff/artifact extraction, `O(1)` tool-output hashing with surrogate-safe truncation, `StringBuilder` + `O(1)` incremental token estimation, 24ms coalesced updates, and Markdown paragraph caching; body-scoped selection avoids intercepting file links.
+- **Zoom inverse math & FIFO input queue**: Center-anchor inverse mapping, multi-display edge clamping, zoomed-viewport-center scrolling, and a single-coroutine FIFO queue coalescing trackpad moves with zero-delay pre-click flush.
+- **Self-healing control & epoch fencing**: Single-shot `result_attachment` transport (automatic 8-way `result_chunk` fallback on legacy hosts), `phone_wait` visual memory sync, sparse-tree auto-screenshots, automatic fast-model failover, `commandEpoch` cancellation of in-flight actions and uploads, and off-thread single-pass screenshot annotation with explicit `HardwareBuffer` release.
+- **Zero-extra-cost voice brief pipeline**: Hidden `<!--VOICE_BRIEF-->...<!--/VOICE_BRIEF-->` stripping, `ask_question` voice answers, multi-card combined dictation, `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` focus management, and single-pass WAV encoding.
 
 </details>
 
@@ -95,17 +103,17 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 
 ## 9 Outcomes You Feel Immediately
 
-| Everyday Scenario | Typical Cross-Platform Shell | With DSH Muscle Go · BSLab v2.0.0 |
+| Everyday Scenario | Typical Cross-Platform Shell | With DSH Muscle Go · BSLab v2.1.0 |
 | :--- | :--- | :--- |
-| **1. Footprint & Launch** | 200–300 MB heavy shell, slow boot, high RAM | **6.5 MB APK** — tens of times smaller, ~300ms cold start, minimal RAM footprint |
-| **2. Connection Stability** | Endless spinners on reconnect or thread switch | **Connects fast and stays alive** — swap seamlessly between self-hosted cloud relays and same-Wi-Fi LAN direct |
-| **3. Long Sessions** | Multi-turn threads lag or time out on open | **Long sessions open instantly** — read the latest output and reply right away, load older history on demand |
-| **4. Remote File Pulls** | Stalls on cellular / WAN networks | **Saturates your self-hosted relay over WAN** and shifts automatically to full-speed LAN on the same Wi-Fi; 50 MB transfers with resume & cancel |
-| **5. Opening Deliverables** | File paths only; giant images, videos & APKs fail | **Inspect large images & SVGs, play videos, read Markdown/PDF/Office docs & mobile tables, and install freshly built APKs right inside the app** |
-| **6. Driving Voice Cockpit** | Stare at tiny text or listen to raw file paths | **One-tap full-screen Driving Mode distills long replies into crisp spoken briefings with zero extra API cost; hold the lower half-screen to approve, pick options, or follow up hands-free** |
-| **7. Voice-Orb Phone Control** | Chat-only; cannot operate other apps on your phone | **Hold the edge voice orb and let AI inspect the screen & drive multi-step actions** with single-shot bulk upload, visual numbering, red-crosshair self-correction, batch chains, and strict payment/delete guardrails |
-| **8. Live Desktop Screen** | Chat-only blind control; requires extra remote-desktop apps | **Built-in live secondary screen for your Mac**: multi-monitor switch, direct touch/trackpad, **draw red circles/arrows straight on the live desktop to ask AI**, plus one-tap sleep/wake/lock |
-| **9. Field Media Input** | Dig through system pickers; cross-session mix-ups | **Snap photos, shoot video, pick media, or record raw audio straight from the composer** into your desktop agent with strict per-session isolation |
+| **1. Footprint & Launch** | 200–300 MB heavy shell, slow boot, high RAM | **6.6 MB APK** — tens of times smaller, ~300ms cold start, minimal RAM footprint |
+| **2. Connection Stability** | Endless spinners on reconnect or thread switch | **Zero-loss first frames, 16 MiB ordered reassembly & independent relay probes** alongside LAN direct, with single-flight token rotation |
+| **3. Hundred-Step Sessions** | Long threads stutter, lag, or time out | **Off-thread diff/artifact extraction, `O(1)` incremental streaming & Markdown caching** keep hundred-step sessions effortless |
+| **4. Remote File Pulls** | Stalls on cellular / WAN networks | **Saturates your self-hosted relay over WAN** and shifts to LAN on the same Wi-Fi; 50 MB resumable transfers & 180s tiered audio timeouts |
+| **5. Opening Deliverables** | File paths only; giant images, videos & APKs fail | **Inspect images/SVGs, play videos, read docs/tables & install APKs in-app**, with pinned install buttons and unblocked links |
+| **6. Driving Voice Cockpit** | Stare at tiny text or listen to raw file paths | **Voice answers to prompts, one-shot multi-card dictation & 115s auto-submit** with ducking-safe car TTS and zero extra API cost |
+| **7. Voice-Orb Phone Control** | Chat-only; cannot operate other apps on your phone | **Single-shot uploads, post-wait visual sync, sparse auto-screenshots, model failover & instant cancel** with strict payment/delete guardrails |
+| **8. Live Desktop Screen** | Misaligned zoomed taps; out-of-order gestures | **Pixel-accurate `2x–4x` zoomed taps & strict FIFO trackpad/click ordering**, red-circle draw-to-ask AI, and one-tap sleep/wake/lock |
+| **9. Field Media Input** | Heavy audio buffers & cross-session mix-ups | **Snap photos, shoot video, pick media & record audio in the composer** with single-pass WAV encoding and strict session isolation |
 
 ---
 

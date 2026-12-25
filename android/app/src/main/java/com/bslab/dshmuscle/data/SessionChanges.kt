@@ -42,6 +42,16 @@ private val FILE_EDIT_TOOLS = setOf(
     "edit", "write", "delete_file", "remove_file",
 )
 
+private val FILE_EDIT_NAME_HINTS = listOf(
+    "edit", "write", "patch", "create", "replace", "delete", "remove",
+)
+
+private fun mayEditFileByName(name: String): Boolean {
+    if (name == "agy_tool" || name.endsWith("omni_tool")) return true
+    val lower = name.lowercase()
+    return FILE_EDIT_NAME_HINTS.any { lower.contains(it) }
+}
+
 /**
  * Aggregates all workspace file edits and deliverables produced during the
  * current session so users can review every touched file and its red/green diff
@@ -57,6 +67,7 @@ fun extractSessionChanges(rows: List<ChatItem>): SessionChangesSummary {
                 if (deliverables.none { it.path == row.path }) deliverables += row
             }
             is ChatItem.Tool -> {
+                if (!mayEditFileByName(row.name)) continue
                 val (toolName, args) = unwrapToolPayload(row.name, row.arguments)
                 val lower = toolName.lowercase()
                 if (lower !in FILE_EDIT_TOOLS && !lower.contains("edit") && !lower.contains("write") && !lower.contains("patch")) {
@@ -149,10 +160,12 @@ private class MutableChange(
 
 private fun unwrapToolPayload(rawName: String, rawArgs: String): Pair<String, JSONObject> {
     val parsed = runCatching { JSONObject(rawArgs) }.getOrNull() ?: JSONObject()
-    if (rawName == "agy_tool") {
+    if (rawName == "agy_tool" || rawName.endsWith("omni_tool")) {
         val innerName = parsed.str("tool") ?: parsed.str("name") ?: rawName
-        val innerArgs = parsed.optJSONObject("args")
+        val innerArgs = parsed.optJSONObject("input")
+            ?: parsed.optJSONObject("args")
             ?: parsed.optJSONObject("arguments")
+            ?: parsed.str("input")?.let { runCatching { JSONObject(it) }.getOrNull() }
             ?: parsed.str("args")?.let { runCatching { JSONObject(it) }.getOrNull() }
             ?: parsed
         return innerName to innerArgs

@@ -208,7 +208,19 @@ function requiresPrimaryRemotePeer(endpoint, args) {
   return false;
 }
 
-export function createDispatchRpc(ctx, getPeer = null) {
+export function endpointTimeoutMs(endpoint) {
+  if (endpoint === "speech/transcribe") return 180_000;
+  if (
+    endpoint === "officeKit/render" ||
+    endpoint === "officeToPdf/render" ||
+    endpoint === "fileUploads/upload"
+  ) {
+    return 90_000;
+  }
+  return 65_000;
+}
+
+export function createDispatchRpc(ctx, getPeer = null, { timeoutMsFor = endpointTimeoutMs } = {}) {
   let fallbackPeer = null;
   const resolvePeer = () => {
     const external = typeof getPeer === "function" ? getPeer() : null;
@@ -236,6 +248,9 @@ export function createDispatchRpc(ctx, getPeer = null) {
         const value = await gateway.invoke({ namespace: parsed.namespace, method: parsed.method, args, signal, peer });
         return hydrateRpcValue(value);
       } catch (err) {
+        if (signal?.aborted || err?.name === "TimeoutError" || err?.name === "AbortError") {
+          throw rpcError("TIMEOUT", err?.message || "lan rpc timed out");
+        }
         throw rpcError(err?.code || "rpc_error", err?.message || "gateway invoke failed");
       }
     }
@@ -249,7 +264,7 @@ export function createDispatchRpc(ctx, getPeer = null) {
       throw rpcError("gateway_unavailable", `${endpoint} requires primary remote peer; fall back to cloud relay`);
     }
     const gateway = getGateway(ctx);
-    const signal = AbortSignal.timeout(25_000);
+    const signal = AbortSignal.timeout(timeoutMsFor(endpoint));
     try {
       const value = await invokeGateway(gateway, endpoint, args, signal);
       if (endpoint === "directoryPicker/list" && value && typeof value === "object" && !Array.isArray(value)) {
@@ -257,6 +272,9 @@ export function createDispatchRpc(ctx, getPeer = null) {
       }
       return value;
     } catch (err) {
+      if (signal.aborted || err?.name === "TimeoutError" || err?.name === "AbortError") {
+        throw rpcError("TIMEOUT", err?.message || "lan rpc timed out");
+      }
       if (endpoint === "directoryPicker/list" && needsDirectoryFallback(err?.code, err?.message)) {
         return listHostDirectory(args?.path, signal);
       }

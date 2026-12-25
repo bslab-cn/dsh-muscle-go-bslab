@@ -8,7 +8,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createBridge } from "./bridge-core.mjs";
 import { startBridgeServer, handlePhoneAction, apply } from "./index.js";
-import { createVoiceAgent, resolveFastRoute, compactObservation } from "./voice-agent.mjs";
+import { createVoiceAgent, resolveFastRoute, compactObservation, safeSlice } from "./voice-agent.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dev = { model: "Pixel", sdk: 34, accessibilityEnabled: true, controlEnabled: true, emergencyStopped: false, currentPackage: "com.demo" };
@@ -1117,6 +1117,240 @@ test("v1.4.0: brief_summarize distills long replies via inline text or file atta
     assert.ok(capturedPrompt.includes("立即发布"));
   } finally {
     try { fs.unlinkSync(tmpFile); } catch {}
+    bridge.dispose();
+  }
+});
+
+test("safeSlice never splits UTF-16 emoji surrogate pairs in phone-bridge text truncation", () => {
+  const s = "A".repeat(87) + "🎄B";
+  const cut = safeSlice(s, 88);
+  assert.equal(cut.isWellFormed(), true);
+  assert.equal(cut, "A".repeat(87));
+  assert.equal(safeSlice("hi\ud83c", 10).isWellFormed(), true);
+});
+
+test("phone_wait(observeAfter: true) updates full visionState and auto-attaches screenshot for sparse/vision apps", async () => {
+  const bridge = createBridge();
+  const savedImages = [];
+  const fakeAttachments = {
+    async saveImage(input) {
+      savedImages.push(input);
+      return { attachmentId: `att-wait-${savedImages.length}`, mediaType: input.mediaType };
+    }
+  };
+  let step = 0;
+  let sawWaitAutoShot = false;
+  let sawPixelChangedAfterWait = false;
+  let observedStuckTap = null;
+  const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64");
+  const newPixelSig = "2222222222222222222222222222222222222222222222222222222222222222";
+  const waitPixelSig = "1111111111111111111111111111111111111111111111111111111111111111";
+
+  const fakeLlm = {
+    async listProviders() { return [{ id: "deepseek" }]; },
+    async listModels() { return [{ id: "deepseek-flash", inputModalities: ["text", "image"] }]; },
+    async *stream(opts) {
+      step++;
+      if (step === 1) {
+        // First wait on a sparse WeChat mini-program page after package switch -> must auto-attach screenshot
+        yield {
+          type: "block-end",
+          index: 0,
+          block: { type: "tool-call", id: "wt1", name: "phone_wait", arguments: JSON.stringify({ ms: 100, observeAfter: true }) }
+        };
+      } else if (step === 2) {
+        const lastTool = opts.messages[opts.messages.length - 1];
+        sawWaitAutoShot = lastTool.content.some((b) => b.type === "image");
+        // Click nodeId "n_after" whose coords ONLY exist if phone_wait called rememberObservation
+        yield {
+          type: "block-end",
+          index: 0,
+          block: { type: "tool-call", id: "wt2", name: "phone_act", arguments: JSON.stringify({ action: "click", nodeId: "n_after" }) }
+        };
+      } else if (step === 3) {
+        // Because phone_wait saved waitPixelSig and click returned newPixelSig, it must NOT falsely report stuckHint
+        const parsed = JSON.parse(opts.messages[opts.messages.length - 1].content[0].text);
+        sawPixelChangedAfterWait = parsed.pixelChanged === true && !parsed.stuckHint;
+        // Now click n_after again with identical tree AND identical pixelSig -> stuck should report lastTap from phone_wait's n_after coords!
+        yield {
+          type: "block-end",
+          index: 0,
+          block: { type: "tool-call", id: "wt3", name: "phone_act", arguments: JSON.stringify({ action: "click", nodeId: "n_after" }) }
+        };
+      } else {
+        yield {
+          type: "block-end",
+          index: 0,
+          block: { type: "tool-call", id: "wt4", name: "phone_done", arguments: JSON.stringify({ summary: "等待后记忆与自动截屏正常" }) }
+        };
+      }
+      yield { type: "finish", reason: { kind: "tool-calls" } };
+    }
+  };
+
+  const agent = createVoiceAgent({ bridge, getLlm: () => fakeLlm, getAttachments: () => fakeAttachments, launchRetryWaitMs: 0 });
+  const waitNodes = [{ id: "n_after", text: "加载完成按钮", clickable: true, bounds: [200, 1000, 800, 1200] }]; // center p=[500, 550] on 1000x2000
+  let running = true;
+  let actCount = 0;
+  const observeCalls = [];
+  const phone = (async () => {
+    while (running) {
+      const polled = await handlePhoneAction(bridge, { action: "poll", device: dev, timeoutMs: 100 }, agent);
+      const c = polled.command;
+      if (!c) continue;
+      if (c.type === "notify") {
+        await handlePhoneAction(bridge, { action: "result", id: c.id, ok: true, data: { shown: true } }, agent);
+      } else if (c.type === "observe") {
+        observeCalls.push(c.payload);
+        if (Number.isFinite(c.payload.lastTapRx) && Number.isFinite(c.payload.lastTapRy)) {
+          observedStuckTap = [c.payload.lastTapRx, c.payload.lastTapRy];
+        }
+        const sig = actCount === 0 ? waitPixelSig : newPixelSig;
+        await handlePhoneAction(bridge, {
+          action: "result",
+          id: c.id,
+          ok: true,
+          data: {
+            package: "com.tencent.mm",
+            screen: [1000, 2000],
+            pixelSig: sig,
+            nodes: waitNodes,
+            ...(c.payload.includeScreenshot ? { screenshotBase64: fakeJpeg, screenshotMime: "image/jpeg" } : {})
+          }
+        }, agent);
+      } else if (c.type === "act") {
+        actCount++;
+        await handlePhoneAction(bridge, {
+          action: "result",
+          id: c.id,
+          ok: true,
+          data: {
+            action: "click",
+            done: true,
+            observation: {
+              package: "com.tencent.mm",
+              screen: [1000, 2000],
+              pixelSig: newPixelSig,
+              nodes: waitNodes
+            }
+          }
+        }, agent);
+      }
+    }
+  })();
+
+  try {
+    const start = await handlePhoneAction(bridge, { action: "voice_task", text: "等页面加载完点按钮", currentPackage: "com.bbk.launcher2" }, agent);
+    assert.equal(start.ok, true);
+    const fin = await agent.waitActive();
+    assert.equal(fin.status, "done");
+    assert.equal(sawWaitAutoShot, true);
+    assert.equal(sawPixelChangedAfterWait, true);
+    assert.deepEqual(observedStuckTap, [500, 550]);
+    assert.equal(observeCalls[0].includeScreenshot, false);
+    assert.equal(observeCalls[1].includeScreenshot, true);
+    assert.equal(fin.trace[0].screenshot, true);
+  } finally {
+    running = false;
+    await phone;
+    bridge.dispose();
+  }
+});
+
+test("cachedRoute invalidates and seamlessly switches to fallback model on primary error", async () => {
+  const bridge = createBridge();
+  const calls = [];
+  const fakeAttachments = {
+    async saveImage(input) {
+      return { attachmentId: "att-route-1", mediaType: input.mediaType };
+    }
+  };
+  const fakeLlm = {
+    async listProviders() { return [{ id: "deepseek" }, { id: "backup" }]; },
+    async listModels(pid) {
+      if (pid === "deepseek") return [{ id: "deepseek-flash", inputModalities: ["text", "image"] }];
+      if (pid === "backup") return [{ id: "backup-flash", inputModalities: ["text"] }];
+      return [];
+    },
+    async *stream(opts) {
+      calls.push({ provider: opts.provider, model: opts.model, purpose: opts.purpose });
+      if (opts.provider === "deepseek" && opts.model === "deepseek-flash") {
+        // First call returns stream-level error finish; brief call throws directly
+        if (opts.purpose === "phone-brief-summary") {
+          throw new Error("HTTP 429 rate limited");
+        }
+        yield { type: "finish", reason: { kind: "error", failure: { status: 402, message: "insufficient balance" } } };
+        return;
+      }
+      if (opts.purpose === "phone-brief-summary") {
+        yield { type: "block-end", index: 0, block: { type: "text", text: "已切换到备用模型完成播报。" } };
+        yield { type: "finish", reason: { kind: "stop" } };
+        return;
+      }
+      // Verify any lingering image blocks were stripped after switching to text-only backup model
+      for (const msg of opts.messages) {
+        if (Array.isArray(msg.content)) {
+          assert.equal(msg.content.some((b) => b.type === "image"), false);
+        }
+      }
+      yield { type: "block-end", index: 0, block: { type: "tool-call", id: "fb1", name: "phone_done", arguments: JSON.stringify({ summary: "备用模型接管成功" }) } };
+      yield { type: "finish", reason: { kind: "tool-calls" } };
+    }
+  };
+
+  // resolveFastRoute respects excludedKeys and skips excluded fallback too
+  const skipped = await resolveFastRoute(
+    fakeLlm,
+    () => ({ provider: "deepseek", model: "deepseek-flash" }),
+    new Set(["deepseek/deepseek-flash"])
+  );
+  assert.deepEqual(skipped, { provider: "backup", model: "backup-flash", supportsImage: false });
+  const exhausted = await resolveFastRoute(
+    fakeLlm,
+    () => ({ provider: "backup", model: "backup-flash" }),
+    new Set(["deepseek/deepseek-flash", "backup/backup-flash"])
+  );
+  assert.equal(exhausted, null);
+
+  const agent = createVoiceAgent({ bridge, getLlm: () => fakeLlm, getAttachments: () => fakeAttachments, launchRetryWaitMs: 0 });
+  let running = true;
+  const phone = (async () => {
+    while (running) {
+      const polled = await handlePhoneAction(bridge, { action: "poll", device: dev, timeoutMs: 100 }, agent);
+      if (polled.command?.type === "notify") {
+        await handlePhoneAction(bridge, { action: "result", id: polled.command.id, ok: true, data: { shown: true } }, agent);
+      }
+    }
+  })();
+
+  try {
+    // 1. Voice task switches from failing deepseek/deepseek-flash to backup/backup-flash and disables vision
+    const start = await handlePhoneAction(bridge, { action: "voice_task", text: "测试自动切换模型" }, agent);
+    assert.equal(start.ok, true);
+    assert.equal(start.route.model, "deepseek-flash");
+    const fin = await agent.waitActive();
+    assert.equal(fin.status, "done");
+    assert.equal(fin.reply, "备用模型接管成功");
+    assert.equal(fin.route.provider, "backup");
+    assert.equal(fin.route.model, "backup-flash");
+    assert.equal(fin.visionEnabled, false);
+    assert.equal(agent.getStatus().cachedRoute.model, "backup-flash");
+
+    // 2. Subsequent task uses cached backup route directly without hitting dead primary again
+    const nextStart = await handlePhoneAction(bridge, { action: "voice_task", text: "再次执行" }, agent);
+    assert.equal(nextStart.route.model, "backup-flash");
+    await agent.waitActive();
+
+    // 3. summarizeBrief also invalidates failing route and retries with fallback
+    const agent2 = createVoiceAgent({ bridge, getLlm: () => fakeLlm, launchRetryWaitMs: 0 });
+    const briefRes = await handlePhoneAction(bridge, { action: "brief_summarize", text: "一段需要播报的长回复" }, agent2);
+    assert.equal(briefRes.ok, true);
+    assert.equal(briefRes.model, "backup-flash");
+    assert.equal(briefRes.brief, "已切换到备用模型完成播报。");
+    assert.equal(agent2.getStatus().cachedRoute.model, "backup-flash");
+  } finally {
+    running = false;
+    await phone;
     bridge.dispose();
   }
 });

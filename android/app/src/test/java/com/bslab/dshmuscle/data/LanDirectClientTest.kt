@@ -247,4 +247,105 @@ class LanDirectClientTest {
         assertTrue(c.isActive)
         assertEquals(listOf("lan"), routes)
     }
+
+    @Test
+    fun tieredReadTimeoutsArePassedToTransport() {
+        val seenTimeouts = mutableListOf<Int>()
+        val t = LanHttpTransport { method, _, _, _, _, readTimeoutMs ->
+            if (method == "GET") LanHttpResponse(200, """{"ok":true,"lan":true,"rpcReady":true}""")
+            else {
+                seenTimeouts += readTimeoutMs
+                LanHttpResponse(200, """{"ok":true,"value":{}}""")
+            }
+        }
+        val c = LanDirectClient(transport = t, clock = { now }, allowLoopback = true)
+        assertTrue(c.probeAndActivate(ticket(), now))
+        assertEquals(LanRpcOutcome.Success("{}"), c.tryCallRpc("speech/transcribe", "{}"))
+        assertEquals(LanRpcOutcome.Success("{}"), c.tryCallRpc("officeKit/render", "{}"))
+        assertEquals(LanRpcOutcome.Success("{}"), c.tryCallRpc("officeToPdf/render", "{}"))
+        assertEquals(LanRpcOutcome.Success("{}"), c.tryCallRpc("fileUploads/upload", "{}"))
+        assertEquals(LanRpcOutcome.Success("{}"), c.tryCallRpc("session/list", "{}"))
+        assertEquals(listOf(180_000, 90_000, 90_000, 90_000, 65_000), seenTimeouts)
+    }
+
+    @Test
+    fun connectExceptionSafelyFallsBackEvenForNonIdempotentWrites() {
+        val t = LanHttpTransport { method, _, _, _, _, _ ->
+            if (method == "GET") LanHttpResponse(200, """{"ok":true,"lan":true,"rpcReady":true}""")
+            else throw LanConnectException("refused")
+        }
+        val c = LanDirectClient(transport = t, clock = { now }, allowLoopback = true, onRouteChanged = { routes += it })
+        assertTrue(c.probeAndActivate(ticket(), now))
+        assertEquals(LanRpcOutcome.Fallback, c.tryCallRpc("session/prompt", """{"request":{}}"""))
+        assertFalse(c.isActive)
+        assertEquals(listOf("lan", "relay"), routes)
+    }
+
+    @Test
+    fun postWriteTimeoutAndServerErrorsAvoidDoubleSendForWritesWhileRetryingReads() {
+        // 1. SocketTimeoutException after write: non-idempotent write returns BusinessError("TIMEOUT"), read returns Fallback
+        val timeoutTransport = LanHttpTransport { method, _, _, _, _, _ ->
+            if (method == "GET") LanHttpResponse(200, """{"ok":true,"lan":true,"rpcReady":true}""")
+            else throw java.net.SocketTimeoutException("read timed out")
+        }
+        val cPromptTimeout = LanDirectClient(transport = timeoutTransport, clock = { now }, allowLoopback = true)
+        assertTrue(cPromptTimeout.probeAndActivate(ticket(), now))
+        val promptErr = cPromptTimeout.tryCallRpc("session/prompt", "{}")
+        assertTrue(promptErr is LanRpcOutcome.BusinessError)
+        assertEquals("TIMEOUT", (promptErr as LanRpcOutcome.BusinessError).code)
+        assertTrue(SendFailureClassifier.isOutcomeUnknown(promptErr.code))
+        assertFalse(cPromptTimeout.isActive)
+
+        val cCmdTimeout = LanDirectClient(transport = timeoutTransport, clock = { now }, allowLoopback = true)
+        assertTrue(cCmdTimeout.probeAndActivate(ticket(), now))
+        val cmdErr = cCmdTimeout.tryCallRpc("commands/execute", """{"line":"/compact"}""")
+        assertTrue(cmdErr is LanRpcOutcome.BusinessError)
+        assertEquals("TIMEOUT", (cmdErr as LanRpcOutcome.BusinessError).code)
+        assertFalse(cCmdTimeout.isActive)
+
+        val cReadTimeout = LanDirectClient(transport = timeoutTransport, clock = { now }, allowLoopback = true)
+        assertTrue(cReadTimeout.probeAndActivate(ticket(), now))
+        assertEquals(LanRpcOutcome.Fallback, cReadTimeout.tryCallRpc("session/list", "{}"))
+        assertFalse(cReadTimeout.isActive)
+
+        // 2. HTTP 500: write returns BusinessError("TIMEOUT"), read returns Fallback
+        rpcStatus = 500
+        rpcBody = "internal error"
+        val cWrite500 = client()
+        assertTrue(cWrite500.probeAndActivate(ticket(), now))
+        val err500 = cWrite500.tryCallRpc("session/prompt", "{}")
+        assertTrue(err500 is LanRpcOutcome.BusinessError)
+        assertEquals("TIMEOUT", (err500 as LanRpcOutcome.BusinessError).code)
+        assertFalse(cWrite500.isActive)
+
+        val cRead500 = client()
+        assertTrue(cRead500.probeAndActivate(ticket(), now))
+        assertEquals(LanRpcOutcome.Fallback, cRead500.tryCallRpc("session/list", "{}"))
+        assertFalse(cRead500.isActive)
+
+        // 3. Desktop envelope code="TIMEOUT": write returns BusinessError("TIMEOUT"), idempotent speech/transcribe returns Fallback
+        rpcStatus = 200
+        rpcBody = """{"ok":false,"error":{"code":"TIMEOUT","message":"lan rpc timed out"}}"""
+        val cWriteCode = client()
+        assertTrue(cWriteCode.probeAndActivate(ticket(), now))
+        val errCode = cWriteCode.tryCallRpc("session/prompt", "{}")
+        assertTrue(errCode is LanRpcOutcome.BusinessError)
+        assertEquals("TIMEOUT", (errCode as LanRpcOutcome.BusinessError).code)
+        assertFalse(cWriteCode.isActive)
+
+        val cSpeechCode = client()
+        assertTrue(cSpeechCode.probeAndActivate(ticket(), now))
+        assertEquals(LanRpcOutcome.Fallback, cSpeechCode.tryCallRpc("speech/transcribe", "{}"))
+        assertFalse(cSpeechCode.isActive)
+    }
+
+    @Test
+    fun http401FallsBackEvenForNonIdempotentWrites() {
+        val c = client()
+        assertTrue(c.probeAndActivate(ticket(), now))
+        rpcStatus = 401
+        assertEquals(LanRpcOutcome.Fallback, c.tryCallRpc("session/prompt", "{}"))
+        assertFalse(c.isActive)
+        assertEquals(listOf("lan", "relay"), routes)
+    }
 }

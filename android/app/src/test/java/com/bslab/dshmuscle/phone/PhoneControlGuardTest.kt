@@ -124,4 +124,96 @@ class PhoneControlGuardTest {
         assertTrue(com.bslab.dshmuscle.data.VoiceRecorder.isAllZeroPcm(ByteArray(3200)))
         assertFalse(com.bslab.dshmuscle.data.VoiceRecorder.isAllZeroPcm(byteArrayOf(0, 0, 12, 0)))
     }
+
+    @Test fun commandTimeoutCoversConfirmWindowAndStaysBelowDesktopCap() {
+        val confirmMs = PhoneControlGuard.CONFIRM_TIMEOUT_MS
+        val actTimeout = PhoneControlBridge.commandTimeoutMsFor("act")
+        val batchTimeout = PhoneControlBridge.commandTimeoutMsFor("act_batch")
+        assertEquals(41_000L, actTimeout)
+        assertEquals(46_000L, batchTimeout)
+        assertEquals(22_000L, PhoneControlBridge.commandTimeoutMsFor("observe"))
+        assertEquals(15_000L, PhoneControlBridge.commandTimeoutMsFor("status"))
+        assertEquals(15_000L, PhoneControlBridge.commandTimeoutMsFor("list_apps"))
+        assertEquals(15_000L, PhoneControlBridge.commandTimeoutMsFor("notify"))
+        assertEquals(15_000L, PhoneControlBridge.commandTimeoutMsFor("emergency_stop"))
+        assertTrue("act 超时必须大于高危确认窗口", actTimeout > confirmMs)
+        assertTrue("act 超时必须低于桌面端 45s 上限", actTimeout < 45_000L)
+        assertTrue("act_batch 超时必须大于高危确认窗口", batchTimeout > confirmMs)
+        assertTrue("act_batch 超时必须低于桌面端 50s 上限", batchTimeout < 50_000L)
+    }
+
+    @Test fun resolveObserveLastTapPrefersPayloadThenFallsBackToResolvedTapOnScreenshot() {
+        val tap = org.json.JSONArray().put(320.5).put(640.25)
+        // observeScreenshot=true 且 payload 未传时回落到 resolvedTap
+        assertEquals(
+            320.5 to 640.25,
+            PhoneControlBridge.resolveObserveLastTap(org.json.JSONObject(), observeShot = true, resolvedTap = tap),
+        )
+        // observeScreenshot=false 且 payload 未传时不回传红十字坐标
+        assertEquals(
+            null to null,
+            PhoneControlBridge.resolveObserveLastTap(org.json.JSONObject(), observeShot = false, resolvedTap = tap),
+        )
+        // payload 显式传入坐标时优先使用 payload，即使 observeShot=false
+        val explicit = org.json.JSONObject().put("lastTapRx", 100.0).put("lastTapRy", 200.0)
+        assertEquals(
+            100.0 to 200.0,
+            PhoneControlBridge.resolveObserveLastTap(explicit, observeShot = true, resolvedTap = tap),
+        )
+        assertEquals(
+            100.0 to 200.0,
+            PhoneControlBridge.resolveObserveLastTap(explicit, observeShot = false, resolvedTap = tap),
+        )
+        // 仅传一个分量时，缺失分量回落到 resolvedTap
+        val partial = org.json.JSONObject().put("lastTapRx", 111.0)
+        assertEquals(
+            111.0 to 640.25,
+            PhoneControlBridge.resolveObserveLastTap(partial, observeShot = true, resolvedTap = tap),
+        )
+        // 非法长度、字符串 NaN/Infinity 或 null 被忽略
+        val badTap = org.json.JSONArray().put(320.0)
+        assertEquals(
+            null to null,
+            PhoneControlBridge.resolveObserveLastTap(org.json.JSONObject(), observeShot = true, resolvedTap = badTap),
+        )
+        val nonFinite = org.json.JSONObject().put("lastTapRx", "NaN").put("lastTapRy", "Infinity")
+        assertEquals(
+            320.5 to 640.25,
+            PhoneControlBridge.resolveObserveLastTap(nonFinite, observeShot = true, resolvedTap = tap),
+        )
+        val nullCoords = org.json.JSONObject().put("lastTapRx", org.json.JSONObject.NULL).put("lastTapRy", org.json.JSONObject.NULL)
+        assertEquals(
+            320.5 to 640.25,
+            PhoneControlBridge.resolveObserveLastTap(nullCoords, observeShot = true, resolvedTap = tap),
+        )
+    }
+
+    @Test fun screenshotCompressBudgetLadderMatchesThresholds() {
+        assertEquals(
+            PhoneControlAccessibilityService.ScreenshotCompressAction.ACCEPT,
+            PhoneControlAccessibilityService.nextScreenshotCompressAction(58_000, stage = 0),
+        )
+        assertEquals(
+            PhoneControlAccessibilityService.ScreenshotCompressAction.RECOMPRESS_QUALITY,
+            PhoneControlAccessibilityService.nextScreenshotCompressAction(58_001, stage = 0),
+        )
+        assertEquals(
+            PhoneControlAccessibilityService.ScreenshotCompressAction.ACCEPT,
+            PhoneControlAccessibilityService.nextScreenshotCompressAction(66_000, stage = 1),
+        )
+        assertEquals(
+            PhoneControlAccessibilityService.ScreenshotCompressAction.DOWNSCALE_AND_RECOMPRESS,
+            PhoneControlAccessibilityService.nextScreenshotCompressAction(66_001, stage = 1),
+        )
+        assertEquals(
+            PhoneControlAccessibilityService.ScreenshotCompressAction.ACCEPT,
+            PhoneControlAccessibilityService.nextScreenshotCompressAction(99_999, stage = 2),
+        )
+    }
+
+    @Test fun commandEpochGuardStopsStaleTasksAndEmergencyStop() {
+        assertTrue(PhoneControlBridge.isEpochActive(currentEpoch = 3L, myEpoch = 3L, stopped = false))
+        assertFalse(PhoneControlBridge.isEpochActive(currentEpoch = 4L, myEpoch = 3L, stopped = false))
+        assertFalse(PhoneControlBridge.isEpochActive(currentEpoch = 3L, myEpoch = 3L, stopped = true))
+    }
 }

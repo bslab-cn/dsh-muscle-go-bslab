@@ -125,4 +125,281 @@ class DrivingBriefEngineTest {
         val streaming = "正文内容在这里。\n\n<!--VOICE_BRIEF-->正在生成口播稿还没闭合"
         assertEquals("正文内容在这里。", DrivingBriefEngine.stripVoiceBriefMarkup(streaming))
     }
+
+    @Test
+    fun pendingQuestionVoiceIntentsAnswerSkipAndCustomizeProperly() {
+        val singleAsk = HostRequest.Ask(
+            eventId = "evt-1",
+            sessionId = "s1",
+            questions = listOf(
+                Question(
+                    id = "q1",
+                    question = "什么时候发布？",
+                    header = "发布时间",
+                    detail = null,
+                    options = listOf(
+                        QuestionOption("立即发布", null),
+                        QuestionOption("(推荐) 今晚八点发布", null),
+                        QuestionOption("明天上午发布", null),
+                    ),
+                    multi = false,
+                ),
+            ),
+        )
+
+        // 报号选答案
+        val pick1 = DrivingBriefEngine.parseDrivingVoiceIntent("选 1", false, null, singleAsk)
+        assertTrue(pick1 is DrivingVoiceIntent.AnswerPendingQuestion)
+        assertEquals(
+            listOf(Triple("q1", listOf("立即发布"), null)),
+            (pick1 as DrivingVoiceIntent.AnswerPendingQuestion).answers,
+        )
+
+        val pick2 = DrivingBriefEngine.parseDrivingVoiceIntent("第二个", false, null, singleAsk)
+        assertTrue(pick2 is DrivingVoiceIntent.AnswerPendingQuestion)
+        assertEquals(
+            listOf(Triple("q1", listOf("(推荐) 今晚八点发布"), null)),
+            (pick2 as DrivingVoiceIntent.AnswerPendingQuestion).answers,
+        )
+
+        // 直接说选项文字
+        val byLabel = DrivingBriefEngine.parseDrivingVoiceIntent("明天上午发布", false, null, singleAsk)
+        assertTrue(byLabel is DrivingVoiceIntent.AnswerPendingQuestion)
+        assertEquals(
+            listOf(Triple("q1", listOf("明天上午发布"), null)),
+            (byLabel as DrivingVoiceIntent.AnswerPendingQuestion).answers,
+        )
+
+        // 按推荐回答（优先推荐标记，无标记兜底首项）
+        val byRec = DrivingBriefEngine.parseDrivingVoiceIntent("按推荐的", false, null, singleAsk)
+        assertTrue(byRec is DrivingVoiceIntent.AnswerPendingQuestion)
+        assertEquals(
+            listOf(Triple("q1", listOf("(推荐) 今晚八点发布"), null)),
+            (byRec as DrivingVoiceIntent.AnswerPendingQuestion).answers,
+        )
+
+        val noRecAsk = singleAsk.copy(
+            questions = listOf(
+                singleAsk.questions[0].copy(
+                    options = listOf(QuestionOption("选项A", null), QuestionOption("选项B", null)),
+                ),
+            ),
+        )
+        val noRecPick = DrivingBriefEngine.parseDrivingVoiceIntent("默认推荐", false, null, noRecAsk)
+        assertTrue(noRecPick is DrivingVoiceIntent.AnswerPendingQuestion)
+        assertEquals(
+            listOf(Triple("q1", listOf("选项A"), null)),
+            (noRecPick as DrivingVoiceIntent.AnswerPendingQuestion).answers,
+        )
+
+        // 自由口述自定义回答
+        val custom = DrivingBriefEngine.parseDrivingVoiceIntent("等明天下午两点开完会再发", false, null, singleAsk)
+        assertTrue(custom is DrivingVoiceIntent.AnswerPendingQuestion)
+        assertEquals(
+            listOf(Triple("q1", emptyList<String>(), "等明天下午两点开完会再发")),
+            (custom as DrivingVoiceIntent.AnswerPendingQuestion).answers,
+        )
+
+        // 明确越界编号不误答
+        val oob = DrivingBriefEngine.parseDrivingVoiceIntent("选 9", false, null, singleAsk)
+        assertTrue(oob is DrivingVoiceIntent.SendFollowUp)
+
+        // 口头跳过 / 拒绝回答
+        assertEquals(DrivingVoiceIntent.DeclinePendingQuestion, DrivingBriefEngine.parseDrivingVoiceIntent("跳过", false, null, singleAsk))
+        assertEquals(DrivingVoiceIntent.DeclinePendingQuestion, DrivingBriefEngine.parseDrivingVoiceIntent("不回答", false, null, singleAsk))
+        assertEquals(DrivingVoiceIntent.DeclinePendingQuestion, DrivingBriefEngine.parseDrivingVoiceIntent("拒绝回答", false, null, singleAsk))
+        assertEquals(DrivingVoiceIntent.DeclinePendingQuestion, DrivingBriefEngine.parseDrivingVoiceIntent("取消", false, null, singleAsk))
+
+        // 多题问答
+        val multiAsk = HostRequest.Ask(
+            eventId = "evt-2",
+            sessionId = "s1",
+            questions = listOf(
+                Question(
+                    id = "plan",
+                    question = "选哪个业务方案？",
+                    header = "业务方案",
+                    detail = null,
+                    options = listOf(
+                        QuestionOption("(推荐) 方案A", null),
+                        QuestionOption("方案B", null),
+                    ),
+                    multi = false,
+                ),
+                Question(
+                    id = "model",
+                    question = "用哪个模型？",
+                    header = "施工模型",
+                    detail = null,
+                    options = listOf(
+                        QuestionOption("轻量模型", null),
+                        QuestionOption("(推荐) 中档主力", null),
+                        QuestionOption("高阶模型", null),
+                    ),
+                    multi = false,
+                ),
+            ),
+        )
+        val m1 = DrivingBriefEngine.parseDrivingVoiceIntent("1 和 2", false, null, multiAsk)
+        assertTrue(m1 is DrivingVoiceIntent.AnswerPendingQuestion)
+        assertEquals(
+            listOf(
+                Triple("plan", listOf("(推荐) 方案A"), null),
+                Triple("model", listOf("(推荐) 中档主力"), null),
+            ),
+            (m1 as DrivingVoiceIntent.AnswerPendingQuestion).answers,
+        )
+
+        val m2 = DrivingBriefEngine.parseDrivingVoiceIntent("第一题选 2 第二题选 1", false, null, multiAsk)
+        assertTrue(m2 is DrivingVoiceIntent.AnswerPendingQuestion)
+        assertEquals(
+            listOf(
+                Triple("plan", listOf("方案B"), null),
+                Triple("model", listOf("轻量模型"), null),
+            ),
+            (m2 as DrivingVoiceIntent.AnswerPendingQuestion).answers,
+        )
+
+        val m3 = DrivingBriefEngine.parseDrivingVoiceIntent("第一题选 2，其余按推荐", false, null, multiAsk)
+        assertTrue(m3 is DrivingVoiceIntent.AnswerPendingQuestion)
+        assertEquals(
+            listOf(
+                Triple("plan", listOf("方案B"), null),
+                Triple("model", listOf("(推荐) 中档主力"), null),
+            ),
+            (m3 as DrivingVoiceIntent.AnswerPendingQuestion).answers,
+        )
+
+        // 多题仅给一题且未说其余按推荐，不得半残提交
+        val partial = DrivingBriefEngine.parseDrivingVoiceIntent("选 2", false, null, multiAsk)
+        assertTrue(partial is DrivingVoiceIntent.SendFollowUp)
+
+        // 单题多选
+        val multiSelectAsk = HostRequest.Ask(
+            eventId = "evt-3",
+            sessionId = "s1",
+            questions = listOf(
+                Question(
+                    id = "targets",
+                    question = "发布到哪些端？",
+                    header = "发布端",
+                    detail = null,
+                    options = listOf(
+                        QuestionOption("Android", null),
+                        QuestionOption("Desktop", null),
+                        QuestionOption("Web", null),
+                    ),
+                    multi = true,
+                ),
+            ),
+        )
+        val ms = DrivingBriefEngine.parseDrivingVoiceIntent("选 1 和 2", false, null, multiSelectAsk)
+        assertTrue(ms is DrivingVoiceIntent.AnswerPendingQuestion)
+        assertEquals(
+            listOf(Triple("targets", listOf("Android", "Desktop"), null)),
+            (ms as DrivingVoiceIntent.AnswerPendingQuestion).answers,
+        )
+    }
+
+    @Test
+    fun multiGroupNumberedChoiceCardsSupportNaturalSpokenSubmissionAndRejectInvalid() {
+        val twoGroupDoc = NumberedChoicesParser.parse(
+            """
+            请同时确认以下两项：
+
+            ### 一、业务方案
+            - [1] (推荐) 保持现有架构小改
+            - [2] 拆分成独立模块
+
+            ### 二、施工模型
+            - [1] 轻量快模型
+            - [2] (推荐) 跨池中档主力
+            - [3] 当前主脑直接做
+            """.trimIndent(),
+        )
+        assertEquals(2, twoGroupDoc.groups.size)
+
+        // 按组序连报
+        listOf("选1和2", "1和2", "1、2", "1 2", "一和二", "第一个1第二个2", "问题1选1问题2选2", "方案选1模型选2").forEach { phrase ->
+            val intent = DrivingBriefEngine.parseDrivingVoiceIntent(phrase, false, twoGroupDoc)
+            assertTrue("expected PickChoice for '$phrase', got $intent", intent is DrivingVoiceIntent.PickChoice)
+            val payload = (intent as DrivingVoiceIntent.PickChoice).payloadText
+            assertTrue("group 0 must pick [1] for '$phrase': $payload", payload.contains("业务方案：[1]"))
+            assertTrue("group 1 must pick [2] for '$phrase': $payload", payload.contains("施工模型：[2]"))
+        }
+
+        // 中文数字与指定顺序
+        val picked13 = DrivingBriefEngine.parseDrivingVoiceIntent("选一和三", false, twoGroupDoc)
+        assertTrue(picked13 is DrivingVoiceIntent.PickChoice)
+        assertTrue((picked13 as DrivingVoiceIntent.PickChoice).payloadText.contains("业务方案：[1]"))
+        assertTrue(picked13.payloadText.contains("施工模型：[3]"))
+
+        val swapped = DrivingBriefEngine.parseDrivingVoiceIntent("第一组选2第二组选1", false, twoGroupDoc)
+        assertTrue(swapped is DrivingVoiceIntent.PickChoice)
+        assertTrue((swapped as DrivingVoiceIntent.PickChoice).payloadText.contains("业务方案：[2]"))
+        assertTrue(swapped.payloadText.contains("施工模型：[1]"))
+
+        // 部分指定 + 推荐兜底
+        val kwRec = DrivingBriefEngine.parseDrivingVoiceIntent("方案选1模型按推荐", false, twoGroupDoc)
+        assertTrue(kwRec is DrivingVoiceIntent.PickChoice)
+        assertTrue((kwRec as DrivingVoiceIntent.PickChoice).payloadText.contains("业务方案：[1]"))
+        assertTrue(kwRec.payloadText.contains("施工模型：[2]"))
+
+        val restRec = DrivingBriefEngine.parseDrivingVoiceIntent("选2其余按推荐", false, twoGroupDoc)
+        assertTrue(restRec is DrivingVoiceIntent.PickChoice)
+        assertTrue((restRec as DrivingVoiceIntent.PickChoice).payloadText.contains("业务方案：[2]"))
+        assertTrue(restRec.payloadText.contains("施工模型：[2]"))
+
+        val secondRest = DrivingBriefEngine.parseDrivingVoiceIntent("第二个选3其他按推荐", false, twoGroupDoc)
+        assertTrue(secondRest is DrivingVoiceIntent.PickChoice)
+        assertTrue((secondRest as DrivingVoiceIntent.PickChoice).payloadText.contains("业务方案：[1]"))
+        assertTrue(secondRest.payloadText.contains("施工模型：[3]"))
+
+        // 三组选卡
+        val threeGroupDoc = NumberedChoicesParser.parse(
+            """
+            ### 一、业务方案
+            - [1] (推荐) 方案A
+            - [2] 方案B
+
+            ### 二、施工模型
+            - [1] 模型A
+            - [2] (推荐) 模型B
+
+            ### 三、发布渠道
+            - [1] 仅本地
+            - [2] 测试包
+            - [3] (推荐) 正式包
+            """.trimIndent(),
+        )
+        assertEquals(3, threeGroupDoc.groups.size)
+        val threePick = DrivingBriefEngine.parseDrivingVoiceIntent("选2和1和3", false, threeGroupDoc)
+        assertTrue(threePick is DrivingVoiceIntent.PickChoice)
+        val threePayload = (threePick as DrivingVoiceIntent.PickChoice).payloadText
+        assertTrue(threePayload.contains("业务方案：[2]"))
+        assertTrue(threePayload.contains("施工模型：[1]"))
+        assertTrue(threePayload.contains("发布渠道：[3]"))
+
+        val threeRest = DrivingBriefEngine.parseDrivingVoiceIntent("选2，其余按推荐", false, threeGroupDoc)
+        assertTrue(threeRest is DrivingVoiceIntent.PickChoice)
+        val threeRestPayload = (threeRest as DrivingVoiceIntent.PickChoice).payloadText
+        assertTrue(threeRestPayload.contains("业务方案：[2]"))
+        assertTrue(threeRestPayload.contains("施工模型：[2]"))
+        assertTrue(threeRestPayload.contains("发布渠道：[3]"))
+
+        // 非法越界 / 数量不匹配 / 自由语句均不得误触发 PickChoice
+        listOf(
+            "选1和9",
+            "选9和2",
+            "第一组选2第二组选9",
+            "方案选9模型选1",
+            "选1",
+            "选1和2和3",
+            "帮我改一下方案二再对比模型",
+            "第二组选1",
+        ).forEach { bad ->
+            val intent = DrivingBriefEngine.parseDrivingVoiceIntent(bad, false, twoGroupDoc)
+            assertTrue("expected SendFollowUp for '$bad', got $intent", intent is DrivingVoiceIntent.SendFollowUp)
+        }
+    }
 }

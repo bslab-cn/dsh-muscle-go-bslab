@@ -40,14 +40,20 @@ data class TurnTelemetry(
     val hasMetrics: Boolean get() = totalTokens > 0 || genDurationMs > 0 || totalDurationMs > 0
 }
 
-fun estimateTokens(text: String): Int {
-    if (text.isEmpty()) return 0
+fun estimateTokenUnits(text: CharSequence): Double {
+    if (text.isEmpty()) return 0.0
     var sum = 0.0
-    for (c in text) {
-        sum += if (isCjkOrFullwidth(c)) 0.7 else 0.28
+    for (i in 0 until text.length) {
+        sum += if (isCjkOrFullwidth(text[i])) 0.7 else 0.28
     }
-    return sum.roundToInt().coerceAtLeast(1)
+    return sum
 }
+
+fun roundEstimatedTokens(units: Double): Int =
+    if (units <= 0.0) 0 else units.roundToInt().coerceAtLeast(1)
+
+fun estimateTokens(text: String): Int =
+    if (text.isEmpty()) 0 else roundEstimatedTokens(estimateTokenUnits(text))
 
 private fun isCjkOrFullwidth(c: Char): Boolean =
     c in '\u4E00'..'\u9FFF' || // CJK Unified Ideographs

@@ -2,6 +2,28 @@
 // Runs phone voice tasks in the background without creating any workspace session.
 import { randomUUID } from "node:crypto";
 
+export function safeSlice(input, maxUnits) {
+  const raw = String(input ?? "");
+  const clean = typeof raw.toWellFormed === "function" ? raw.toWellFormed() : raw;
+  if (maxUnits <= 0) return "";
+  if (clean.length <= maxUnits) return clean;
+  let end = maxUnits;
+  const code = clean.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return clean.slice(0, end);
+}
+
+function safeSliceTail(input, maxUnits) {
+  const raw = String(input ?? "");
+  const clean = typeof raw.toWellFormed === "function" ? raw.toWellFormed() : raw;
+  if (maxUnits <= 0) return "";
+  if (clean.length <= maxUnits) return clean;
+  let start = clean.length - maxUnits;
+  const code = clean.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) start += 1;
+  return clean.slice(start);
+}
+
 export const BRIEF_SUMMARY_SYSTEM_PROMPT = [
   "你是车载语音简报播报员，专门把 AI 助手发来的长回复浓缩成适合开车听的极简口语中文播报稿。",
   "严格遵守以下规则：",
@@ -18,7 +40,7 @@ export async function summarizeForSpeech({ llm, route, text, kind = "reply", tim
   if (!llm || typeof llm.stream !== "function" || !route?.provider || !route?.model) {
     throw new Error("llm unavailable for brief summary");
   }
-  const clipped = clean.length > 10000 ? `${clean.slice(0, 6500)}\n...\n${clean.slice(-3000)}` : clean;
+  const clipped = clean.length > 10000 ? `${safeSlice(clean, 6500)}\n...\n${safeSliceTail(clean, 3000)}` : clean;
   const prompt = kind === "approval"
     ? `请把下面这条待用户审批的电脑操作请求，提炼成一句 40 字以内的车内口语询问，说明要做什么以及关键风险：\n\n${clipped}`
     : `请把下面这条 AI 助手回复提炼成 50–120 字的车内语音简报：\n\n${clipped}`;
@@ -46,7 +68,7 @@ export async function summarizeForSpeech({ llm, route, text, kind = "reply", tim
     if (assembled.finish?.kind === "error") {
       throw new Error(formatFinishError(assembled.finish));
     }
-    return String(assembled.text || "").replace(/\s+/g, " ").trim().slice(0, 220);
+    return safeSlice(String(assembled.text || "").replace(/\s+/g, " ").trim(), 220);
   } finally {
     clearTimeout(timer);
   }
@@ -196,7 +218,8 @@ export const FAST_PHONE_TOOLS = [
       type: "object",
       properties: {
         ms: { type: "integer", minimum: 100, maximum: 10000, description: "等待毫秒数，默认 700。" },
-        observeAfter: { type: "boolean", description: "等待后是否读取屏幕，默认 false；若等页面加载请设为 true。" }
+        observeAfter: { type: "boolean", description: "等待后是否读取屏幕，默认 false；若等页面加载请设为 true。" },
+        includeScreenshot: { type: "boolean", description: "等待后读取屏幕时是否附带截图，默认按需自动触发。" }
       },
       additionalProperties: false
     }
@@ -257,7 +280,8 @@ export function pickFastReasoningEffort(modelMeta) {
   return undefined;
 }
 
-export async function resolveFastRoute(llm, fallbackRouteFn) {
+export async function resolveFastRoute(llm, fallbackRouteFn, excludedKeys = null) {
+  const isExcluded = (p, m) => Boolean(excludedKeys && excludedKeys.has(`${p}/${m}`));
   if (llm && typeof llm.listProviders === "function" && typeof llm.listModels === "function") {
     try {
       const providers = await llm.listProviders();
@@ -273,6 +297,7 @@ export async function resolveFastRoute(llm, fallbackRouteFn) {
         }
         for (const mod of Array.isArray(models) ? models : []) {
           const mid = typeof mod === "string" ? mod : mod?.id;
+          if (isExcluded(pid, mid)) continue;
           const score = scoreCandidate(pid, mid);
           if (score > (best?.score ?? -1)) {
             const reasoningEffort = typeof mod === "object" ? pickFastReasoningEffort(mod) : undefined;
@@ -308,7 +333,9 @@ export async function resolveFastRoute(llm, fallbackRouteFn) {
     }
   }
   const fb = typeof fallbackRouteFn === "function" ? fallbackRouteFn() : null;
-  if (fb?.provider && fb?.model) return { provider: fb.provider, model: fb.model };
+  if (fb?.provider && fb?.model && !isExcluded(fb.provider, fb.model)) {
+    return { provider: fb.provider, model: fb.model };
+  }
   return null;
 }
 
@@ -470,8 +497,8 @@ export function compactObservation(obs, maxNodes = 100) {
         }
       } else {
         item = { id: n.id };
-        if (n.text) item.t = String(n.text).slice(0, 88);
-        if (n.contentDescription) item.d = String(n.contentDescription).slice(0, 60);
+        if (n.text) item.t = safeSlice(n.text, 88);
+        if (n.contentDescription) item.d = safeSlice(n.contentDescription, 60);
         if (n.viewId) item.vid = String(n.viewId).split("/").pop();
         if (obs.package === "com.vivo.doubleinstance" && item.vid) {
           const vl = item.vid.toLowerCase();
@@ -591,10 +618,21 @@ export function createVoiceAgent({
   let lastTask = null;
   const seenRequests = new Map(); // requestId -> { taskId, route, at }
 
-  async function pickRoute(llm) {
+  function invalidateRoute() {
+    cachedRoute = null;
+    cachedRouteAt = 0;
+  }
+
+  async function pickRoute(llm, excludedKeys = null) {
     const now = Date.now();
-    if (cachedRoute && now - cachedRouteAt < routeCacheTtlMs) return cachedRoute;
-    const route = await resolveFastRoute(llm, getFallbackRoute);
+    if (
+      cachedRoute &&
+      now - cachedRouteAt < routeCacheTtlMs &&
+      !(excludedKeys && excludedKeys.has(`${cachedRoute.provider}/${cachedRoute.model}`))
+    ) {
+      return cachedRoute;
+    }
+    const route = await resolveFastRoute(llm, getFallbackRoute, excludedKeys);
     if (route) {
       cachedRoute = route;
       cachedRouteAt = now;
@@ -612,7 +650,7 @@ export function createVoiceAgent({
   }
 
   function notifyPhone(text, durationMs = 6500) {
-    const clean = String(text || "").trim().slice(0, 72);
+    const clean = safeSlice(String(text || "").trim(), 72);
     if (!clean || bridge.getStatus().emergencyStopped) return;
     bridge.enqueueCommand("notify", { text: clean, durationMs }, 8000).catch(() => {});
   }
@@ -632,7 +670,7 @@ export function createVoiceAgent({
         : (await attachments.saveImages([input]))?.[0] ?? null;
       return { ref, note: ref ? null : "截图保存失败" };
     } catch (err) {
-      return { ref: null, note: `截图保存失败：${String(err?.message || err).slice(0, 40)}` };
+      return { ref: null, note: `截图保存失败：${safeSlice(err?.message || err, 40)}` };
     }
   }
 
@@ -927,10 +965,31 @@ export function createVoiceAgent({
         const ms = Number.isFinite(args.ms) ? Math.min(10000, Math.max(100, args.ms)) : 700;
         await sleep(ms, signal);
         if (args.observeAfter === true) {
-          const data = await bridge.enqueueCommand("observe", { includeScreenshot: false, maxNodes: 100 }, 18000);
-          const result = compactObservation(data, 100);
-          visionState.lastSig = screenSignature(result);
-          return { done: false, result };
+          const prevPkg = visionState.lastPkg || "";
+          const explicitShot = args.includeScreenshot === true && visionState.enabled;
+          const data = await bridge.enqueueCommand("observe", { includeScreenshot: explicitShot, maxNodes: 100 }, explicitShot ? 25000 : 18000);
+          let result = compactObservation(data, 100);
+          const pkgChanged = Boolean(result?.package && result.package !== prevPkg);
+          rememberObservation(visionState, result);
+          let imageRef = null;
+          if (explicitShot) {
+            imageRef = await attachScreenshotFromPayload(data, result, visionState);
+          } else if (
+            visionState.enabled &&
+            !signal.aborted &&
+            args.includeScreenshot !== false &&
+            shouldAutoAttachScreenshot(result, "wait", false, pkgChanged)
+          ) {
+            try {
+              const shotObs = await bridge.enqueueCommand("observe", { includeScreenshot: true, maxNodes: 100 }, 25000);
+              if (shotObs) {
+                result = compactObservation(shotObs, 100);
+                rememberObservation(visionState, result);
+                imageRef = await attachScreenshotFromPayload(shotObs, result, visionState);
+              }
+            } catch {}
+          }
+          return { done: false, result, imageRef };
         }
         return { done: false, result: { ok: true, waitedMs: ms } };
       }
@@ -973,6 +1032,7 @@ export function createVoiceAgent({
       }
     ];
 
+    const excludedRouteKeys = new Set();
     try {
       for (let step = 1; step <= maxSteps; step++) {
         if (signal.aborted || bridge.getStatus().emergencyStopped) {
@@ -986,6 +1046,7 @@ export function createVoiceAgent({
 
         let assembled;
         let retriedWithoutImage = false;
+        let switchedRoute = false;
         while (true) {
           const stepAbort = new AbortController();
           const onParentAbort = () => stepAbort.abort(signal.reason);
@@ -1004,14 +1065,37 @@ export function createVoiceAgent({
               signal: stepAbort.signal
             });
             assembled = await assembleLlmStream(stream, stepAbort.signal);
+            if (assembled.finish?.kind === "error") {
+              throw new Error(formatFinishError(assembled.finish));
+            }
             break;
           } catch (streamErr) {
             const errMsg = String(streamErr?.message || streamErr);
             if (!retriedWithoutImage && visionState.enabled && /image|UNSUPPORTED_CONTENT|attachment/i.test(errMsg)) {
               retriedWithoutImage = true;
               visionState.enabled = false;
+              task.visionEnabled = false;
               stripAllImages(messages);
               continue;
+            }
+            if (!signal.aborted && !switchedRoute) {
+              switchedRoute = true;
+              invalidateRoute();
+              excludedRouteKeys.add(`${route.provider}/${route.model}`);
+              const nextRoute = await resolveFastRoute(llm, getFallbackRoute, excludedRouteKeys);
+              if (nextRoute) {
+                logger?.warn?.(`[phone-bridge] route ${route.provider}/${route.model} failed (${safeSlice(errMsg, 80)}), switching to ${nextRoute.provider}/${nextRoute.model}`);
+                route = nextRoute;
+                task.route = nextRoute;
+                cachedRoute = nextRoute;
+                cachedRouteAt = Date.now();
+                if (!nextRoute.supportsImage && visionState.enabled) {
+                  visionState.enabled = false;
+                  task.visionEnabled = false;
+                  stripAllImages(messages);
+                }
+                continue;
+              }
             }
             throw streamErr;
           } finally {
@@ -1020,9 +1104,6 @@ export function createVoiceAgent({
           }
         }
 
-        if (assembled.finish?.kind === "error") {
-          throw new Error(formatFinishError(assembled.finish));
-        }
         if (assembled.finish?.kind === "aborted") {
           task.status = "cancelled";
           task.finishedAt = Date.now();
@@ -1049,7 +1130,7 @@ export function createVoiceAgent({
           task.reply = assembled.text || "已完成";
           task.finishedAt = Date.now();
           task.durationMs = task.finishedAt - task.startedAt;
-          task.trace.push({ step, llmMs: Date.now() - stepStart, doneText: task.reply.slice(0, 64) });
+          task.trace.push({ step, llmMs: Date.now() - stepStart, doneText: safeSlice(task.reply, 64) });
           if (task.reply && !signal.aborted) notifyPhone(task.reply, 6500);
           return task;
         }
@@ -1125,7 +1206,7 @@ export function createVoiceAgent({
       task.durationMs = task.finishedAt - task.startedAt;
       logger?.warn?.(`[phone-bridge] voice_task ${task.id} ${task.status}: ${task.error}`);
       if (!signal.aborted && task.status === "error") {
-        notifyPhone(`执行中断：${task.error.slice(0, 40)}`, 5000);
+        notifyPhone(`执行中断：${safeSlice(task.error, 40)}`, 5000);
       }
       return task;
     } finally {
@@ -1214,16 +1295,30 @@ export function createVoiceAgent({
     if (!llm || typeof llm.stream !== "function") {
       return { ok: false, error: "llm service unavailable in phone-bridge", code: "llm_unavailable" };
     }
-    const route = await pickRoute(llm);
+    let route = await pickRoute(llm);
     if (!route) {
       return { ok: false, error: "no available fast model route", code: "no_model" };
     }
-    try {
-      const brief = await summarizeForSpeech({ llm, route, text: cleanText, kind });
-      if (!brief) return { ok: false, error: "empty brief summary", code: "empty_summary" };
-      return { ok: true, brief, model: route.model };
-    } catch (err) {
-      return { ok: false, error: String(err?.message || err), code: "summarize_error" };
+    const excludedKeys = new Set();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const brief = await summarizeForSpeech({ llm, route, text: cleanText, kind });
+        if (!brief) return { ok: false, error: "empty brief summary", code: "empty_summary" };
+        return { ok: true, brief, model: route.model };
+      } catch (err) {
+        if (attempt === 0) {
+          invalidateRoute();
+          excludedKeys.add(`${route.provider}/${route.model}`);
+          const nextRoute = await resolveFastRoute(llm, getFallbackRoute, excludedKeys);
+          if (nextRoute) {
+            route = nextRoute;
+            cachedRoute = nextRoute;
+            cachedRouteAt = Date.now();
+            continue;
+          }
+        }
+        return { ok: false, error: String(err?.message || err), code: "summarize_error" };
+      }
     }
   }
 

@@ -495,8 +495,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             if (!isApprovalStreamCurrent(openEpoch) || callerJob?.isActive == false) {
                 throw CancellationException("Stale \$events stream")
             }
+            val pendingId = java.util.UUID.randomUUID().toString()
             withContext(NonCancellable) {
-                val streamId = repo.openStream("\$events", JSONObject())
+                val streamId = repo.openStream("\$events", JSONObject(), streamId = pendingId)
                 if (streamId.isNotBlank() && (!isApprovalStreamCurrent(openEpoch) || callerJob?.isActive == false)) {
                     repo.closeStream(streamId)
                     throw CancellationException("Stale \$events stream")
@@ -519,6 +520,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var quickLastNotice: String? = null
     private var notificationConsumerId: Long = 0L
     private var followJob: Job? = null
+    private var streamPublishJob: Job? = null
+    private var lastStreamPublishAtMs: Long = 0L
     private var downloadJob: Job? = null
     private val downloadEpochSeq = AtomicLong(0L)
     private val downloadCommitLock = Any()
@@ -741,6 +744,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun clearSessionTransientState() {
         activeSessionEpoch++
+        cancelPendingStreamingPublish()
         loadEarlierGate.invalidate()
         loadEarlierJob?.cancel()
         loadEarlierJob = null
@@ -1113,11 +1117,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val sid = remoteScreenSessionId()
         val t0 = System.currentTimeMillis()
         val res = withTimeoutOrNull(timeoutMs) {
-            if (sid != null) {
-                api.commands(sid)
-            } else {
-                api.listSessions()
-            }
+            api.probeRelayLiveness(sid)
             true
         }
         if (res != true) {
@@ -1574,6 +1574,13 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             speechAndSound.speakDirect("driving-approval-${pendingApp.eventId}", brief, sanitize = false) { err -> toast(err) }
             return
         }
+        val pendingQ = currentDrivingPendingQuestion()
+        if (pendingQ != null) {
+            val brief = DrivingBriefEngine.buildQuestionBrief(pendingQ)
+            _state.update { it.copy(drivingBriefText = brief, drivingBriefLoading = false) }
+            speechAndSound.speakDirect("driving-question-${pendingQ.eventId}", brief, sanitize = false) { err -> toast(err) }
+            return
+        }
         val latest = latestAssistantRow(chat)
         if (latest != null) {
             summarizeAndSpeakReply(chat.sessionId, latest.key, latest.text, forceSpeak = true)
@@ -1593,6 +1600,16 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun replayDrivingBrief() {
+        val pendingApp = currentDrivingPendingApproval()
+        if (pendingApp == null) {
+            val pendingQ = currentDrivingPendingQuestion()
+            if (pendingQ != null) {
+                val brief = DrivingBriefEngine.buildQuestionBrief(pendingQ)
+                _state.update { it.copy(drivingBriefText = brief, drivingBriefLoading = false) }
+                speechAndSound.speakDirect("driving-replay-q-${System.currentTimeMillis()}", brief, sanitize = false) { err -> toast(err) }
+                return
+            }
+        }
         val brief = _state.value.drivingBriefText.trim()
         if (brief.isNotBlank()) {
             speechAndSound.speakDirect("driving-replay-${System.currentTimeMillis()}", brief, sanitize = false) { err -> toast(err) }
@@ -1633,6 +1650,13 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             ?: s.requests.firstOrNull { it is HostRequest.Approval } as? HostRequest.Approval
     }
 
+    fun currentDrivingPendingQuestion(): HostRequest.Ask? {
+        val s = _state.value
+        val sid = s.chat?.sessionId
+        return s.requests.firstOrNull { it is HostRequest.Ask && it.sessionId == sid } as? HostRequest.Ask
+            ?: s.requests.firstOrNull { it is HostRequest.Ask } as? HostRequest.Ask
+    }
+
     fun approveDrivingApprovalNow() {
         cancelDrivingApproveCountdown()
         val req = currentDrivingPendingApproval() ?: return
@@ -1645,6 +1669,22 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val req = currentDrivingPendingApproval() ?: return
         answerApproval(req, allow = false)
         speechAndSound.speakDirect("driving-denied", "已拒绝本次操作", sanitize = false) {}
+    }
+
+    fun answerDrivingQuestionNow(answers: List<Triple<String, List<String>, String?>>, echo: String) {
+        cancelDrivingApproveCountdown()
+        val req = currentDrivingPendingQuestion() ?: return
+        answerQuestion(req, answers)
+        _state.update { it.copy(drivingLastHeard = echo) }
+        speechAndSound.speakDirect("driving-q-answered-${System.currentTimeMillis()}", echo, sanitize = false) {}
+    }
+
+    fun declineDrivingQuestionNow() {
+        cancelDrivingApproveCountdown()
+        val req = currentDrivingPendingQuestion() ?: return
+        declineQuestion(req)
+        _state.update { it.copy(drivingLastHeard = "已跳过提问") }
+        speechAndSound.speakDirect("driving-q-declined-${System.currentTimeMillis()}", "已跳过提问", sanitize = false) {}
     }
 
     fun submitDrivingChoice(payloadText: String, echo: String) {
@@ -1692,13 +1732,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 }
                 _state.update { it.copy(drivingLastHeard = text) }
                 val pendingApp = currentDrivingPendingApproval()
+                val pendingQ = if (pendingApp == null) currentDrivingPendingQuestion() else null
                 val chat = _state.value.chat
                 val latest = chat?.let(::latestAssistantRow)
-                val choiceDoc = if (pendingApp == null && chat != null && !chat.running && latest != null) {
+                val choiceDoc = if (pendingApp == null && pendingQ == null && chat != null && !chat.running && latest != null) {
                     NumberedChoicesParser.parse(DrivingBriefEngine.stripVoiceBriefMarkup(latest.text)).takeIf { it.hasChoices }
                 } else null
 
-                when (val intent = DrivingBriefEngine.parseDrivingVoiceIntent(text, pendingApp != null, choiceDoc)) {
+                when (val intent = DrivingBriefEngine.parseDrivingVoiceIntent(text, pendingApp != null, choiceDoc, pendingQ)) {
                     DrivingVoiceIntent.ReplayBrief -> replayDrivingBrief()
                     DrivingVoiceIntent.ReadFullText -> readDrivingFullReply()
                     DrivingVoiceIntent.StopSpeaking -> stopSpeaking()
@@ -1719,6 +1760,16 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         val sent = send(intent.instruction, emptyList())
                         if (sent) {
                             speechAndSound.speakDirect("driving-modify", "已拒绝原操作，按你的新要求继续处理", sanitize = false) {}
+                        }
+                    }
+                    is DrivingVoiceIntent.AnswerPendingQuestion -> {
+                        if (pendingQ != null) {
+                            answerDrivingQuestionNow(intent.answers, intent.spokenFeedback)
+                        }
+                    }
+                    DrivingVoiceIntent.DeclinePendingQuestion -> {
+                        if (pendingQ != null) {
+                            declineDrivingQuestionNow()
                         }
                     }
                     is DrivingVoiceIntent.PickChoice -> {
@@ -3333,15 +3384,26 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         launchSafe {
             detachTerminal()
             val attId = java.util.UUID.randomUUID().toString()
+            val pendingId = java.util.UUID.randomUUID().toString()
             terminalAttachmentId = attId
+            terminalStream = pendingId
             terminalBuffer.setLength(0)
             _state.update { it.copy(activeTerminalId = terminalId, terminalOutput = "", terminalBusy = true) }
-            val streamId = repo.openStream(
-                "terminal/follow",
-                JSONObject().put("agentId", sid).put("id", terminalId).put("attachmentId", attId),
-            )
-            terminalStream = streamId
-            _state.update { it.copy(terminalBusy = false) }
+            try {
+                val streamId = repo.openStream(
+                    "terminal/follow",
+                    JSONObject().put("agentId", sid).put("id", terminalId).put("attachmentId", attId),
+                    streamId = pendingId,
+                )
+                if (terminalStream != pendingId) {
+                    runCatching { repo.closeStream(streamId) }
+                }
+            } catch (e: Throwable) {
+                if (terminalStream == pendingId) terminalStream = null
+                throw e
+            } finally {
+                _state.update { it.copy(terminalBusy = false) }
+            }
         }
     }
 
@@ -3465,18 +3527,64 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun openMcpWatch() {
-        mcpStream = runCatching { repo.openStream("mcpManager/watch", JSONObject()) }.getOrNull()
+        val oldStream = mcpStream
+        val pendingId = java.util.UUID.randomUUID().toString()
+        mcpStream = pendingId
+        if (oldStream != null && oldStream != pendingId) {
+            runCatching { repo.closeStream(oldStream) }
+        }
+        runCatching { repo.openStream("mcpManager/watch", JSONObject(), streamId = pendingId) }
+            .onSuccess { streamId ->
+                if (mcpStream != pendingId) {
+                    runCatching { repo.closeStream(streamId) }
+                }
+            }
+            .onFailure {
+                if (mcpStream == pendingId) mcpStream = null
+                if (it is CancellationException) throw it
+            }
     }
 
     private suspend fun openAutoResumeWatch() {
-        autoResumeStream = runCatching { repo.openStream("sessionAutoResume/watch", JSONObject()) }.getOrNull()
+        val oldStream = autoResumeStream
+        val pendingId = java.util.UUID.randomUUID().toString()
+        autoResumeStream = pendingId
+        if (oldStream != null && oldStream != pendingId) {
+            runCatching { repo.closeStream(oldStream) }
+        }
+        runCatching { repo.openStream("sessionAutoResume/watch", JSONObject(), streamId = pendingId) }
+            .onSuccess { streamId ->
+                if (autoResumeStream != pendingId) {
+                    runCatching { repo.closeStream(streamId) }
+                }
+            }
+            .onFailure {
+                if (autoResumeStream == pendingId) autoResumeStream = null
+                if (it is CancellationException) throw it
+            }
     }
 
     private suspend fun openJobsWatch(sessionId: String) {
-        jobsStream?.let { repo.closeStream(it) }
-        jobsStream = runCatching {
-            repo.openStream("job/list", JSONObject().put("request", JSONObject().put("sessionId", sessionId)))
-        }.getOrNull()
+        val oldStream = jobsStream
+        val pendingId = java.util.UUID.randomUUID().toString()
+        jobsStream = pendingId
+        if (oldStream != null && oldStream != pendingId) {
+            runCatching { repo.closeStream(oldStream) }
+        }
+        runCatching {
+            repo.openStream(
+                "job/list",
+                JSONObject().put("request", JSONObject().put("sessionId", sessionId)),
+                streamId = pendingId,
+            )
+        }.onSuccess { streamId ->
+            if (jobsStream != pendingId) {
+                runCatching { repo.closeStream(streamId) }
+            }
+        }.onFailure {
+            if (jobsStream == pendingId) jobsStream = null
+            if (it is CancellationException) throw it
+        }
     }
 
     fun checkServerHealth() = launchSafe(busy = true) {
@@ -4947,7 +5055,22 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     // ---- Workspaces -----------------------------------------------------------
 
     private suspend fun openWorkspaces() {
-        workspaceStream = runCatching { repo.openStream("workspace/follow", JSONObject()) }.getOrNull()
+        val oldStream = workspaceStream
+        val pendingId = java.util.UUID.randomUUID().toString()
+        workspaceStream = pendingId
+        if (oldStream != null && oldStream != pendingId) {
+            runCatching { repo.closeStream(oldStream) }
+        }
+        runCatching { repo.openStream("workspace/follow", JSONObject(), streamId = pendingId) }
+            .onSuccess { streamId ->
+                if (workspaceStream != pendingId) {
+                    runCatching { repo.closeStream(streamId) }
+                }
+            }
+            .onFailure {
+                if (workspaceStream == pendingId) workspaceStream = null
+                if (it is CancellationException) throw it
+            }
     }
 
     fun renameWorkspace(id: String, title: String) {
@@ -5244,6 +5367,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     fun openWorkspaceFile(path: String) {
         // Only plain text uses the paged listing reader. Markdown uses the same action card as chat.
         if (fileKindOf(path) != FileKind.Text) {
+            closeWorkspaceFiles()
             downloadAndOpen(path)
             return
         }
@@ -5894,9 +6018,13 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun updateLatestReply(sessionId: String) {
         val chat = _state.value.chat?.takeIf { it.sessionId == sessionId } ?: return
-        val last = chat.rows.lastOrNull { it is ChatItem.Assistant || it is ChatItem.User || it is ChatItem.Draft }
-        val text = (last as? ChatItem.Assistant)?.takeIf { !chat.running && !chat.loading && !it.interrupted }?.text
         val current = _state.value.latestReplies
+        if (chat.running) {
+            if (sessionId in current) _state.update { it.copy(latestReplies = it.latestReplies - sessionId) }
+            return
+        }
+        val last = chat.rows.lastOrNull { it is ChatItem.Assistant || it is ChatItem.User || it is ChatItem.Draft }
+        val text = (last as? ChatItem.Assistant)?.takeIf { !chat.loading && !it.interrupted }?.text
         if (text.isNullOrBlank()) {
             if (sessionId in current) _state.update { it.copy(latestReplies = it.latestReplies - sessionId) }
         } else if (current[sessionId] != text) {
@@ -6388,25 +6516,33 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val targetEpoch = activeSessionEpoch
         followJob?.cancel()
         val oldStream = followStream
-        followStream = null
+        val pendingId = java.util.UUID.randomUUID().toString()
+        followStream = pendingId
         followJob = viewModelScope.launch {
             if (oldStream != null) {
                 runCatching { repo.closeStream(oldStream) }
+            }
+            if (!isActiveSession(targetEpoch, sessionId) || followStream != pendingId) {
+                if (followStream == pendingId) followStream = null
+                return@launch
             }
             val request = JSONObject()
                 .put("address", JSONObject().put("kind", "session").put("sessionId", sessionId))
                 .put("activate", true)
                 .put("assistantStream", true)
-                .put("maxMessages", 30)
-            runCatching { repo.openStream("session/follow", JSONObject().put("request", request)) }
+                .put("maxMessages", 12)
+            runCatching {
+                repo.openStream("session/follow", JSONObject().put("request", request), streamId = pendingId)
+            }
                 .onSuccess { streamId ->
-                    if (isActiveSession(targetEpoch, sessionId)) {
-                        followStream = streamId
-                    } else {
+                    if (!isActiveSession(targetEpoch, sessionId) || followStream != pendingId) {
                         runCatching { repo.closeStream(streamId) }
+                        if (followStream == pendingId) followStream = null
                     }
                 }
                 .onFailure {
+                    if (followStream == pendingId) followStream = null
+                    if (it is CancellationException) throw it
                     if (!isActiveSession(targetEpoch, sessionId)) return@onFailure
                     updateChat(sessionId) { c -> c.copy(loading = false) }
                     fail(it)
@@ -6415,6 +6551,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun stopFollow() {
+        cancelPendingStreamingPublish()
         followJob?.cancel()
         followStream?.let { repo.closeStream(it) }
         followStream = null
@@ -6472,6 +6609,22 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     terminalStream -> terminalStream = null
                 }
             }
+            is Incoming.StreamLagged -> {
+                if (_state.value.link == Link.Online && event.streamId == followStream) {
+                    _state.value.chat?.sessionId?.let { startFollow(it) }
+                }
+            }
+            is Incoming.Lagged -> {
+                if (_state.value.link == Link.Online) {
+                    _state.value.chat?.sessionId?.let { sid ->
+                        if (followStream != null) startFollow(sid)
+                    }
+                    viewModelScope.launch { openWorkspaces() }
+                    val epoch = approvals.currentLinkEpoch()
+                    approvalStreamRecovery.stop()
+                    approvalStreamRecovery.start(epoch)
+                }
+            }
             is Incoming.Disconnected -> onDisconnected(event.reason)
         }
     }
@@ -6484,11 +6637,45 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         else -> 12_000L
     }
 
+    private fun cancelPendingStreamingPublish() {
+        streamPublishJob?.cancel()
+        streamPublishJob = null
+        lastStreamPublishAtMs = 0L
+    }
+
+    private fun scheduleStreamingPublish() {
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastStreamPublishAtMs
+        if (elapsed >= STREAM_PUBLISH_INTERVAL_MS && streamPublishJob?.isActive != true) {
+            lastStreamPublishAtMs = now
+            publish()
+            return
+        }
+        if (streamPublishJob?.isActive == true) return
+        val waitMs = (STREAM_PUBLISH_INTERVAL_MS - elapsed).coerceIn(8L, STREAM_PUBLISH_INTERVAL_MS)
+        streamPublishJob = viewModelScope.launch {
+            delay(waitMs)
+            streamPublishJob = null
+            lastStreamPublishAtMs = System.currentTimeMillis()
+            publish()
+        }
+    }
+
     private fun onFollowFrame(value: JSONObject) {
+        val type = value.optString("type")
+        if (type == "assistant-stream") {
+            val frame = value.optJSONObject("frame")
+            if (frame?.optString("type") == "chunk") {
+                engine.stream(frame)
+                scheduleStreamingPublish()
+                return
+            }
+        }
+        cancelPendingStreamingPublish()
         val wasRunning = engine.running
         var inboxChanged = false
         var sawTurnEnd = false
-        when (value.optString("type")) {
+        when (type) {
             "snapshot" -> engine.snapshot(value)
             "event" -> value.optJSONObject("event")?.let { ev ->
                 val evType = ev.optString("type")
@@ -6547,6 +6734,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val host = _state.value.host ?: return
         if (!immediate && _state.value.link != Link.Online) return
         val localizedReason = TextLocalization.localizeDisconnectReason(reason)
+        cancelPendingStreamingPublish()
         loadEarlierGate.invalidate()
         loadEarlierJob?.cancel()
         loadEarlierJob = null
@@ -6695,11 +6883,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             val sid = remoteScreenSessionId()
             val outcome = try {
                 val ok = withTimeoutOrNull(4_500L) {
-                    if (sid != null) {
-                        api.commands(sid)
-                    } else {
-                        api.listSessions()
-                    }
+                    api.probeRelayLiveness(sid)
                     true
                 }
                 if (ok == true) LivenessProbeOutcome.Alive else LivenessProbeOutcome.Failed
@@ -6839,6 +7023,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         livenessJob?.cancel()
         linkLiveness.reset()
         hostOpsGuard.cancelActive()
+        cancelPendingStreamingPublish()
         followJob?.cancel()
         ghostPollJob?.cancel()
         downloadJob?.cancel()
@@ -6862,6 +7047,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         const val APPROVAL_META_PREFS = "dsh_approval_meta"
         const val KEY_LAST_GEN_SEED = "last_gen_seed"
         const val MAX_FINISHED_QUICK_RECORDS = 8
+        const val STREAM_PUBLISH_INTERVAL_MS = 24L
         const val APPROVAL_SYNCING_NOTICE = "正在同步审批通道，暂不可操作，请稍候…"
         val TRANSIENT_DOWNLOAD_ERROR_CODES = setOf("NETWORK_ERROR", "TIMEOUT", "DEADLINE_EXCEEDED", "HOST_OFFLINE")
         val ANSI_CSI_REGEX = Regex("\u001B\\[[0-?]*[ -/]*[@-~]")

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dsh_core::{
     DEFAULT_PRIMARY_RELAY, DEFAULT_STANDBY_RELAY, DshError, PocketClient, StoredCredentials,
 };
-use dsh_core::relay::DISCONNECTED_EVENT;
+use dsh_core::relay::{DISCONNECTED_EVENT, LAGGED_EVENT};
 use serde_json::Value;
 
 uniffi::setup_scaffolding!();
@@ -223,7 +223,12 @@ impl PocketBridge {
                             data_json,
                         });
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        listener.on_event(FfiHostEvent {
+                            event: LAGGED_EVENT.to_string(),
+                            data_json: serde_json::json!({ "skipped": skipped }).to_string(),
+                        });
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                         listener.on_disconnected("加密连接已关闭".into());
                         break;
@@ -266,6 +271,21 @@ impl PocketBridge {
             code: "SERIALIZE_ERROR".into(),
             detail: e.to_string(),
         })
+    }
+
+    pub fn open_stream_with_id_json(
+        &self,
+        stream_id: String,
+        endpoint: String,
+        args_json: String,
+    ) -> Result<String, PocketError> {
+        let args: Value = serde_json::from_str(&args_json).map_err(|e| PocketError::Failure {
+            code: "INVALID_ARGS_JSON".into(),
+            detail: e.to_string(),
+        })?;
+        self.rt
+            .block_on(self.client.open_stream_with_id(&stream_id, &endpoint, args))
+            .map_err(Into::into)
     }
 
     pub fn open_stream_json(

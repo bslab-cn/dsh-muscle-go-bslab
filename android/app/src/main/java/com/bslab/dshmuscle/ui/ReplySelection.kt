@@ -67,8 +67,9 @@ private class ReplySelectionState {
     var rect by mutableStateOf(Rect.Zero)
     var rev by mutableIntStateOf(0)
     var canSelectAll by mutableStateOf(false)
-    /** 选区容器是否持有焦点：原生选区存在 ⇔ 持有焦点（失焦即清选区）。 */
+    /** 选区容器是否持有焦点：仅用于配合菜单可见性判断是否存在真实原生文本选区。 */
     var focused by mutableStateOf(false)
+    val hasActiveSelection: Boolean get() = visible && focused
     var pressHold by mutableStateOf(false)
     var windowOffset = Offset.Zero
     var originWindow = Offset.Zero
@@ -169,7 +170,7 @@ internal fun ReplySelectionHost(
         }
     }
 
-    val holding = state.pressHold || state.focused
+    val holding = state.pressHold || state.hasActiveSelection
     LaunchedEffect(holding) { report(holding) }
     DisposableEffect(state) {
         onDispose {
@@ -188,12 +189,15 @@ internal fun ReplySelectionHost(
                 state.originWindow = w
                 state.windowOffset = Offset(w.x - r.x, w.y - r.y)
             }
-            .onFocusChanged { state.focused = it.hasFocus }
+            .onFocusChanged {
+                state.focused = it.hasFocus
+                if (!it.hasFocus) state.hide()
+            }
             .pointerInput(state, guard, focusManager) {
                 // 只在 Initial 阶段旁听，不消费事件，也不依赖子控件是否消费。
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    val selectedAtDown = state.focused
+                    val selectedAtDown = state.hasActiveSelection
                     guard.onDown(selectedAtDown)
                     val timeout = viewConfiguration.longPressTimeoutMillis
                     val slop = viewConfiguration.touchSlop
@@ -218,7 +222,7 @@ internal fun ReplySelectionHost(
                         var pressed = true
                         while (pressed) pressed = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
                         state.pressHold = false
-                        report(state.focused)
+                        report(state.hasActiveSelection)
                     } else if (!moved) {
                         if (heldMs >= timeout) guard.onLongPress()
                         else if (selectedAtDown) focusManager.clearFocus() // 单击正文：原生取消选区，同时释放持有

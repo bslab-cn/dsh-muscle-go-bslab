@@ -307,6 +307,104 @@ class TurnTelemetryTest {
         assertEquals("1m12s", formatDurationMs(72_000))
     }
 
+    @Test
+    fun incrementalEstimateTokenUnitsMatchesFullEstimateTokens() {
+        assertEquals(0.0, estimateTokenUnits(""), 0.0)
+        assertEquals(0, roundEstimatedTokens(0.0))
+        assertEquals(0, roundEstimatedTokens(-1.0))
+        assertEquals(1, roundEstimatedTokens(0.28))
+
+        val samples = listOf(
+            "Hello, world!",
+            "你好，世界！这是长文流式输出测试。",
+            "Mixed 中英混排 code `val x = 1` + 12345。",
+            "日本語のテストと한국어 테스트。",
+        )
+        for (sample in samples) {
+            var acc = 0.0
+            for (ch in sample) {
+                acc += estimateTokenUnits(ch.toString())
+            }
+            assertEquals(estimateTokenUnits(sample), acc, 1e-9)
+            assertEquals(estimateTokens(sample), roundEstimatedTokens(acc))
+        }
+    }
+
+    @Test
+    fun streamIncrementalBufferHandlesManyDeltasAndClearsOnTurnEnd() {
+        val engine = ChatEngine()
+        val t0 = 1_700_000_020_000L
+        engine.event(ev(1, "turn/start", t0, JSONObject().put("turn", 2)))
+        engine.stream(JSONObject().put("type", "start").put("attemptId", "big1"))
+
+        val expectedReasoning = StringBuilder()
+        val expectedText = StringBuilder()
+        var capturedFirstTs: Long? = null
+
+        for (i in 0 until 60) {
+            val rDelta = "思考片段$i-"
+            expectedReasoning.append(rDelta)
+            engine.stream(
+                JSONObject().put("type", "chunk").put("attemptId", "big1")
+                    .put("chunk", JSONObject().put("type", "reasoning-delta").put("text", rDelta)),
+            )
+            if (i == 0) {
+                val firstDraft = engine.rows().last() as ChatItem.Draft
+                capturedFirstTs = firstDraft.firstTokenAtMs
+                assertNotNull(capturedFirstTs)
+            }
+        }
+        // Tool delta updates draft tool without clearing buffered text/reasoning.
+        engine.stream(
+            JSONObject().put("type", "chunk").put("attemptId", "big1")
+                .put("chunk", JSONObject().put("type", "tool-call-delta").put("name", "read_file")),
+        )
+        for (i in 0 until 120) {
+            val tDelta = if (i % 2 == 0) "正文段落$i；" else "chunk-$i "
+            expectedText.append(tDelta)
+            engine.stream(
+                JSONObject().put("type", "chunk").put("attemptId", "big1")
+                    .put("chunk", JSONObject().put("type", "text-delta").put("text", tDelta)),
+            )
+        }
+
+        val draft = engine.rows().last() as ChatItem.Draft
+        assertEquals(expectedReasoning.toString(), draft.reasoning)
+        assertEquals(expectedText.toString(), draft.text)
+        assertEquals("read_file", draft.tool)
+        assertEquals(capturedFirstTs, draft.firstTokenAtMs)
+        assertEquals(
+            estimateTokens(expectedText.toString()) + estimateTokens(expectedReasoning.toString()),
+            draft.estimatedOutputTokens,
+        )
+
+        // Calling rows() again without mutations returns the same cached Draft instance.
+        val draftAgain = engine.rows().last() as ChatItem.Draft
+        assertTrue(draft === draftAgain)
+
+        // turn/end clears draft cleanly and leaves no stale draft row.
+        engine.event(
+            assistantMsg(
+                seq = 2,
+                time = t0 + 1_500L,
+                text = expectedText.toString(),
+                reasoning = expectedReasoning.toString(),
+                usage = JSONObject().put("uncachedInputTokens", 200).put("outputTokens", 400),
+            ),
+        )
+        engine.event(ev(3, "turn/end", t0 + 1_600L))
+        assertFalse(engine.running)
+        assertTrue(engine.rows().none { it is ChatItem.Draft })
+        val settled = engine.rows().last() as ChatItem.Assistant
+        assertEquals(expectedText.toString().trim(), settled.text)
+        assertEquals(expectedReasoning.toString().trim(), settled.reasoning)
+
+        // Settled rows snapshot is reused when nothing changes.
+        val rows1 = engine.rows()
+        val rows2 = engine.rows()
+        assertTrue(rows1 === rows2)
+    }
+
     private fun ev(seq: Long, type: String, time: Long, data: JSONObject = JSONObject()): JSONObject =
         JSONObject()
             .put("seq", seq)

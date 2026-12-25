@@ -59,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -101,9 +102,13 @@ import com.bslab.dshmuscle.data.NumberedChoicesParser
 import com.bslab.dshmuscle.data.QueuedPromptItem
 import com.bslab.dshmuscle.data.TransportRoute
 import com.bslab.dshmuscle.data.TransportRouteResolver
+import com.bslab.dshmuscle.data.SessionChangesSummary
 import com.bslab.dshmuscle.data.extractSessionChanges
 import com.bslab.dshmuscle.data.formatChoicePayload
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class ChatSheet { None, Model, Permission, Rename, Archive, Question, Changes, Subagents, Artifacts }
 
@@ -390,8 +395,22 @@ fun ChatScreen(state: UiState, vm: AppViewModel, onOpenDrawer: () -> Unit) {
             )
         }
     }
-    val changesSummary = remember(settledRows) { extractSessionChanges(settledRows) }
-    val sessionArtifacts = remember(settledRows) { extractSessionArtifacts(settledRows) }
+    val changesSummary by produceState(
+        initialValue = SessionChangesSummary(emptyList(), emptyList()),
+        key1 = settledRows,
+        key2 = chat.running,
+    ) {
+        if (chat.running) delay(180)
+        value = withContext(Dispatchers.Default) { extractSessionChanges(settledRows) }
+    }
+    val sessionArtifacts by produceState(
+        initialValue = emptyList<SessionArtifact>(),
+        key1 = settledRows,
+        key2 = chat.running,
+    ) {
+        if (chat.running) delay(180)
+        value = withContext(Dispatchers.Default) { extractSessionArtifacts(settledRows) }
+    }
     var editingQueued by remember { mutableStateOf<QueuedPromptItem?>(null) }
     var quoteTargetText by remember { mutableStateOf<String?>(null) }
     val pendingAutoResume = state.autoResume?.pending.orEmpty()

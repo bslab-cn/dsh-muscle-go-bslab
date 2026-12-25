@@ -20,6 +20,8 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -544,20 +546,25 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                 suspendCancellableCoroutine<ScreenshotCapture> { cont ->
                     takeScreenshot(
                         Display.DEFAULT_DISPLAY,
-                        mainExecutor,
+                        Dispatchers.Default.asExecutor(),
                         object : TakeScreenshotCallback {
                             override fun onSuccess(result: ScreenshotResult) {
                                 val encoded = runCatching {
-                                    val hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
-                                        ?: error("empty buffer")
-                                    val soft = hw.copy(Bitmap.Config.ARGB_8888, false)
-                                    hw.recycle()
-                                    result.hardwareBuffer.close()
-                                    val pixelSig = runCatching { computePixelSig(soft) }.getOrNull()
-                                    val longSide = maxOf(soft.width, soft.height)
-                                    fun encode(maxSide: Int, quality: Int): String {
-                                        val scaled = if (longSide > maxSide) {
-                                            val f = maxSide.toFloat() / longSide
+                                    val soft = result.hardwareBuffer.use { hwBuf ->
+                                        if (!cont.isActive) return
+                                        val hw = Bitmap.wrapHardwareBuffer(hwBuf, result.colorSpace)
+                                            ?: error("empty buffer")
+                                        try {
+                                            hw.copy(Bitmap.Config.ARGB_8888, false) ?: error("copy failed")
+                                        } finally {
+                                            hw.recycle()
+                                        }
+                                    }
+                                    try {
+                                        val pixelSig = runCatching { computePixelSig(soft) }.getOrNull()
+                                        val longSide = maxOf(soft.width, soft.height)
+                                        val scaled = if (longSide > SHOT_INITIAL_MAX_SIDE) {
+                                            val f = SHOT_INITIAL_MAX_SIDE.toFloat() / longSide
                                             Bitmap.createScaledBitmap(
                                                 soft,
                                                 (soft.width * f).toInt().coerceAtLeast(1),
@@ -565,22 +572,44 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                                                 true,
                                             )
                                         } else soft
-                                        val annotated = drawCoordinateRuler(scaled, nodes, screenW, screenH, lastTapRx, lastTapRy)
-                                        val bos = ByteArrayOutputStream()
-                                        annotated.compress(Bitmap.CompressFormat.JPEG, quality, bos)
-                                        if (annotated !== scaled && annotated !== soft) annotated.recycle()
-                                        if (scaled !== soft) scaled.recycle()
-                                        return Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+                                        try {
+                                            val annotated = drawCoordinateRuler(scaled, nodes, screenW, screenH, lastTapRx, lastTapRy)
+                                            try {
+                                                val bos = ByteArrayOutputStream(64 * 1024)
+                                                annotated.compress(Bitmap.CompressFormat.JPEG, SHOT_INITIAL_QUALITY, bos)
+                                                if (nextScreenshotCompressAction(bos.size(), stage = 0) == ScreenshotCompressAction.RECOMPRESS_QUALITY) {
+                                                    bos.reset()
+                                                    annotated.compress(Bitmap.CompressFormat.JPEG, SHOT_RECOMPRESS_QUALITY, bos)
+                                                    if (nextScreenshotCompressAction(bos.size(), stage = 1) == ScreenshotCompressAction.DOWNSCALE_AND_RECOMPRESS) {
+                                                        val annotatedLong = maxOf(annotated.width, annotated.height)
+                                                        if (annotatedLong > SHOT_FALLBACK_MAX_SIDE) {
+                                                            val f = SHOT_FALLBACK_MAX_SIDE.toFloat() / annotatedLong
+                                                            val resized = Bitmap.createScaledBitmap(
+                                                                annotated,
+                                                                (annotated.width * f).toInt().coerceAtLeast(1),
+                                                                (annotated.height * f).toInt().coerceAtLeast(1),
+                                                                true,
+                                                            )
+                                                            try {
+                                                                bos.reset()
+                                                                resized.compress(Bitmap.CompressFormat.JPEG, SHOT_FALLBACK_QUALITY, bos)
+                                                            } finally {
+                                                                if (resized !== annotated) resized.recycle()
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                val b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+                                                ScreenshotCapture(b64, pixelSig, null)
+                                            } finally {
+                                                if (annotated !== scaled && annotated !== soft) annotated.recycle()
+                                            }
+                                        } finally {
+                                            if (scaled !== soft) scaled.recycle()
+                                        }
+                                    } finally {
+                                        soft.recycle()
                                     }
-                                    var b64 = encode(800, 48)
-                                    if (b64.length > 78_000) {
-                                        b64 = encode(680, 42)
-                                    }
-                                    if (b64.length > 88_000) {
-                                        b64 = encode(600, 38)
-                                    }
-                                    soft.recycle()
-                                    ScreenshotCapture(b64, pixelSig, null)
                                 }
                                 if (cont.isActive) {
                                     cont.resume(encoded.getOrElse { ScreenshotCapture(null, null, "截图编码失败") })
@@ -951,9 +980,25 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         return null
     }
 
+    internal enum class ScreenshotCompressAction { ACCEPT, RECOMPRESS_QUALITY, DOWNSCALE_AND_RECOMPRESS }
+
     companion object {
         private const val MAX_OBSERVE_VISITED = 900
         private const val OBSERVE_BUDGET_MS = 1_800L
+        internal const val SHOT_INITIAL_MAX_SIDE = 800
+        internal const val SHOT_INITIAL_QUALITY = 48
+        internal const val SHOT_RECOMPRESS_BYTE_LIMIT = 58_000
+        internal const val SHOT_RECOMPRESS_QUALITY = 36
+        internal const val SHOT_FALLBACK_MAX_SIDE = 620
+        internal const val SHOT_FALLBACK_BYTE_LIMIT = 66_000
+        internal const val SHOT_FALLBACK_QUALITY = 36
+
+        internal fun nextScreenshotCompressAction(byteCount: Int, stage: Int): ScreenshotCompressAction = when (stage) {
+            0 -> if (byteCount > SHOT_RECOMPRESS_BYTE_LIMIT) ScreenshotCompressAction.RECOMPRESS_QUALITY else ScreenshotCompressAction.ACCEPT
+            1 -> if (byteCount > SHOT_FALLBACK_BYTE_LIMIT) ScreenshotCompressAction.DOWNSCALE_AND_RECOMPRESS else ScreenshotCompressAction.ACCEPT
+            else -> ScreenshotCompressAction.ACCEPT
+        }
+
         @Volatile var instance: PhoneControlAccessibilityService? = null
 
         val KNOWN_APPS = mapOf(

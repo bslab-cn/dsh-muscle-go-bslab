@@ -61,13 +61,35 @@ sealed interface ChatItem {
     data class Deliverable(override val key: String, val title: String, val path: String) : ChatItem
 }
 
+internal const val TOOL_RESULT_TRUNCATION_SUFFIX = "\n…（输出较长，手机端已截断显示）"
+
+internal fun capToolResultText(raw: String, maxChars: Int = 8_000): String {
+    if (raw.length <= maxChars) return raw
+    var cut = maxChars.coerceAtLeast(0)
+    if (cut > 0 && Character.isHighSurrogate(raw[cut - 1])) {
+        cut -= 1
+    }
+    return raw.substring(0, cut) + TOOL_RESULT_TRUNCATION_SUFFIX
+}
+
 /**
  * Folds `session/follow` frames (snapshot, durable events, assistant-stream
  * frames) into chat rows. Confined to the main thread by its owner.
  */
 class ChatEngine {
     private val items = mutableListOf<ChatItem>()
-    private var draft: ChatItem.Draft? = null
+    private val toolIndexByKey = HashMap<String, Int>()
+    private var settledItemsSnapshot: List<ChatItem>? = null
+    private val draftTextBuf = StringBuilder()
+    private val draftReasoningBuf = StringBuilder()
+    private var draftTextUnits = 0.0
+    private var draftReasoningUnits = 0.0
+    private var draftKey: String? = null
+    private var draftTool: String? = null
+    private var draftStartedAtMs = 0L
+    private var draftFirstTokenAtMs: Long? = null
+    private var draftDirty = false
+    private var cachedDraft: ChatItem.Draft? = null
     var lastSeq = -1L
         private set
     var oldestSeq = Long.MAX_VALUE
@@ -82,9 +104,19 @@ class ChatEngine {
     private val seenRpcIds = LinkedHashSet<String>()
     private val liveTurn = TurnAccumulator()
 
+    private fun rebuildToolIndex() {
+        toolIndexByKey.clear()
+        for (i in items.indices) {
+            val row = items[i]
+            if (row is ChatItem.Tool) toolIndexByKey[row.key] = i
+        }
+    }
+
     fun reset() {
         items.clear()
-        draft = null
+        toolIndexByKey.clear()
+        settledItemsSnapshot = null
+        clearDraft()
         lastSeq = -1L
         oldestSeq = Long.MAX_VALUE
         running = false
@@ -95,15 +127,70 @@ class ChatEngine {
         liveTurn.reset()
     }
 
-    fun rows(): List<ChatItem> = draft?.let { items + it } ?: items.toList()
+    fun rows(): List<ChatItem> {
+        val settled = settledItemsSnapshot ?: items.toList().also { settledItemsSnapshot = it }
+        val d = currentDraft() ?: return settled
+        return ArrayList<ChatItem>(settled.size + 1).apply {
+            addAll(settled)
+            add(d)
+        }
+    }
+
+    private fun clearDraft() {
+        draftKey = null
+        draftTextBuf.setLength(0)
+        draftReasoningBuf.setLength(0)
+        draftTextUnits = 0.0
+        draftReasoningUnits = 0.0
+        draftTool = null
+        draftStartedAtMs = 0L
+        draftFirstTokenAtMs = null
+        draftDirty = false
+        cachedDraft = null
+    }
+
+    private fun startDraft(key: String, startedAtMs: Long, firstTokenAtMs: Long? = null) {
+        draftKey = key
+        draftTextBuf.setLength(0)
+        draftReasoningBuf.setLength(0)
+        draftTextUnits = 0.0
+        draftReasoningUnits = 0.0
+        draftTool = null
+        draftStartedAtMs = startedAtMs
+        draftFirstTokenAtMs = firstTokenAtMs
+        draftDirty = true
+        cachedDraft = null
+    }
+
+    private fun currentDraft(): ChatItem.Draft? {
+        val key = draftKey ?: return null
+        val cached = cachedDraft
+        if (!draftDirty && cached != null) return cached
+        val built = ChatItem.Draft(
+            key = key,
+            text = draftTextBuf.toString(),
+            reasoning = draftReasoningBuf.toString(),
+            tool = draftTool,
+            startedAtMs = draftStartedAtMs,
+            firstTokenAtMs = draftFirstTokenAtMs,
+            estimatedOutputTokens = roundEstimatedTokens(draftTextUnits) + roundEstimatedTokens(draftReasoningUnits),
+        )
+        cachedDraft = built
+        draftDirty = false
+        return built
+    }
 
     fun addPending(localKey: String, text: String, images: Int, files: List<String> = emptyList()) {
         items += ChatItem.User(localKey, text, images, files = files, pending = true)
+        settledItemsSnapshot = null
     }
 
     fun bindPending(rpcId: String, localKey: String) {
         if (rpcId in seenRpcIds) {
-            items.removeAll { it.key == localKey }
+            if (items.removeAll { it.key == localKey }) {
+                rebuildToolIndex()
+                settledItemsSnapshot = null
+            }
         } else {
             pending[rpcId] = localKey
         }
@@ -112,7 +199,10 @@ class ChatEngine {
     fun confirmSent(rpcId: String, localKey: String, queued: Boolean) {
         if (rpcId in seenRpcIds) {
             pending.remove(rpcId)
-            items.removeAll { it.key == localKey }
+            if (items.removeAll { it.key == localKey }) {
+                rebuildToolIndex()
+                settledItemsSnapshot = null
+            }
             return
         }
         val idx = items.indexOfFirst { it.key == localKey }
@@ -121,15 +211,20 @@ class ChatEngine {
         // A live echo (including one without rpcId) already removed its own
         // optimistic row. A matching older row can be a deliberate re-send.
         items[idx] = local.copy(pending = false, queued = queued)
+        settledItemsSnapshot = null
     }
 
     fun dropPending(localKey: String) {
         pending.entries.removeAll { it.value == localKey }
-        items.removeAll { it.key == localKey }
+        if (items.removeAll { it.key == localKey }) {
+            rebuildToolIndex()
+            settledItemsSnapshot = null
+        }
     }
 
     fun addLocalCommand(localKey: String, line: String) {
         items += ChatItem.Command(key = localKey, commandLine = line.trim(), running = true)
+        settledItemsSnapshot = null
     }
 
     fun finishLocalCommand(localKey: String, line: String, output: String?, failed: Boolean) {
@@ -142,6 +237,7 @@ class ChatEngine {
                 running = false,
                 failed = failed,
             )
+            settledItemsSnapshot = null
             return
         }
         // If command/run already replaced the optimistic row with a durable `cmd:...` key, update it if still running or missing output.
@@ -155,6 +251,7 @@ class ChatEngine {
                     running = false,
                     failed = cur.failed || failed,
                 )
+                settledItemsSnapshot = null
             }
         }
     }
@@ -173,9 +270,11 @@ class ChatEngine {
         // Keep only genuinely unconfirmed local prompts across a resync.
         val local = items.filter { it is ChatItem.User && (it.pending || it.queued) }
         items.clear()
+        toolIndexByKey.clear()
+        settledItemsSnapshot = null
         lastSeq = -1
         oldestSeq = Long.MAX_VALUE
-        draft = null
+        clearDraft()
         running = false
         liveTurn.reset()
         frame.optJSONObject("projections")?.let { projections = Projections.parse(it) }
@@ -186,24 +285,25 @@ class ChatEngine {
             val now = System.currentTimeMillis()
             val (earliestTime0, _) = scanStreamTimes(activeAttempt.optJSONArray("stream"))
             val validTime0 = earliestTime0 > 0L && abs(now - earliestTime0) <= 60 * 60 * 1000L
-            draft = ChatItem.Draft(
+            startDraft(
                 key = "draft:" + activeAttempt.optString("attemptId"),
-                text = "",
-                reasoning = "",
-                tool = null,
                 startedAtMs = if (validTime0) earliestTime0 else now,
                 firstTokenAtMs = if (validTime0) earliestTime0 else null,
-                estimatedOutputTokens = 0,
             )
             running = true
             expand(activeAttempt.optJSONArray("stream")).forEach(::chunk)
         } else if (!running && liveTurn.hasPending()) {
             liveTurn.flushInto(items)
+            settledItemsSnapshot = null
         }
         val recentRemote = items.takeLast(12).filterIsInstance<ChatItem.User>()
-        items += local.filter { l ->
+        val keptLocal = local.filter { l ->
             val u = l as ChatItem.User
             items.none { it.key == u.key } && recentRemote.none { r -> sameUserMessage(u, r) }
+        }
+        if (keptLocal.isNotEmpty()) {
+            items += keptLocal
+            settledItemsSnapshot = null
         }
     }
 
@@ -225,7 +325,11 @@ class ChatEngine {
         oldestSeq = minSeq
         val existingKeys = items.mapTo(HashSet()) { it.key }
         val uniqueOlder = older.filterNot { it.key in existingKeys }
-        if (uniqueOlder.isNotEmpty()) items.addAll(0, uniqueOlder)
+        if (uniqueOlder.isNotEmpty()) {
+            items.addAll(0, uniqueOlder)
+            rebuildToolIndex()
+            settledItemsSnapshot = null
+        }
     }
 
     fun event(ev: JSONObject) {
@@ -236,6 +340,7 @@ class ChatEngine {
             if (seq < oldestSeq) oldestSeq = seq
         }
         foldEventInto(ev, items, trackLive = true, acc = liveTurn)
+        settledItemsSnapshot = null
     }
 
     private fun foldEventInto(
@@ -262,7 +367,7 @@ class ChatEngine {
             "turn/end" -> {
                 if (trackLive) {
                     running = false
-                    draft = null
+                    clearDraft()
                 }
                 if (acc.turnStartTime > 0L && evTime > acc.turnStartTime) {
                     acc.totalDurationMs = evTime - acc.turnStartTime
@@ -290,12 +395,14 @@ class ChatEngine {
                         }
                         pending.remove(rpc)?.let { local ->
                             matched = target.removeAll { it.key == local }
+                            if (matched && target === items) rebuildToolIndex()
                         }
                     }
                     if (!matched) {
                         val dupIdx = target.indexOfFirst { it is ChatItem.User && it.key.startsWith("p") && sameUserMessage(it, incoming) }
                         if (dupIdx >= 0) {
                             val removedKey = target.removeAt(dupIdx).key
+                            if (target === items) rebuildToolIndex()
                             pending.entries.removeAll { it.value == removedKey }
                         }
                     }
@@ -303,7 +410,7 @@ class ChatEngine {
                 target += incoming
             }
             "assistant/message" -> {
-                if (trackLive) draft = null
+                if (trackLive) clearDraft()
                 data.optJSONObject("usage")?.let { usage ->
                     val uncached = usage.num("uncachedInputTokens")?.takeIf { it >= 0L }
                         ?: usage.num("inputTokens")?.takeIf { it >= 0L }
@@ -353,14 +460,16 @@ class ChatEngine {
                     if (text.isNotEmpty()) acc.lastTextAssistantKey = key
                 }
             }
-            "assistant/attempt" -> if (trackLive) draft = null
+            "assistant/attempt" -> if (trackLive) clearDraft()
             "tool/call" -> {
                 acc.toolCalls += 1
-                target += ChatItem.Tool(
+                val tool = ChatItem.Tool(
                     "t" + (data.str("callId") ?: key),
                     data.optString("name"),
                     data.optString("arguments"),
                 )
+                target += tool
+                if (target === items) toolIndexByKey[tool.key] = target.lastIndex
             }
             "deliverables/presented" -> {
                 val list = data.optJSONArray("files")
@@ -389,10 +498,23 @@ class ChatEngine {
             "tool/result" -> {
                 val msg = data.optJSONObject("message")
                 val callId = msg.str("toolCallId") ?: return
-                val i = target.indexOfFirst { it.key == "t$callId" }
+                val callKey = "t$callId"
+                val i = if (target === items) {
+                    val cached = toolIndexByKey[callKey]
+                    if (cached != null && cached in target.indices && target[cached] is ChatItem.Tool && target[cached].key == callKey) {
+                        cached
+                    } else {
+                        target.indexOfFirst { it.key == callKey }.also { found ->
+                            if (found >= 0) toolIndexByKey[callKey] = found
+                        }
+                    }
+                } else {
+                    target.indexOfFirst { it.key == callKey }
+                }
                 if (i < 0) return
                 val err = data.optJSONObject("error")
-                val text = Text.of(msg?.optJSONArray("content")).ifBlank { err.str("reason") ?: err.str("code") ?: "" }
+                val rawText = Text.of(msg?.optJSONArray("content")).ifBlank { err.str("reason") ?: err.str("code") ?: "" }
+                val text = capToolResultText(rawText)
                 target[i] = (target[i] as ChatItem.Tool).copy(result = text, failed = err != null || msg?.optBoolean("isError") == true)
             }
             "command/run" -> {
@@ -440,38 +562,40 @@ class ChatEngine {
         when (frame.optString("type")) {
             "start" -> {
                 running = true
-                draft = ChatItem.Draft(id, "", "", null, startedAtMs = System.currentTimeMillis())
+                startDraft(id, startedAtMs = System.currentTimeMillis())
             }
-            "chunk" -> if (draft?.key == id) frame.optJSONObject("chunk")?.let(::chunk)
-            "end" -> if (draft?.key == id) draft = null
+            "chunk" -> if (draftKey == id) frame.optJSONObject("chunk")?.let(::chunk)
+            "end" -> if (draftKey == id) clearDraft()
         }
     }
 
     private fun chunk(c: JSONObject) {
-        val d = draft ?: return
-        draft = when (c.optString("type")) {
+        if (draftKey == null) return
+        when (c.optString("type")) {
             "text-delta" -> {
                 val delta = c.optString("text")
-                val nextText = d.text + delta
-                val firstAt = if (delta.isNotEmpty() && d.firstTokenAtMs == null) System.currentTimeMillis() else d.firstTokenAtMs
-                d.copy(
-                    text = nextText,
-                    firstTokenAtMs = firstAt,
-                    estimatedOutputTokens = estimateTokens(nextText) + estimateTokens(d.reasoning),
-                )
+                if (delta.isNotEmpty()) {
+                    draftTextBuf.append(delta)
+                    draftTextUnits += estimateTokenUnits(delta)
+                    if (draftFirstTokenAtMs == null) draftFirstTokenAtMs = System.currentTimeMillis()
+                    draftDirty = true
+                }
             }
             "reasoning-delta" -> {
                 val delta = c.optString("text")
-                val nextReasoning = d.reasoning + delta
-                val firstAt = if (delta.isNotEmpty() && d.firstTokenAtMs == null) System.currentTimeMillis() else d.firstTokenAtMs
-                d.copy(
-                    reasoning = nextReasoning,
-                    firstTokenAtMs = firstAt,
-                    estimatedOutputTokens = estimateTokens(d.text) + estimateTokens(nextReasoning),
-                )
+                if (delta.isNotEmpty()) {
+                    draftReasoningBuf.append(delta)
+                    draftReasoningUnits += estimateTokenUnits(delta)
+                    if (draftFirstTokenAtMs == null) draftFirstTokenAtMs = System.currentTimeMillis()
+                    draftDirty = true
+                }
             }
-            "tool-call-delta" -> c.str("name")?.let { d.copy(tool = it) } ?: d
-            else -> d
+            "tool-call-delta" -> c.str("name")?.let { name ->
+                if (draftTool != name) {
+                    draftTool = name
+                    draftDirty = true
+                }
+            }
         }
     }
 

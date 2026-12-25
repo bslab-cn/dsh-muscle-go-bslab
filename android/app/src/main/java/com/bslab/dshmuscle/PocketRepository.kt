@@ -11,7 +11,6 @@ import com.bslab.dshmuscle.data.LanRpcOutcome
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import uniffi.dsh_ffi.FfiHostEvent
@@ -25,15 +24,58 @@ import uniffi.dsh_ffi.defaultRelayPresets
 sealed interface Incoming {
     data class Frame(val streamId: String, val value: JSONObject) : Incoming
     data class StreamClosed(val streamId: String, val reason: String) : Incoming
+    data class Lagged(val skipped: Long) : Incoming
+    data class StreamLagged(val streamId: String) : Incoming
     data class Disconnected(val reason: String) : Incoming
 }
 
 class PocketFailure(val code: String, message: String) : Exception(message)
 
 /**
+ * Determines whether an exported credential snapshot should overwrite the
+ * persisted copy. Prevents out-of-order concurrent calls from rolling back a
+ * rotated refresh token and skips redundant AES-GCM writes when unchanged.
+ */
+internal fun shouldPersistCredentials(incomingJson: String?, currentJson: String?): Boolean {
+    if (incomingJson.isNullOrBlank()) return false
+    if (currentJson.isNullOrBlank()) return true
+    if (incomingJson == currentJson) return false
+
+    val incoming = runCatching { JSONObject(incomingJson) }.getOrNull() ?: return false
+    val current = runCatching { JSONObject(currentJson) }.getOrNull() ?: return true
+
+    fun JSONObject.optCleanString(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
+
+    val incomingOrigin = incoming.optCleanString("serverOrigin")
+    val currentOrigin = current.optCleanString("serverOrigin")
+    val incomingDeviceId = incoming.optCleanString("deviceId")
+    val currentDeviceId = current.optCleanString("deviceId")
+    if (incomingOrigin != currentOrigin || incomingDeviceId != currentDeviceId) return true
+
+    val incomingTokens = incoming.optJSONObject("tokens")
+    val currentTokens = current.optJSONObject("tokens")
+    val incomingExpiresAt = incomingTokens?.optLong("accessTokenExpiresAt", 0L) ?: 0L
+    val currentExpiresAt = currentTokens?.optLong("accessTokenExpiresAt", 0L) ?: 0L
+    val incomingRefresh = incomingTokens?.optCleanString("refreshToken").orEmpty()
+    val currentRefresh = currentTokens?.optCleanString("refreshToken").orEmpty()
+    @Suppress("UNUSED_VARIABLE")
+    val incomingAccess = incomingTokens?.optCleanString("accessToken").orEmpty()
+    @Suppress("UNUSED_VARIABLE")
+    val currentAccess = currentTokens?.optCleanString("accessToken").orEmpty()
+
+    return when {
+        incomingExpiresAt > currentExpiresAt -> true
+        incomingExpiresAt < currentExpiresAt -> false
+        else -> currentExpiresAt <= 0L && incomingRefresh != currentRefresh
+    }
+}
+
+/**
  * Owns the Rust bridge. Every bridge call blocks, so all of them run on IO.
  * The device refresh token rotates on use and replaying an old one revokes the
- * device, so credentials are written back after every call that may refresh.
+ * device, so credentials are written back monotonically and synchronously after
+ * every call that may refresh.
  */
 class PocketRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -41,6 +83,8 @@ class PocketRepository(context: Context) {
     private val plain = appContext.getSharedPreferences("pocket", Context.MODE_PRIVATE)
     private val seenPrefs = appContext.getSharedPreferences("pocket_seen", Context.MODE_PRIVATE)
     private val draftCache = ConcurrentHashMap<String, String>()
+    private val credsPersistLock = Any()
+    private var lastPersistedCredsJson: String? = null
     private lateinit var bridge: PocketBridge
 
     /** LAN-first direct channel; any failure falls back to the encrypted cloud relay. */
@@ -48,7 +92,7 @@ class PocketRepository(context: Context) {
 
     private val eventRouter = IncomingEventRouter(streamingBufferCapacity = 1024)
     val controlIncoming: Flow<Incoming> = eventRouter.controlIncoming
-    val incoming: SharedFlow<Incoming> = eventRouter.streamingIncoming
+    val incoming: Flow<Incoming> = eventRouter.streamingIncoming
 
     /** Public builds ship with zero hardcoded personal servers; users configure their own relay. */
     val presets: List<RelayPreset> = emptyList()
@@ -63,13 +107,19 @@ class PocketRepository(context: Context) {
         if (savedServer.isBlank()) return@io null
         val creds = secure.getString(KEY_CREDS, null) ?: return@io null
         runCatching { bridge.restoreCredentialsJson(creds) }.getOrNull() ?: return@io null
+        synchronized(credsPersistLock) {
+            lastPersistedCredsJson = creds
+        }
         JSONObject(creds).optString("account").ifEmpty { null }
     }
 
     suspend fun switchServer(url: String): String = io {
         val origin = bridge.switchServer(url)
         plain.edit().putString(KEY_SERVER, origin).remove(KEY_LAST_HOST).apply()
-        secure.edit().remove(KEY_CREDS).apply()
+        synchronized(credsPersistLock) {
+            lastPersistedCredsJson = null
+            secure.edit().remove(KEY_CREDS).commit()
+        }
         origin
     }
 
@@ -81,13 +131,22 @@ class PocketRepository(context: Context) {
 
     suspend fun login(email: String, password: String): String = io {
         val json = bridge.loginWithPassword(email, password)
-        secure.edit().putString(KEY_CREDS, json).apply()
+        synchronized(credsPersistLock) {
+            if (secure.edit().putString(KEY_CREDS, json).commit()) {
+                lastPersistedCredsJson = json
+            } else {
+                lastPersistedCredsJson = null
+            }
+        }
         JSONObject(json).optString("account")
     }
 
     suspend fun logout() = io {
         bridge.disconnect()
-        secure.edit().remove(KEY_CREDS).apply()
+        synchronized(credsPersistLock) {
+            lastPersistedCredsJson = null
+            secure.edit().remove(KEY_CREDS).commit()
+        }
         plain.edit().remove(KEY_LAST_HOST).apply()
     }
 
@@ -257,10 +316,10 @@ class PocketRepository(context: Context) {
         bridge.disconnect()
     }
 
-    suspend fun call(endpoint: String, args: JSONObject): Any? = io {
+    suspend fun call(endpoint: String, args: JSONObject, allowLanDirect: Boolean = true): Any? = io {
         val argsJson = args.toString()
         var raw: String? = null
-        if (lanDirect.isActive) {
+        if (allowLanDirect && lanDirect.isActive) {
             when (val out = lanDirect.tryCallRpc(endpoint, argsJson)) {
                 is LanRpcOutcome.Success -> raw = out.valueJson
                 is LanRpcOutcome.BusinessError -> throw PocketFailure(out.code, out.message)
@@ -271,10 +330,22 @@ class PocketRepository(context: Context) {
         org.json.JSONTokener(json).nextValue().takeUnless { it == JSONObject.NULL }
     }
 
-    suspend fun openStream(endpoint: String, args: JSONObject): String = io {
-        val streamId = bridge.openStreamJson(endpoint, args.toString())
+    suspend fun openStream(
+        endpoint: String,
+        args: JSONObject,
+        streamId: String = java.util.UUID.randomUUID().toString(),
+    ): String = io {
         eventRouter.registerStream(endpoint, streamId)
-        streamId
+        try {
+            bridge.openStreamWithIdJson(streamId, endpoint, args.toString())
+        } catch (e: Throwable) {
+            eventRouter.unregisterStream(streamId)
+            throw e
+        }
+    }
+
+    fun ackStreamResync(streamId: String) {
+        eventRouter.ackStreamResync(streamId)
     }
 
     suspend fun closeStream(streamId: String) = io {
@@ -290,7 +361,17 @@ class PocketRepository(context: Context) {
         try {
             return block()
         } finally {
-            bridge.exportCredentialsJson()?.let { secure.edit().putString(KEY_CREDS, it).apply() }
+            synchronized(credsPersistLock) {
+                val exported = bridge.exportCredentialsJson()
+                val current = lastPersistedCredsJson ?: secure.getString(KEY_CREDS, null)
+                if (shouldPersistCredentials(exported, current)) {
+                    if (secure.edit().putString(KEY_CREDS, exported).commit()) {
+                        lastPersistedCredsJson = exported
+                    }
+                } else if (exported != null && exported == current) {
+                    lastPersistedCredsJson = current
+                }
+            }
         }
     }
 
@@ -313,6 +394,8 @@ class PocketRepository(context: Context) {
                 }
                 "harness.remote.stream.closed" ->
                     eventRouter.dispatch(Incoming.StreamClosed(streamId, data.optString("reason")))
+                "pocket.lagged" ->
+                    eventRouter.dispatch(Incoming.Lagged(data.optLong("skipped", 1L)))
             }
         }
 

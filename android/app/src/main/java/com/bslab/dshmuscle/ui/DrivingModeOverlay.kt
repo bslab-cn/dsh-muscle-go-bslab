@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.bslab.dshmuscle.data.DrivingBriefEngine
 import com.bslab.dshmuscle.data.HostRequest
 import com.bslab.dshmuscle.data.NumberedChoiceDocument
 import com.bslab.dshmuscle.data.VoiceRecorder
@@ -90,6 +91,7 @@ fun DrivingModeOverlay(
     lastHeard: String,
     speechRate: Float,
     pendingApproval: HostRequest.Approval?,
+    pendingQuestion: HostRequest.Ask? = null,
     choiceDoc: NumberedChoiceDocument?,
     approveCountdownSec: Int,
     onExit: () -> Unit,
@@ -100,6 +102,8 @@ fun DrivingModeOverlay(
     onCancelApproveCountdown: () -> Unit,
     onApproveNow: () -> Unit,
     onDenyNow: () -> Unit,
+    onAnswerQuestion: (List<Triple<String, List<String>, String?>>, String) -> Unit = { _, _ -> },
+    onDeclineQuestion: () -> Unit = {},
     onPickChoice: (payloadText: String, echo: String) -> Unit,
     onVoiceRecorded: (ByteArray) -> Unit,
     onError: (String) -> Unit,
@@ -141,6 +145,7 @@ fun DrivingModeOverlay(
         transcribing -> "正在识别并执行…"
         approveCountdownSec > 0 -> "${approveCountdownSec} 秒后自动批准"
         pendingApproval != null -> "待你口头审批"
+        pendingQuestion != null -> "待你语音回答提问"
         briefLoading -> "正在提炼口播简报…"
         speaking -> "语音播报中（点下方可打断）"
         running -> "电脑正在处理中…"
@@ -151,6 +156,7 @@ fun DrivingModeOverlay(
         recording -> p.accent
         approveCountdownSec > 0 -> p.amber
         pendingApproval != null -> p.amber
+        pendingQuestion != null -> p.amber
         speaking -> p.mint
         running || briefLoading || transcribing -> p.accent
         else -> p.muted
@@ -305,7 +311,7 @@ fun DrivingModeOverlay(
             }
         }
 
-        // 上下文大色块快捷操作（待审批 或 单组编号选项）
+        // 上下文大色块快捷操作（待审批 / 待回答提问 / 编号选项）
         if (pendingApproval != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -334,6 +340,81 @@ fun DrivingModeOverlay(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text("同意执行", color = p.mint, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        } else if (pendingQuestion != null && pendingQuestion.questions.isNotEmpty()) {
+            val questions = pendingQuestion.questions
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(p.danger.copy(alpha = 0.18f))
+                        .border(1.5.dp, p.danger.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                        .clickable { haptics?.tick(); onDeclineQuestion() }
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(if (questions.size == 1) "跳过" else "跳过提问", color = p.danger, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+                if (questions.size == 1) {
+                    val q = questions[0]
+                    q.options.take(4).forEachIndexed { idx, opt ->
+                        val rec = DrivingBriefEngine.isQuestionOptionRecommended(opt)
+                        val bg = if (rec) p.accent.copy(alpha = 0.22f) else p.cardHigh
+                        val bd = if (rec) p.accent else p.stroke
+                        val lbl = stripLeadingRecommendedTag(opt.label).take(14)
+                        Box(
+                            modifier = Modifier
+                                .height(52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(bg)
+                                .border(1.4.dp, bd, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    haptics?.tick()
+                                    onAnswerQuestion(
+                                        listOf(Triple(q.id, listOf(opt.label), null)),
+                                        "已选第${idx + 1}项并提交",
+                                    )
+                                }
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "[${idx + 1}] $lbl" + if (rec) " · 推荐" else "",
+                                color = p.text,
+                                fontSize = 16.sp,
+                                fontWeight = if (rec) FontWeight.Bold else FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                } else {
+                    val defaultAnswers = questions.mapNotNull { q ->
+                        val rec = DrivingBriefEngine.pickRecommendedQuestionOption(q) ?: return@mapNotNull null
+                        Triple(q.id, listOf(rec.label), null)
+                    }
+                    if (defaultAnswers.size == questions.size) {
+                        Box(
+                            modifier = Modifier
+                                .height(52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(p.accent.copy(alpha = 0.22f))
+                                .border(1.5.dp, p.accent, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    haptics?.tick()
+                                    onAnswerQuestion(defaultAnswers, "已按推荐选项提交")
+                                }
+                                .padding(horizontal = 18.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("按首项/推荐一键提交", color = p.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         } else if (choiceDoc != null && choiceDoc.hasChoices) {
@@ -429,7 +510,19 @@ fun DrivingModeOverlay(
                             waitForUpOrCancellation()
                             return@awaitEachGesture
                         }
-                        val started = runCatching { recorder.start() }.isSuccess
+                        val started = runCatching {
+                            recorder.start { autoWav ->
+                                scope.launch {
+                                    recording = false
+                                    cancelReady = false
+                                    if (recorder.lastRecordingWasAllZeroSilence) {
+                                        latestOnError("未录到声音，请检查麦克风或蓝牙通话状态")
+                                    } else {
+                                        latestOnVoiceRecorded(autoWav)
+                                    }
+                                }
+                            }
+                        }.isSuccess
                         if (!started) {
                             latestOnError("无法启动麦克风")
                             waitForUpOrCancellation()
@@ -457,6 +550,9 @@ fun DrivingModeOverlay(
                         }
                         recording = false
                         cancelReady = false
+                        if (!cancelled && recorder.didAutoStopDeliver()) {
+                            return@awaitEachGesture
+                        }
                         if (cancelled) {
                             scope.launch { withContext(Dispatchers.IO) { runCatching { recorder.cancel() } } }
                         } else {
@@ -493,6 +589,7 @@ fun DrivingModeOverlay(
                         recording -> "松开发送 · 上滑取消"
                         transcribing -> "识别中，即将自动执行…"
                         pendingApproval != null -> "按住说「同意 / 拒绝 / 怎么改」"
+                        pendingQuestion != null -> "按住说「选 1」或直接说出你的回答"
                         choiceDoc?.hasChoices == true -> "按住说「选 1 / 按推荐的做」"
                         speaking -> "轻点打断播报 · 按住直接说话"
                         else -> "按住直接说话 · 松手免点发送"

@@ -9,11 +9,82 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** 检测指定字节区间是否为纯数字静音。 */
+internal fun isAllZeroPcmRange(buf: ByteArray, offset: Int = 0, length: Int = buf.size - offset): Boolean {
+    if (length <= 0) return true
+    val start = offset.coerceAtLeast(0)
+    val end = (offset + length).coerceAtMost(buf.size)
+    if (start >= end) return true
+    for (i in start until end) {
+        if (buf[i].toInt() != 0) return false
+    }
+    return true
+}
+
+/** 写入 44 字节小端 RIFF/WAVE 头（16-bit 单声道 PCM）。 */
+internal fun writeWavHeader(dest: ByteArray, dataSize: Int, sampleRate: Int = 16_000) {
+    val channels = 1
+    val bitsPerSample = 16
+    val byteRate = sampleRate * channels * bitsPerSample / 8
+    val blockAlign = channels * bitsPerSample / 8
+    val chunkSize = 36 + dataSize
+    ByteBuffer.wrap(dest, 0, 44).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put('R'.code.toByte())
+        put('I'.code.toByte())
+        put('F'.code.toByte())
+        put('F'.code.toByte())
+        putInt(chunkSize)
+        put('W'.code.toByte())
+        put('A'.code.toByte())
+        put('V'.code.toByte())
+        put('E'.code.toByte())
+        put('f'.code.toByte())
+        put('m'.code.toByte())
+        put('t'.code.toByte())
+        put(' '.code.toByte())
+        putInt(16) // PCM fmt chunk size
+        putShort(1) // PCM format
+        putShort(channels.toShort())
+        putInt(sampleRate)
+        putInt(byteRate)
+        putShort(blockAlign.toShort())
+        putShort(bitsPerSample.toShort())
+        put('d'.code.toByte())
+        put('a'.code.toByte())
+        put('t'.code.toByte())
+        put('a'.code.toByte())
+        putInt(dataSize)
+    }
+}
+
+/** 单次分配目标 WAV 数组并直接拷贝 PCM 区间，避免双倍大数组峰值。 */
+internal fun buildWavFromPcm(
+    pcm: ByteArray,
+    pcmLength: Int = pcm.size,
+    sampleRate: Int = 16_000,
+): ByteArray {
+    val safeLen = pcmLength.coerceIn(0, pcm.size)
+    val wav = ByteArray(44 + safeLen)
+    writeWavHeader(wav, safeLen, sampleRate)
+    if (safeLen > 0) {
+        System.arraycopy(pcm, 0, wav, 44, safeLen)
+    }
+    return wav
+}
+
 /**
  * Records canonical 16 kHz mono 16-bit PCM WAV audio in memory for DSH's
  * `speech/transcribe` endpoint (capped at 120 seconds / ~3.84 MB).
  */
 class VoiceRecorder {
+    private class PcmBuffer(initialCapacity: Int) : ByteArrayOutputStream(initialCapacity) {
+        fun pcmSize(): Int = count
+
+        fun isAllZero(): Boolean = isAllZeroPcmRange(buf, 0, count)
+
+        fun toWavByteArray(sampleRate: Int): ByteArray = buildWavFromPcm(buf, count, sampleRate)
+    }
+
     private val recording = AtomicBoolean(false)
     private val delivered = AtomicBoolean(false)
     @Volatile private var cancelled = false
@@ -21,7 +92,7 @@ class VoiceRecorder {
     @Volatile var lastRecordingWasAllZeroSilence: Boolean = false
         private set
     private var worker: Thread? = null
-    private var pcmOut: ByteArrayOutputStream? = null
+    private var pcmOut: PcmBuffer? = null
     private var recordStartMs: Long = 0L
 
     val isRecording: Boolean get() = recording.get()
@@ -55,7 +126,7 @@ class VoiceRecorder {
                 throw IllegalStateException("无法初始化麦克风录音")
             }
 
-            val out = ByteArrayOutputStream(64 * 1024)
+            val out = PcmBuffer(64 * 1024)
             pcmOut = out
             recordStartMs = System.currentTimeMillis()
             audioRecord.startRecording()
@@ -71,7 +142,7 @@ class VoiceRecorder {
                         if (n > 0) {
                             synchronized(out) {
                                 out.write(buf, 0, n)
-                                if (out.size() >= maxPcmBytes) {
+                                if (out.pcmSize() >= maxPcmBytes) {
                                     hitCap = true
                                     recording.set(false)
                                 }
@@ -85,10 +156,17 @@ class VoiceRecorder {
                     runCatching { activeRecord.release() }
                     if (!cancelled && hitCap && onAutoStop != null && delivered.compareAndSet(false, true)) {
                         recordStartMs = 0L
-                        val pcm = synchronized(out) { out.toByteArray() }
-                        if (pcm.size >= 3200) {
+                        val wav = synchronized(out) {
+                            if (out.pcmSize() >= 3200) {
+                                lastRecordingWasAllZeroSilence = out.isAllZero()
+                                out.toWavByteArray(sampleRate)
+                            } else {
+                                null
+                            }
+                        }
+                        if (wav != null) {
                             autoStopDelivered = true
-                            onAutoStop(wrapWav(pcm, sampleRate))
+                            onAutoStop(wav)
                         }
                     }
                 }
@@ -117,21 +195,19 @@ class VoiceRecorder {
         pcmOut = null
         recordStartMs = 0L
         if (cancelled || out == null || !delivered.compareAndSet(false, true)) return null
-        val pcm = synchronized(out) { out.toByteArray() }
-        if (pcm.size < 3200) return null // < 0.1s
-        lastRecordingWasAllZeroSilence = isAllZeroPcm(pcm)
-        return wrapWav(pcm, 16_000)
+        return synchronized(out) {
+            if (out.pcmSize() < 3200) {
+                null // < 0.1s
+            } else {
+                lastRecordingWasAllZeroSilence = out.isAllZero()
+                out.toWavByteArray(16_000)
+            }
+        }
     }
 
     companion object {
         /** 检测是否为纯数字静音（Android 后台麦克风权限受限或被硬件静音时 AudioRecord 会持续输出全 0）。 */
-        fun isAllZeroPcm(pcm: ByteArray): Boolean {
-            if (pcm.isEmpty()) return true
-            for (b in pcm) {
-                if (b.toInt() != 0) return false
-            }
-            return true
-        }
+        fun isAllZeroPcm(pcm: ByteArray): Boolean = isAllZeroPcmRange(pcm)
     }
 
     fun cancel() {
@@ -143,30 +219,5 @@ class VoiceRecorder {
         runCatching { worker?.join(800) }
         worker = null
         pcmOut = null
-    }
-
-    private fun wrapWav(pcm: ByteArray, sampleRate: Int): ByteArray {
-        val channels = 1
-        val bitsPerSample = 16
-        val byteRate = sampleRate * channels * bitsPerSample / 8
-        val blockAlign = channels * bitsPerSample / 8
-        val dataSize = pcm.size
-        val chunkSize = 36 + dataSize
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray(Charsets.US_ASCII))
-            putInt(chunkSize)
-            put("WAVE".toByteArray(Charsets.US_ASCII))
-            put("fmt ".toByteArray(Charsets.US_ASCII))
-            putInt(16) // PCM fmt chunk size
-            putShort(1) // PCM format
-            putShort(channels.toShort())
-            putInt(sampleRate)
-            putInt(byteRate)
-            putShort(blockAlign.toShort())
-            putShort(bitsPerSample.toShort())
-            put("data".toByteArray(Charsets.US_ASCII))
-            putInt(dataSize)
-        }.array()
-        return header + pcm
     }
 }

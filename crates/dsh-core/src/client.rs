@@ -124,13 +124,25 @@ impl PocketClient {
     }
 
     async fn valid_access_token(&self) -> Result<(String, StoredCredentials)> {
+        {
+            let guard = self.creds.read().await;
+            let creds = guard
+                .as_ref()
+                .ok_or_else(|| DshError::NotAuthenticated("请先登录自建服务器".into()))?;
+            let now = crate::framing::now_ms();
+            // Fast path: reuse valid token under shared read lock (refresh if within 60s of expiry).
+            if creds.tokens.access_token_expires_at > now.saturating_add(60_000) {
+                return Ok((creds.tokens.access_token.clone(), creds.clone()));
+            }
+        }
+
+        // Single-flight rotation under exclusive write lock with double-checked expiry.
         let mut guard = self.creds.write().await;
         let creds = guard
             .as_mut()
             .ok_or_else(|| DshError::NotAuthenticated("请先登录自建服务器".into()))?;
         let now = crate::framing::now_ms();
-        // Refresh if within 60 seconds of expiry
-        if creds.tokens.access_token_expires_at <= now + 60_000 {
+        if creds.tokens.access_token_expires_at <= now.saturating_add(60_000) {
             let api = self.api.read().await.clone();
             let rotated = api
                 .refresh(&creds.device_id, &creds.tokens.refresh_token)
@@ -265,11 +277,195 @@ impl PocketClient {
             .map(|_| ())
     }
 
+    pub async fn open_stream_with_id(
+        &self,
+        stream_id: &str,
+        endpoint: &str,
+        args: Value,
+    ) -> Result<String> {
+        self.active_session()
+            .await?
+            .open_stream_with_id(stream_id, endpoint, args)
+            .await
+    }
+
     pub async fn open_stream(&self, endpoint: &str, args: Value) -> Result<String> {
         self.active_session().await?.open_stream(endpoint, args).await
     }
 
     pub async fn close_stream(&self, stream_id: &str) -> Result<()> {
         self.active_session().await?.close_stream(stream_id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> (String, String, Vec<u8>) {
+        let mut buf = Vec::with_capacity(4096);
+        let mut chunk = [0u8; 2048];
+        let header_end = loop {
+            let n = stream.read(&mut chunk).await.expect("read request headers");
+            assert!(n > 0, "unexpected EOF while reading headers");
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let header_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let mut lines = header_str.split("\r\n");
+        let request_line = lines.next().unwrap_or_default().to_string();
+        let mut content_length = 0usize;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    content_length = v.trim().parse().unwrap_or(0);
+                }
+            }
+        }
+        let mut body = buf[header_end..].to_vec();
+        while body.len() < content_length {
+            let n = stream.read(&mut chunk).await.expect("read request body");
+            assert!(n > 0, "unexpected EOF while reading body");
+            body.extend_from_slice(&chunk[..n]);
+        }
+        body.truncate(content_length);
+        (request_line, header_str, body)
+    }
+
+    async fn write_json_response(
+        stream: &mut tokio::net::TcpStream,
+        status_line: &str,
+        body: &str,
+    ) {
+        let resp = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(resp.as_bytes()).await.expect("write response");
+        let _ = stream.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_requests_single_flight_refresh_and_use_fast_path() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_origin = format!("http://{addr}");
+
+        let refresh_hits = Arc::new(AtomicUsize::new(0));
+        let hosts_hits = Arc::new(AtomicUsize::new(0));
+        let refresh_hits_srv = refresh_hits.clone();
+        let hosts_hits_srv = hosts_hits.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let refresh_hits = refresh_hits_srv.clone();
+                let hosts_hits = hosts_hits_srv.clone();
+                tokio::spawn(async move {
+                    let (req_line, headers, body) = read_http_request(&mut stream).await;
+                    if req_line.starts_with("POST /api/v1/auth/refresh ") {
+                        let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                        let rt = parsed
+                            .get("refreshToken")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let hit = refresh_hits.fetch_add(1, Ordering::SeqCst) + 1;
+                        if hit == 1 && rt == "rt_initial" {
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                            let now = crate::framing::now_ms();
+                            let payload = json!({
+                                "accessToken": "at_rotated",
+                                "accessTokenExpiresAt": now + 3_600_000,
+                                "refreshToken": "rt_rotated",
+                                "refreshTokenExpiresAt": now + 86_400_000,
+                            })
+                            .to_string();
+                            write_json_response(&mut stream, "200 OK", &payload).await;
+                        } else {
+                            let err = json!({
+                                "error": {
+                                    "code": "AUTH_INVALID",
+                                    "message": "refresh token replayed or revoked"
+                                }
+                            })
+                            .to_string();
+                            write_json_response(&mut stream, "401 Unauthorized", &err).await;
+                        }
+                    } else if req_line.starts_with("GET /api/v1/devices ") {
+                        assert!(
+                            headers
+                                .lines()
+                                .any(|l| l.eq_ignore_ascii_case("authorization: Bearer at_rotated")),
+                            "expected rotated bearer token, got headers: {headers}"
+                        );
+                        hosts_hits.fetch_add(1, Ordering::SeqCst);
+                        let payload = json!({ "items": [] }).to_string();
+                        write_json_response(&mut stream, "200 OK", &payload).await;
+                    } else {
+                        let err = json!({
+                            "error": { "code": "NOT_FOUND", "message": req_line }
+                        })
+                        .to_string();
+                        write_json_response(&mut stream, "404 Not Found", &err).await;
+                    }
+                });
+            }
+        });
+
+        let client = Arc::new(PocketClient::new(Some(&server_origin), "TestPhone", "2.0.2").unwrap());
+        let now = crate::framing::now_ms();
+        client
+            .restore_credentials(StoredCredentials {
+                server_origin,
+                account: "test@example.com".into(),
+                device_id: "dev-1".into(),
+                private_key_b64: "priv".into(),
+                public_key_b64: "pub".into(),
+                tokens: DeviceTokenPair {
+                    access_token: "at_expiring".into(),
+                    access_token_expires_at: now + 5_000,
+                    refresh_token: "rt_initial".into(),
+                    refresh_token_expires_at: now + 86_400_000,
+                },
+            })
+            .await
+            .unwrap();
+
+        let mut wave1 = Vec::with_capacity(16);
+        for _ in 0..16 {
+            let c = client.clone();
+            wave1.push(tokio::spawn(async move { c.list_hosts().await }));
+        }
+        for handle in wave1 {
+            let hosts = handle.await.unwrap().expect("list_hosts wave1 should succeed");
+            assert!(hosts.is_empty());
+        }
+        assert_eq!(refresh_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(hosts_hits.load(Ordering::SeqCst), 16);
+        let exported = client.export_credentials().await.unwrap();
+        assert_eq!(exported.tokens.refresh_token, "rt_rotated");
+        assert_eq!(exported.tokens.access_token, "at_rotated");
+
+        let mut wave2 = Vec::with_capacity(8);
+        for _ in 0..8 {
+            let c = client.clone();
+            wave2.push(tokio::spawn(async move { c.list_hosts().await }));
+        }
+        for handle in wave2 {
+            let hosts = handle.await.unwrap().expect("list_hosts wave2 should succeed");
+            assert!(hosts.is_empty());
+        }
+        assert_eq!(refresh_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(hosts_hits.load(Ordering::SeqCst), 24);
+
+        server.abort();
     }
 }

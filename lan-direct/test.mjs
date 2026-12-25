@@ -7,9 +7,10 @@ import {
   isPrivateOrLoopbackIp,
   listLanIpv4Addresses,
   createTokenStore,
+  safeJsonStringify,
   startLanServer
 } from "./lan-core.mjs";
-import plugin, { apply, name, inject, createDispatchRpc, hydrateRpcValue } from "./index.js";
+import plugin, { apply, name, inject, createDispatchRpc, endpointTimeoutMs, hydrateRpcValue } from "./index.js";
 
 const call = (base, path, { method = "GET", token, body } = {}) =>
   fetch(base + path, {
@@ -380,5 +381,53 @@ test("hydrates binary attachments to base64 and delegates peer-bound endpoints t
   await assert.rejects(
     () => dispatchRpc("workspaceFiles/readBytes", { path: ".dsh-remote-message-file/sha256:abc/a.png" }),
     (err) => err?.code === "gateway_unavailable"
+  );
+});
+
+test("safeJsonStringify repairs lone UTF-16 surrogates while preserving valid emojis and literal escapes", () => {
+  const out = safeJsonStringify({ ok: "🎄", broken: "14 秒 - \ud83c…", literal: "\\ud83c" });
+  assert.equal(out.includes('"broken":"14 秒 - \uFFFD…"'), true);
+  assert.equal(out.includes('"literal":"\\\\ud83c"'), true);
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.ok, "🎄");
+  assert.equal(parsed.broken, "14 秒 - \uFFFD…");
+  assert.equal(parsed.literal, "\\ud83c");
+});
+
+test("endpointTimeoutMs applies tiered timeouts and maps timeouts to code TIMEOUT", async () => {
+  assert.equal(endpointTimeoutMs("speech/transcribe"), 180_000);
+  assert.equal(endpointTimeoutMs("officeKit/render"), 90_000);
+  assert.equal(endpointTimeoutMs("officeToPdf/render"), 90_000);
+  assert.equal(endpointTimeoutMs("fileUploads/upload"), 90_000);
+  assert.equal(endpointTimeoutMs("session/list"), 65_000);
+  assert.equal(endpointTimeoutMs("session/prompt"), 65_000);
+
+  const gwSlow = {
+    dispatchRpc: async (_endpoint, _payload, signal) =>
+      new Promise((_resolve, reject) => {
+        const keepAlive = setTimeout(() => reject(new Error("test timeout")), 1000);
+        signal.addEventListener("abort", () => {
+          clearTimeout(keepAlive);
+          reject(signal.reason);
+        }, { once: true });
+      })
+  };
+  const dispatchSlow = createDispatchRpc(fakeCtx({ gateway: gwSlow }).ctx, null, {
+    timeoutMsFor: () => 25
+  });
+  await assert.rejects(
+    () => dispatchSlow("speech/transcribe", { request: { audioBase64: "AA==" } }),
+    (err) => err?.code === "TIMEOUT"
+  );
+
+  const gwInvokeTimeout = {
+    invoke: async () => {
+      throw Object.assign(new Error("aborted"), { name: "AbortError" });
+    }
+  };
+  const dispatchInvokeTimeout = createDispatchRpc(fakeCtx({ gateway: gwInvokeTimeout }).ctx);
+  await assert.rejects(
+    () => dispatchInvokeTimeout("session/prompt", {}),
+    (err) => err?.code === "TIMEOUT"
   );
 });

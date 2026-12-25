@@ -16,6 +16,14 @@ class HostApi(private val repo: PocketRepository) {
 
     suspend fun listSessions(): Any? = repo.call("session/list", obj("_request" to JSONObject()))
 
+    /** Forces the probe over the encrypted relay WebSocket so LAN HTTP cannot mask a dead stream tunnel. */
+    suspend fun probeRelayLiveness(sessionId: String?): Any? =
+        if (sessionId != null) {
+            repo.call("commands/list", obj("agentId" to sessionId), allowLanDirect = false)
+        } else {
+            repo.call("session/list", obj("_request" to JSONObject()), allowLanDirect = false)
+        }
+
     /** The computer refuses a session without a workspace (or explicit cwd) over remote access. */
     suspend fun createSession(workspaceId: String, agentPreset: String?): String =
         (repo.call("session/create", req("workspaceId" to workspaceId, "agentPreset" to agentPreset)) as? JSONObject).str("sessionId").orEmpty()

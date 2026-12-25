@@ -93,8 +93,17 @@ export const issueTicket = (ttlMs) => defaultStore.issueTicket(ttlMs);
 export const verifyToken = (h) => defaultStore.verifyToken(h);
 export const defaultTokenStore = defaultStore;
 
+export function safeJsonStringify(value) {
+  const raw = JSON.stringify(value);
+  if (typeof raw !== "string") return raw;
+  if (!raw.includes("\\ud") && !raw.includes("\\uD")) return raw;
+  return JSON.stringify(value, (_, v) =>
+    typeof v === "string" && typeof v.toWellFormed === "function" ? v.toWellFormed() : v
+  );
+}
+
 function send(res, status, body) {
-  const data = JSON.stringify(body);
+  const data = safeJsonStringify(body);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(data),

@@ -20,6 +20,8 @@ sealed interface LanRpcOutcome {
     data object Fallback : LanRpcOutcome
 }
 
+class LanConnectException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
 data class LanHttpResponse(val status: Int, val body: String)
 
 /** Minimal HTTP seam so the client can be tested without a real network. */
@@ -54,7 +56,23 @@ class UrlConnectionLanTransport : LanHttpTransport {
             headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
             if (body != null) {
                 conn.doOutput = true
-                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+            try {
+                conn.connect()
+            } catch (e: IOException) {
+                throw LanConnectException(e.message ?: "LAN connect failed", e)
+            }
+            if (body != null) {
+                val out = try {
+                    conn.outputStream
+                } catch (e: java.net.ConnectException) {
+                    throw LanConnectException(e.message ?: "LAN connect failed", e)
+                } catch (e: java.net.NoRouteToHostException) {
+                    throw LanConnectException(e.message ?: "LAN no route to host", e)
+                } catch (e: java.net.UnknownHostException) {
+                    throw LanConnectException(e.message ?: "LAN unknown host", e)
+                }
+                out.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
@@ -165,16 +183,19 @@ class LanDirectClient(
             transport.request(
                 "POST", "${s.baseUrl}/rpc",
                 authHeaders(s.token) + ("Content-Type" to "application/json"),
-                body, RPC_CONNECT_TIMEOUT_MS, RPC_READ_TIMEOUT_MS,
+                body, RPC_CONNECT_TIMEOUT_MS, readTimeoutMsFor(endpoint),
             )
-        } catch (_: Exception) {
+        } catch (_: LanConnectException) {
             return failover(s)
+        } catch (_: Exception) {
+            return failoverOrAmbiguous(s, endpoint)
         }
-        if (resp.status != 200) return failover(s)
+        if (resp.status == 401 || resp.status == 403 || resp.status == 404) return failover(s)
+        if (resp.status != 200) return failoverOrAmbiguous(s, endpoint)
         val obj = try {
             JSONObject(resp.body)
         } catch (_: Exception) {
-            return failover(s)
+            return failoverOrAmbiguous(s, endpoint)
         }
         if (obj.optBoolean("ok", false)) {
             val v = obj.opt("value")
@@ -198,6 +219,7 @@ class LanDirectClient(
             message = code
         }
         if (code == "gateway_unavailable" || code == "401" || code == "unauthorized") return failover(s)
+        if (code == "TIMEOUT") return failoverOrAmbiguous(s, endpoint)
         if (code in RELAY_FALLBACK_ERROR_CODES) return LanRpcOutcome.Fallback
         return LanRpcOutcome.BusinessError(code, message)
     }
@@ -211,6 +233,16 @@ class LanDirectClient(
         synchronized(lock) { if (session === s) session = null }
         setRoute(ROUTE_RELAY)
         return LanRpcOutcome.Fallback
+    }
+
+    private fun failoverOrAmbiguous(s: Session, endpoint: String): LanRpcOutcome {
+        if (isSafeToRetryAfterWrite(endpoint)) return failover(s)
+        synchronized(lock) { if (session === s) session = null }
+        setRoute(ROUTE_RELAY)
+        return LanRpcOutcome.BusinessError(
+            "TIMEOUT",
+            "局域网响应超时，结果未确认，为防重复执行未自动重发",
+        )
     }
 
     private fun setRoute(next: String) {
@@ -244,9 +276,39 @@ class LanDirectClient(
         const val ROUTE_RELAY = "relay"
         const val PROBE_TIMEOUT_MS = 800
         const val RPC_CONNECT_TIMEOUT_MS = 1500
-        const val RPC_READ_TIMEOUT_MS = 25000
+        const val RPC_READ_TIMEOUT_MS = 65_000
+        const val HEAVY_RPC_READ_TIMEOUT_MS = 90_000
+        const val SPEECH_RPC_READ_TIMEOUT_MS = 180_000
         const val RENEWAL_LEAD_MS = 5 * 60_000L
         const val RENEWAL_SIGNAL_COOLDOWN_MS = 30_000L
+        private val SAFE_TO_RETRY_AFTER_WRITE_ENDPOINTS = setOf(
+            "session/list",
+            "session/projections",
+            "session/page",
+            "session/search",
+            "models/catalog",
+            "session/modelCatalog",
+            "permissionPresets/catalog",
+            "agentPresets/list",
+            "commands/list",
+            "directoryPicker/list",
+            "workspaceFiles/list",
+            "workspaceFiles/read",
+            "workspaceFiles/readBytes",
+            "fileReferences/list",
+            "goals/get",
+            "schedule/catalog",
+            "schedule/history",
+            "deviceHub/list",
+            "appAuth/list",
+            "appAuth/usage",
+            "terminal/list",
+            "settings/describe",
+            "speech/transcribe",
+            "cotTranslation/translate",
+            "officeKit/render",
+            "officeToPdf/render",
+        )
         private val RELAY_FALLBACK_ERROR_CODES = setOf(
             "directory-picker/unavailable",
             "directory-picker-unavailable",
@@ -254,5 +316,14 @@ class LanDirectClient(
             "gateway/interactions-forbidden",
             "lan_relay_required",
         )
+
+        fun readTimeoutMsFor(endpoint: String): Int = when (endpoint) {
+            "speech/transcribe" -> SPEECH_RPC_READ_TIMEOUT_MS
+            "officeKit/render", "officeToPdf/render", "fileUploads/upload" -> HEAVY_RPC_READ_TIMEOUT_MS
+            else -> RPC_READ_TIMEOUT_MS
+        }
+
+        fun isSafeToRetryAfterWrite(endpoint: String): Boolean =
+            endpoint in SAFE_TO_RETRY_AFTER_WRITE_ENDPOINTS
     }
 }
