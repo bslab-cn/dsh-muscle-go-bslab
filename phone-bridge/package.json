@@ -1,0 +1,49 @@
+{
+  "name": "dsh-phone-bridge",
+  "version": "0.1.0",
+  "description": "DSH plugin and MCP server that lets an AI agent observe and operate a paired Android phone through the DSH Go app.",
+  "type": "module",
+  "main": "./index.js",
+  "bin": {
+    "dsh-phone-bridge-mcp": "./mcp-server.mjs"
+  },
+  "exports": {
+    ".": {
+      "import": "./index.js",
+      "default": "./index.js"
+    },
+    "./bridge-core": "./bridge-core.mjs",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "bridge-core.mjs",
+    "voice-agent.mjs",
+    "mcp-server.mjs",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.2-rc.5"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "node --test ./test.mjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-commands": "*"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": { "optional": true },
+    "@deepseek-ai/dsh-commands": { "optional": true }
+  },
+  "keywords": ["dsh", "dsh-plugin", "mcp", "android", "phone-control"],
+  "license": "MIT"
+}

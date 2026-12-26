@@ -1,0 +1,6 @@
+# dsh-phone-bridge bundle patch
+- insert:
+    - id: phone-bridge
+      name: "dsh-phone-bridge"
+      config:
+        enabled: true

@@ -1,0 +1,149 @@
+package com.bslab.dshmuscle.data
+
+import org.json.JSONObject
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+
+/**
+ * 解析后的配对载荷。
+ * 支持从 `dshmuscle://pair?...` URI、JSON 字符串或直接服务器 URL 中提取。
+ */
+data class PairingPayload(
+    val server: String,
+    val fingerprint: String? = null,
+    val email: String? = null,
+    val hostName: String? = null,
+)
+
+/**
+ * 解析用户粘贴的配对链接、二维码内容或直接服务器地址。
+ *
+ * 支持格式：
+ * 1. `dshmuscle://pair?server=...&fingerprint=...&email=...&name=...`
+ * 2. JSON 文本，例如 `{"server":"https://...","fingerprint":"...","email":"...","name":"..."}`
+ * 3. 直接的 `https://...` 或 `http://...` 地址
+ */
+fun parsePairingInput(raw: String): PairingPayload? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+
+    // 1. 自定义配对 URI: dshmuscle://pair?...
+    if (trimmed.startsWith("dshmuscle://", ignoreCase = true)) {
+        return parsePairingUri(trimmed)
+    }
+
+    // 2. JSON 文本
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+        return parsePairingJson(trimmed)
+    }
+
+    // 3. 直接 URL
+    if (trimmed.startsWith("https://", ignoreCase = true) ||
+        trimmed.startsWith("http://", ignoreCase = true)
+    ) {
+        val normalized = normalizeServerUrl(trimmed) ?: return null
+        return PairingPayload(server = normalized)
+    }
+
+    return null
+}
+
+/**
+ * 判断给定地址是否属于局域网私网地址，
+ * 用于在登录界面高亮「局域网零中转直连」。
+ */
+fun isLocalDirectUrl(url: String): Boolean {
+    val host = extractHost(url) ?: return false
+    val lower = host.lowercase()
+
+    if (lower.endsWith(".local")) return true
+    if (lower.startsWith("192.168.") || lower.startsWith("10.")) return true
+
+    val parts = lower.split('.')
+    if (parts.size == 4) {
+        val a = parts[0].toIntOrNull()
+        val b = parts[1].toIntOrNull()
+        val c = parts[2].toIntOrNull()
+        val d = parts[3].toIntOrNull()
+        if (a != null && b != null && c != null && d != null &&
+            a in 0..255 && b in 0..255 && c in 0..255 && d in 0..255
+        ) {
+            // 172.16.0.0/12
+            if (a == 172 && b in 16..31) return true
+        }
+    }
+
+    return false
+}
+
+@Deprecated("Use isLocalDirectUrl instead", ReplaceWith("isLocalDirectUrl(url)"))
+fun isLanOrTailscaleUrl(url: String): Boolean = isLocalDirectUrl(url)
+
+private fun parsePairingUri(raw: String): PairingPayload? {
+    val uri = runCatching { URI(raw) }.getOrNull() ?: return null
+    val query = uri.rawQuery ?: return null
+    val params = mutableMapOf<String, String>()
+    for (pair in query.split('&')) {
+        if (pair.isBlank()) continue
+        val idx = pair.indexOf('=')
+        if (idx <= 0) continue
+        val key = decode(pair.substring(0, idx)).lowercase()
+        val value = decode(pair.substring(idx + 1)).trim()
+        if (value.isNotEmpty()) {
+            params[key] = value
+        }
+    }
+
+    val rawServer = params["server"] ?: return null
+    val server = normalizeServerUrl(rawServer) ?: return null
+    return PairingPayload(
+        server = server,
+        fingerprint = params["fingerprint"],
+        email = params["email"],
+        hostName = params["name"] ?: params["hostname"],
+    )
+}
+
+private fun parsePairingJson(raw: String): PairingPayload? {
+    val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+    val rawServer = json.optString("server").trim()
+    if (rawServer.isEmpty()) return null
+    val server = normalizeServerUrl(rawServer) ?: return null
+
+    fun optNonBlank(vararg keys: String): String? {
+        for (key in keys) {
+            val v = json.optString(key).trim()
+            if (v.isNotEmpty()) return v
+        }
+        return null
+    }
+
+    return PairingPayload(
+        server = server,
+        fingerprint = optNonBlank("fingerprint"),
+        email = optNonBlank("email"),
+        hostName = optNonBlank("name", "hostName", "host_name"),
+    )
+}
+
+private fun normalizeServerUrl(raw: String): String? {
+    val candidate = raw.trim().trimEnd('/')
+    val uri = runCatching { URI(candidate) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    if (scheme != "http" && scheme != "https") return null
+    if (uri.host.isNullOrBlank() || uri.rawUserInfo != null || uri.rawQuery != null ||
+        uri.rawFragment != null || !uri.rawPath.isNullOrEmpty() || uri.port > 65535 || uri.port == 0
+    ) return null
+    return scheme + "://" + uri.rawAuthority
+}
+
+private fun extractHost(url: String): String? {
+    val trimmed = url.trim()
+    if (trimmed.isEmpty()) return null
+    val withScheme = if (trimmed.contains("://")) trimmed else "http://$trimmed"
+    return runCatching { URI(withScheme).host }.getOrNull()
+}
+
+private fun decode(value: String): String =
+    runCatching { URLDecoder.decode(value, StandardCharsets.UTF_8.name()) }.getOrDefault(value)

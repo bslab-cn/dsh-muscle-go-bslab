@@ -1,0 +1,27 @@
+{
+  "name": "dsh-lan-direct",
+  "version": "0.1.0",
+  "description": "DSH plugin: encrypted-token LAN direct side channel so the DSH Go phone app can reach the desktop without the cloud relay.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": { "import": "./index.js", "default": "./index.js" },
+    "./lan-core": "./lan-core.mjs",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": ["index.js", "lan-core.mjs", "cordis.patch.yml"],
+  "engines": { "node": ">=20", "dsh": ">=0.2.2-rc.5" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "scripts": { "test": "node --test ./test.mjs" },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-commands": "*"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": { "optional": true },
+    "@deepseek-ai/dsh-commands": { "optional": true }
+  },
+  "keywords": ["dsh", "dsh-plugin", "lan", "phone-control"],
+  "license": "MIT"
+}
