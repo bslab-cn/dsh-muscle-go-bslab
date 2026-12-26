@@ -50,6 +50,17 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.pointerInput
+import com.bslab.dshmuscle.data.DeliverableAnnotTarget
+import com.bslab.dshmuscle.data.DeliverableKind
 import com.bslab.dshmuscle.data.PdfPageSizing
 import com.bslab.dshmuscle.data.TextLocalization
 import kotlinx.coroutines.CancellationException
@@ -185,11 +196,15 @@ internal fun rememberPdfLoad(
  * so any page (including page 81+) is reachable without allocating every page up front.
  */
 @Composable
-internal fun PagedPdfViewer(source: PdfPageSource, modifier: Modifier = Modifier) {
-    val pages = remember(source) { mutableStateMapOf<Int, ImageBitmap>() }
+internal fun PagedPdfViewer(
+    source: PdfPageSource,
+    modifier: Modifier = Modifier,
+    listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
+    onStylusAnnotatePage: ((Int, Bitmap?) -> Unit)? = null,
+) {
+    val pages = remember(source) { mutableStateMapOf<Int, Bitmap>() }
     val ratios = remember(source) { mutableStateMapOf<Int, Float>() }
     val failures = remember(source) { mutableStateMapOf<Int, String>() }
-    val listState = rememberLazyListState()
 
     LaunchedEffect(source, listState) {
         snapshotFlow {
@@ -215,7 +230,15 @@ internal fun PagedPdfViewer(source: PdfPageSource, modifier: Modifier = Modifier
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(source.pageCount, key = { it }) { index ->
-                PdfPageItem(source, index, renderWidth, pages, ratios, failures)
+                PdfPageItem(
+                    source = source,
+                    index = index,
+                    renderWidth = renderWidth,
+                    pages = pages,
+                    ratios = ratios,
+                    failures = failures,
+                    onStylusAnnotate = onStylusAnnotatePage?.let { cb -> { cb(index, pages[index]) } },
+                )
             }
         }
     }
@@ -226,19 +249,21 @@ private fun PdfPageItem(
     source: PdfPageSource,
     index: Int,
     renderWidth: Int,
-    pages: MutableMap<Int, ImageBitmap>,
+    pages: MutableMap<Int, Bitmap>,
     ratios: MutableMap<Int, Float>,
     failures: MutableMap<Int, String>,
+    onStylusAnnotate: (() -> Unit)? = null,
 ) {
     val bmp = pages[index]
     val failure = failures[index]
+    val imgBmp = remember(bmp) { bmp?.asImageBitmap() }
     LaunchedEffect(source, index, renderWidth) {
         if (pages[index] != null) return@LaunchedEffect
         failures.remove(index)
         try {
             val page = source.render(index, renderWidth) ?: return@LaunchedEffect
             ratios[index] = page.bitmap.width.toFloat() / page.bitmap.height.toFloat()
-            pages[index] = page.bitmap.asImageBitmap()
+            pages[index] = page.bitmap
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -255,12 +280,26 @@ private fun PdfPageItem(
                 .fillMaxWidth()
                 .aspectRatio((ratios[index] ?: PdfPageSizing.DEFAULT_PAGE_RATIO).coerceIn(0.05f, 20f))
                 .clip(RoundedCornerShape(6.dp))
-                .background(Color.White),
+                .background(Color.White)
+                .let { mod ->
+                    if (onStylusAnnotate != null) {
+                        mod.pointerInput(source, index) {
+                            awaitEachGesture {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val c = ev.changes.firstOrNull() ?: return@awaitEachGesture
+                                if (c.type == PointerType.Stylus && c.pressed && ev.type == PointerEventType.Press) {
+                                    c.consume()
+                                    onStylusAnnotate()
+                                }
+                            }
+                        }
+                    } else mod
+                },
             contentAlignment = Alignment.Center,
         ) {
             when {
-                bmp != null -> Image(
-                    bitmap = bmp,
+                imgBmp != null -> Image(
+                    bitmap = imgBmp,
                     contentDescription = "第 ${index + 1} 页",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize(),
@@ -339,7 +378,38 @@ internal fun PdfPreviewScaffold(
     onShare: (() -> Unit)?,
     onOpenExternal: (() -> Unit)?,
     onClose: () -> Unit,
+    remotePath: String? = null,
+    deliverableKind: DeliverableKind? = null,
 ) {
+    val haptics = LocalHaptics.current
+    val annotHost = LocalDeliverableAnnotHost.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    var annotState by remember { mutableStateOf<Pair<Int, Bitmap>?>(null) }
+
+    fun openPageAnnotation(pageIndex: Int, fallbackBitmap: Bitmap? = null) {
+        val src = (load as? PdfLoadState.Ready)?.source ?: return
+        if (pageIndex !in 0 until src.pageCount) return
+        haptics?.tick()
+        scope.launch {
+            val highRes = runCatching { src.render(pageIndex, 1800)?.bitmap }.getOrNull()
+            val bmp = highRes ?: fallbackBitmap
+            if (bmp != null) {
+                annotState = pageIndex to bmp
+            } else {
+                annotHost.onToast("当前页尚未加载完成，请稍后重试")
+            }
+        }
+    }
+
+    fun centerVisiblePageIndex(): Int {
+        val info = listState.layoutInfo.visibleItemsInfo
+        if (info.isEmpty()) return 0
+        val viewportCenter = (listState.layoutInfo.viewportStartOffset + listState.layoutInfo.viewportEndOffset) / 2
+        val best = info.minByOrNull { kotlin.math.abs((it.offset + it.size / 2) - viewportCenter) }
+        return best?.index ?: info.first().index
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -373,7 +443,17 @@ internal fun PdfPreviewScaffold(
                 )
             }
         }
-        PreviewShareBar(onShareWeChat, onShareQQ, onShare, onOpenExternal)
+        PreviewShareBar(
+            onShareWeChat = onShareWeChat,
+            onShareQQ = onShareQQ,
+            onShare = onShare,
+            onOpenExternal = onOpenExternal,
+            leading = {
+                if (load is PdfLoadState.Ready && load.source.pageCount > 0) {
+                    PreviewPill("🖊️ 批注本页", Color(0xFFE53935), { openPageAnnotation(centerVisiblePageIndex()) })
+                }
+            },
+        )
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             when (load) {
                 PdfLoadState.Loading -> Column(
@@ -397,9 +477,34 @@ internal fun PdfPreviewScaffold(
                     if (load.source.pageCount <= 0) {
                         Text("文档为空", style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.7f))
                     } else {
-                        PagedPdfViewer(load.source, Modifier.fillMaxSize())
+                        PagedPdfViewer(
+                            source = load.source,
+                            modifier = Modifier.fillMaxSize(),
+                            listState = listState,
+                            onStylusAnnotatePage = { idx, bmp -> openPageAnnotation(idx, bmp) },
+                        )
                     }
             }
         }
+    }
+
+    val currentAnnot = annotState
+    if (currentAnnot != null && load is PdfLoadState.Ready) {
+        val kind = deliverableKind ?: DeliverableKind.fromPath(remotePath ?: name)
+        DeliverableAnnotateOverlay(
+            bitmap = currentAnnot.second,
+            target = DeliverableAnnotTarget(
+                kind = kind,
+                displayName = name,
+                remotePath = remotePath ?: name,
+                pageNumber = currentAnnot.first + 1,
+                pageCount = load.source.pageCount,
+            ),
+            onClose = { annotState = null },
+            onCloseAllToChat = {
+                annotState = null
+                onClose()
+            },
+        )
     }
 }

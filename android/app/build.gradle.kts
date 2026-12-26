@@ -34,8 +34,8 @@ android {
         applicationId = "com.bslab.dshmuscle"
         minSdk = 26
         targetSdk = 36
-        versionCode = 49
-        versionName = "2.1.5"
+        versionCode = 54
+        versionName = "2.2.1"
         ndk { abiFilters += "arm64-v8a" }
     }
 

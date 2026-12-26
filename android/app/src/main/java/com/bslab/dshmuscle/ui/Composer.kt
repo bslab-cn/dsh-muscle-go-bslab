@@ -17,6 +17,7 @@ import androidx.core.content.FileProvider
 import androidx.compose.runtime.mutableIntStateOf
 import com.bslab.dshmuscle.data.VoiceRecorder
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -74,6 +75,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -145,6 +147,7 @@ data class ComposerActions(
     val onRegenGhost: (String) -> Unit = {},
     val onDismissGhost: (String) -> Unit = {},
     val onConsumeFailedSend: (FailedSendRecord) -> Unit = {},
+    val onInputFocusChanged: (Boolean) -> Unit = {},
     /** Returns whether the message was accepted, so the composer only clears then. */
     val onSubmit: (String, List<ImageAttachment>, Boolean, Int) -> Boolean,
     val onStop: () -> Unit,
@@ -231,10 +234,17 @@ private fun encode(context: Context, uri: Uri): PickedImage? = runCatching {
     )
 }.getOrNull()
 
+sealed interface RemoteComposerCommand {
+    data object SendDraft : RemoteComposerCommand
+    data object ClearDraft : RemoteComposerCommand
+    data class AppendAndSendDraft(val text: String) : RemoteComposerCommand
+}
+
 @Composable
 fun Composer(
     props: ComposerProps,
     actions: ComposerActions,
+    remoteCommands: SharedFlow<RemoteComposerCommand>? = null,
 ) {
     val sessionId = props.sessionId
     val running = props.running
@@ -367,6 +377,74 @@ fun Composer(
         if (collapsed) {
             pendingFocus = true
             currentActions.onExpand()
+        }
+    }
+
+    LaunchedEffect(remoteCommands, sessionId) {
+        val commands = remoteCommands ?: return@LaunchedEffect
+        commands.collect { cmd ->
+            when (cmd) {
+                RemoteComposerCommand.ClearDraft -> {
+                    replaceTextAndMoveCursor("")
+                    currentActions.onDraftChange("")
+                    currentActions.onClearFileRefs()
+                }
+                RemoteComposerCommand.SendDraft -> {
+                    if (props.uploadingFile) {
+                        haptics?.reject()
+                        currentActions.onError("附件仍在上传，请等待完成后再发送")
+                        return@collect
+                    }
+                    if (encodingImagesCount > 0) {
+                        haptics?.reject()
+                        currentActions.onError("图片仍在处理中，请稍候再发送")
+                        return@collect
+                    }
+                    val cur = draft.value
+                    val accepted = submit(cur.text, images.map { it.attachment }, steerMode, cur.selection.end)
+                    if (!accepted) {
+                        haptics?.reject()
+                        return@collect
+                    }
+                    haptics?.confirm()
+                    replaceTextAndMoveCursor("")
+                    currentActions.onDraftChange("")
+                    steerMode = false
+                    currentActions.onClearFileRefs()
+                    images.clear()
+                }
+                is RemoteComposerCommand.AppendAndSendDraft -> {
+                    val cur = draft.value.text
+                    val insert = cmd.text
+                    val sep = when {
+                        cur.isEmpty() || cur.endsWith('\n') -> ""
+                        insert.startsWith("> ") -> "\n"
+                        cur.endsWith(' ') -> ""
+                        else -> " "
+                    }
+                    val combined = cur + sep + insert
+                    if (props.uploadingFile || encodingImagesCount > 0) {
+                        replaceTextAndMoveCursor(combined)
+                        currentActions.onDraftChange(combined)
+                        haptics?.reject()
+                        currentActions.onError("附件仍在处理中，合并文本已保留在输入框")
+                        return@collect
+                    }
+                    val accepted = submit(combined, images.map { it.attachment }, steerMode, combined.length)
+                    if (!accepted) {
+                        replaceTextAndMoveCursor(combined)
+                        currentActions.onDraftChange(combined)
+                        haptics?.reject()
+                        return@collect
+                    }
+                    haptics?.confirm()
+                    replaceTextAndMoveCursor("")
+                    currentActions.onDraftChange("")
+                    steerMode = false
+                    currentActions.onClearFileRefs()
+                    images.clear()
+                }
+            }
         }
     }
 
@@ -835,6 +913,7 @@ fun Composer(
                     draft = draft,
                     placeholder = placeholder,
                     focusRequester = focusRequester,
+                    onFocusChanged = actions.onInputFocusChanged,
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.size(2.dp))
@@ -1460,6 +1539,7 @@ private fun ComposerTextInput(
     draft: ComposerDraftHolder,
     placeholder: String,
     focusRequester: FocusRequester,
+    onFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
@@ -1473,7 +1553,9 @@ private fun ComposerTextInput(
         textStyle = textStyle,
         cursorBrush = cursorBrush,
         maxLines = 6,
-        modifier = modifier.focusRequester(focusRequester),
+        modifier = modifier
+            .focusRequester(focusRequester)
+            .onFocusChanged { onFocusChanged(it.isFocused) },
         decorationBox = { innerTextField ->
             Box(
                 modifier = Modifier

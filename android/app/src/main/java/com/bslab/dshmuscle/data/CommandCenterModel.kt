@@ -112,4 +112,100 @@ object CommandCenterModel {
         }
         return CommandCenterChoice(sessionId, title, question, options, group.options.size)
     }
+
+    fun isSessionUnread(
+        row: SessionRow,
+        active: Boolean,
+        archived: Boolean,
+        seenSeeded: Boolean,
+        seenSessionAt: Map<String, Long>,
+    ): Boolean {
+        if (!seenSeeded || active || archived || row.updatedAt <= 0L) return false
+        val seenAt = seenSessionAt[row.id]
+        return seenAt == null || row.updatedAt > seenAt
+    }
+
+    fun orderedSidebarSessions(
+        sessions: List<SessionRow>,
+        workspaces: WorkspaceState,
+        sessionViewMode: String,
+    ): List<SessionRow> {
+        val live = sessions.filter { it.id !in workspaces.archived }
+        val byId = live.associateBy { it.id }
+        val pinned = workspaces.pinned.mapNotNull { byId[it] }.sortedByDescending { it.updatedAt }
+        val pinnedIds = pinned.map { it.id }.toSet()
+        if (sessionViewMode != "workspace") {
+            val flat = live.filter { it.id !in pinnedIds }.sortedByDescending { it.updatedAt }
+            return pinned + flat
+        }
+        val out = mutableListOf<SessionRow>()
+        out += pinned
+        val grouped = workspaces.items.flatMap { it.sessionIds }.toSet()
+        workspaces.items.forEach { w ->
+            out += w.sessionIds.mapNotNull { byId[it] }.filter { it.id !in pinnedIds }.sortedByDescending { it.updatedAt }
+        }
+        out += live.filter { it.id !in grouped && it.id !in pinnedIds }.sortedByDescending { it.updatedAt }
+        return out
+    }
+
+    enum class ActionableReason {
+        PENDING_ACTION,
+        UNREAD_REPLY,
+    }
+
+    data class ActionableSessionTarget(
+        val row: SessionRow,
+        val reason: ActionableReason,
+    )
+
+    /**
+     * Picks the next non-current active session to jump to via remote control.
+     * Priority 1: pending request (approval/question) or latest finished reply with numbered choice card.
+     * Priority 2: unread reply.
+     * Rotates cyclically after [currentSessionId] in the given list order.
+     */
+    fun findNextActionableSession(
+        sessions: List<SessionRow>,
+        archivedIds: Set<String>,
+        requests: List<HostRequest>,
+        latestReplies: Map<String, String>,
+        currentSessionId: String?,
+        seenSeeded: Boolean,
+        seenSessionAt: Map<String, Long>,
+    ): ActionableSessionTarget? {
+        val live = sessions.filter { it.id !in archivedIds }
+        if (live.isEmpty()) return null
+        val curIdx = if (currentSessionId != null) live.indexOfFirst { it.id == currentSessionId } else -1
+        val cyclic = if (curIdx >= 0) {
+            live.drop(curIdx + 1) + live.take(curIdx)
+        } else {
+            live.filter { it.id != currentSessionId }
+        }
+        if (cyclic.isEmpty()) return null
+
+        val requestSessionIds = requests.map { it.sessionId }.toSet()
+        val choiceSessionIds = build(
+            requests = requests,
+            sessions = live,
+            latestReplies = latestReplies,
+            currentSessionId = currentSessionId,
+        ).choices.map { it.sessionId }.toSet()
+
+        val priorityOne = cyclic.firstOrNull { row ->
+            row.id in requestSessionIds || row.id in choiceSessionIds
+        }
+        if (priorityOne != null) {
+            return ActionableSessionTarget(priorityOne, ActionableReason.PENDING_ACTION)
+        }
+        val priorityTwo = cyclic.firstOrNull { row ->
+            isSessionUnread(
+                row = row,
+                active = false,
+                archived = false,
+                seenSeeded = seenSeeded,
+                seenSessionAt = seenSessionAt,
+            )
+        }
+        return priorityTwo?.let { ActionableSessionTarget(it, ActionableReason.UNREAD_REPLY) }
+    }
 }

@@ -389,8 +389,9 @@ fun ChatImageBubble(refs: List<ChatImageRef>) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(BubbleShape)
-            .background(p.card.copy(alpha = glass.aiBubbleAlpha))
+            // Paint asymmetric shape via background/border instead of `.clip(BubbleShape)` so
+            // tall image bubbles never hit Compose 1.7's y >= 8192px `Outline.Generic` touch dead zone.
+            .background(p.card.copy(alpha = glass.aiBubbleAlpha), BubbleShape)
             .border(1.dp, glass.glassBorderBrush(p), BubbleShape)
             .padding(8.dp),
     ) {

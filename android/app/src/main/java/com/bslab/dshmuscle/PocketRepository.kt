@@ -12,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.dsh_ffi.FfiHostEvent
 import uniffi.dsh_ffi.FfiHostSummary
@@ -166,6 +167,31 @@ class PocketRepository(context: Context) {
         plain.edit().putString("ws.$hostId", workspaceId).apply()
     }
 
+    fun pinnedWorkspaces(hostId: String): List<String> = readStringList("ws.pinned.$hostId")
+
+    fun bottomWorkspaces(hostId: String): List<String> = readStringList("ws.bottom.$hostId")
+
+    fun saveWorkspacePinState(hostId: String, pinnedIds: List<String>, bottomIds: List<String>) {
+        val cleanPinned = pinnedIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val pinnedSet = cleanPinned.toSet()
+        val cleanBottom = bottomIds.map { it.trim() }.filter { it.isNotEmpty() && it !in pinnedSet }.distinct()
+        plain.edit()
+            .putString("ws.pinned.$hostId", JSONArray(cleanPinned).toString())
+            .putString("ws.bottom.$hostId", JSONArray(cleanBottom).toString())
+            .apply()
+    }
+
+    private fun readStringList(key: String): List<String> {
+        val raw = plain.getString(key, null) ?: return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        val out = LinkedHashSet<String>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i).trim()
+            if (s.isNotEmpty()) out.add(s)
+        }
+        return out.toList()
+    }
+
     fun lastSession(hostId: String): String? = plain.getString("sess.$hostId", null)
 
     fun rememberSession(hostId: String, sessionId: String?) {
@@ -270,6 +296,12 @@ class PocketRepository(context: Context) {
 
     fun setAutoVoiceBriefEnabled(enabled: Boolean) {
         plain.edit().putBoolean(KEY_AUTO_VOICE_BRIEF, enabled).apply()
+    }
+
+    fun lockScreenDirectWakeEnabled(): Boolean = plain.getBoolean(KEY_LOCK_SCREEN_DIRECT_WAKE, true)
+
+    fun setLockScreenDirectWakeEnabled(enabled: Boolean) {
+        plain.edit().putBoolean(KEY_LOCK_SCREEN_DIRECT_WAKE, enabled).apply()
     }
 
     fun ttsSpeechRate(): Float = plain.getFloat(KEY_TTS_SPEECH_RATE, com.bslab.dshmuscle.data.SpeechAndSound.DEFAULT_SPEECH_RATE).coerceIn(0.8f, 1.6f)
@@ -430,6 +462,7 @@ class PocketRepository(context: Context) {
         const val KEY_TOUCH_RIPPLE_ENABLED = "touch_ripple_enabled"
         const val KEY_CONCISE_MODE = "concise_mode"
         const val KEY_AUTO_VOICE_BRIEF = "auto_voice_brief"
+        const val KEY_LOCK_SCREEN_DIRECT_WAKE = "lock_screen_direct_wake"
         const val KEY_TTS_SPEECH_RATE = "tts_speech_rate"
         const val KEY_DEFAULT_FULL_ACCESS = "default_full_access"
 

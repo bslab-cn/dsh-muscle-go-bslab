@@ -22,16 +22,21 @@ data class WorkspaceState(
     val archived: Set<String> = emptySet(),
     val pinned: List<String> = emptyList(),
     val loaded: Boolean = false,
+    val pinnedWorkspaces: List<String> = emptyList(),
+    val bottomWorkspaces: List<String> = emptyList(),
 ) {
+    val orderedItems: List<Workspace>
+        get() = WorkspacePinPlanner.orderWorkspaces(items, pinnedWorkspaces, bottomWorkspaces)
+
     fun owner(sessionId: String): Workspace? = items.firstOrNull { sessionId in it.sessionIds }
 
     /** Applies one stream frame; a baseline replaces everything before it. */
     fun apply(frame: JSONObject): WorkspaceState = when (frame.optString("type")) {
         "baseline", "replace" -> frame.optJSONObject("value").let { v ->
-            WorkspaceState(
-                v?.optJSONArray("items").objects().mapNotNull(Workspace::parse),
-                v?.optJSONArray("archivedSessionIds").strings().toSet(),
-                v?.optJSONArray("pinnedSessionIds").strings(),
+            copy(
+                items = v?.optJSONArray("items").objects().mapNotNull(Workspace::parse),
+                archived = v?.optJSONArray("archivedSessionIds").strings().toSet(),
+                pinned = v?.optJSONArray("pinnedSessionIds").strings(),
                 loaded = true,
             )
         }
@@ -39,7 +44,14 @@ data class WorkspaceState(
             // A new workspace joins at the front of the registry order.
             if (items.any { it.id == w.id }) copy(items = items.map { if (it.id == w.id) w else it }) else copy(items = listOf(w) + items)
         } ?: this
-        "remove" -> copy(items = items.filterNot { it.id == frame.optString("workspaceId") })
+        "remove" -> {
+            val removedId = frame.optString("workspaceId")
+            copy(
+                items = items.filterNot { it.id == removedId },
+                pinnedWorkspaces = pinnedWorkspaces.filterNot { it == removedId },
+                bottomWorkspaces = bottomWorkspaces.filterNot { it == removedId },
+            )
+        }
         "order" -> {
             val order = frame.optJSONArray("workspaceIds").strings()
             copy(items = items.sortedBy { order.indexOf(it.id).let { i -> if (i < 0) Int.MAX_VALUE else i } })

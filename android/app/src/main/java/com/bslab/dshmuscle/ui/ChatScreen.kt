@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -85,6 +86,7 @@ import kotlin.math.abs
 import com.bslab.dshmuscle.AppViewModel
 import com.bslab.dshmuscle.Link
 import com.bslab.dshmuscle.DownloadPostAction
+import com.bslab.dshmuscle.RemoteUiEvent
 import com.bslab.dshmuscle.UiState
 import androidx.compose.foundation.lazy.LazyListState
 import com.bslab.dshmuscle.data.AutoResumeItem
@@ -108,6 +110,7 @@ import com.bslab.dshmuscle.data.extractSessionChanges
 import com.bslab.dshmuscle.data.formatChoicePayload
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -424,6 +427,7 @@ fun ChatScreen(
     val choiceStore = remember { ChoiceCardStore() }
     val imageSource = remember(vm, currentHostId, chat.sessionId) { vm.chatImageSource(currentHostId, chat.sessionId) }
     var choiceStoreRev by remember { mutableIntStateOf(0) }
+    val remoteHud by vm.remoteHud.collectAsStateWithLifecycle()
     val lastAssistantChoiceInfo = remember(settledRows, chat.running, question, currentHostId, chat.sessionId) {
         if (chat.running || question != null) {
             null
@@ -443,6 +447,110 @@ fun ChatScreen(
                 } else {
                     null
                 }
+            }
+        }
+    }
+    val activeRemoteChoiceInfo = remember(lastAssistantChoiceInfo, choiceStoreRev) {
+        lastAssistantChoiceInfo?.takeIf { (cardKey, _) ->
+            val st = choiceStore.stateFor(cardKey)
+            !st.submitted && !st.submitting
+        }
+    }
+    LaunchedEffect(
+        imeVisible,
+        sheet,
+        quoteTargetText,
+        editingQueued,
+        state.filesListing,
+        activeRemoteChoiceInfo,
+        choiceStoreRev,
+        requests,
+    ) {
+        val selections = activeRemoteChoiceInfo?.let { (cardKey, _) ->
+            choiceStore.stateFor(cardKey).selections
+        }.orEmpty()
+        vm.updateRemoteChatContext(
+            imeVisible = imeVisible,
+            overlayOpen = sheet != ChatSheet.None || quoteTargetText != null || editingQueued != null || state.filesListing != null,
+            choiceCardKey = activeRemoteChoiceInfo?.first,
+            choiceDoc = activeRemoteChoiceInfo?.second,
+            currentSelections = selections,
+        )
+    }
+    DisposableEffect(Unit) {
+        onDispose { vm.clearRemoteChatContext() }
+    }
+    val latestActiveChoiceInfo by rememberUpdatedState(activeRemoteChoiceInfo)
+    val remoteComposerCommands = remember(chat.sessionId) { MutableSharedFlow<RemoteComposerCommand>(extraBufferCapacity = 8) }
+    LaunchedEffect(vm, currentHostId, chat.sessionId) {
+        vm.remoteUiEvents.collect { ev ->
+            when (ev) {
+                is RemoteUiEvent.ScrollChat -> {
+                    val vp = list.layoutInfo.viewportSize.height
+                    val distance = (if (vp > 0) vp else 720) * 0.65f * ev.direction
+                    list.animateScrollBy(distance)
+                }
+                RemoteUiEvent.ExpandComposerForDraft -> {
+                    composerCollapsed = false
+                }
+                RemoteUiEvent.SendStagedDraft -> {
+                    composerCollapsed = false
+                    remoteComposerCommands.tryEmit(RemoteComposerCommand.SendDraft)
+                }
+                RemoteUiEvent.ClearStagedDraft -> {
+                    remoteComposerCommands.tryEmit(RemoteComposerCommand.ClearDraft)
+                }
+                is RemoteUiEvent.AppendAndSendDraft -> {
+                    composerCollapsed = false
+                    remoteComposerCommands.tryEmit(RemoteComposerCommand.AppendAndSendDraft(ev.text))
+                }
+                is RemoteUiEvent.SelectChoiceOption -> {
+                    val info = latestActiveChoiceInfo ?: return@collect
+                    if (info.first != ev.cardKey) return@collect
+                    val group = info.second.groups.firstOrNull { it.id == ev.groupId } ?: return@collect
+                    choiceStore.selectSingle(ev.cardKey, group, ev.marker)
+                    choiceStoreRev++
+                    if (ev.scrollToCard) {
+                        val total = list.layoutInfo.totalItemsCount
+                        if (total > 0) list.animateScrollToItem(total - 1)
+                    }
+                }
+                is RemoteUiEvent.SubmitChoiceCard -> {
+                    val info = latestActiveChoiceInfo ?: return@collect
+                    if (info.first != ev.cardKey) return@collect
+                    val doc = info.second
+                    if (doc.isSingleQuickGroup) {
+                        val sendText = ev.singleOptionSendText ?: ev.payloadText
+                        val attempt = choiceStore.beginQuickSubmit(ev.cardKey) ?: return@collect
+                        choiceStoreRev++
+                        haptics?.confirm()
+                        composerCollapsed = false
+                        vm.sendChoiceText(currentHostId, chat.sessionId, sendText) { ok ->
+                            if (choiceStore.finishSubmit(ev.cardKey, attempt, ok)) {
+                                choiceStoreRev++
+                            }
+                        }
+                    } else {
+                        // Ensure payload selections are synced into choiceStore before beginSubmit.
+                        val currentState = choiceStore.stateFor(ev.cardKey)
+                        val attempt = choiceStore.beginSubmit(ev.cardKey, doc.groups)
+                        if (attempt == null) {
+                            if (!currentState.submitting && !currentState.submitted) {
+                                vm.showError("请先选齐所有题组后再提交")
+                            }
+                            return@collect
+                        }
+                        choiceStoreRev++
+                        haptics?.confirm()
+                        composerCollapsed = false
+                        vm.sendChoiceText(currentHostId, chat.sessionId, ev.payloadText) { ok ->
+                            if (choiceStore.finishSubmit(ev.cardKey, attempt, ok)) {
+                                choiceStoreRev++
+                            }
+                        }
+                    }
+                }
+                else -> Unit
             }
         }
     }
@@ -558,6 +666,13 @@ fun ChatScreen(
         }
 
         // Auto-hide secondary control strip while the keyboard is open so the chat area stays roomy.
+        RemoteControlHud(
+            hud = remoteHud,
+            onStopAndSend = { vm.stopRemoteRecordingAndSend() },
+            onCancelRecording = { vm.cancelRemoteRecording() },
+            onSendStagedDraft = { vm.requestSendStagedDraft() },
+            onClearStagedDraft = { vm.requestClearStagedDraft() },
+        )
         exportStatus?.let { statusText ->
             Row(
                 Modifier
@@ -886,6 +1001,14 @@ fun ChatScreen(
                                 choices = quickChoices,
                                 enabled = state.link == Link.Online,
                                 busy = cardState.submitting || cardState.submitted,
+                                remoteFocusedMarker = if (
+                                    remoteHud.focus.choiceFocusActive &&
+                                    remoteHud.focus.focusedChoiceCardKey == cardKey
+                                ) {
+                                    remoteHud.focus.focusedOptionMarker
+                                } else {
+                                    null
+                                },
                                 onPick = { c ->
                                     val attempt = choiceStore.beginQuickSubmit(cardKey) ?: return@QuickChoiceCards
                                     choiceStoreRev++
@@ -909,6 +1032,22 @@ fun ChatScreen(
                                 groups = doc.groups,
                                 state = cardState,
                                 online = state.link == Link.Online,
+                                remoteFocusedGroupId = if (
+                                    remoteHud.focus.choiceFocusActive &&
+                                    remoteHud.focus.focusedChoiceCardKey == cardKey
+                                ) {
+                                    remoteHud.focus.focusedGroupId
+                                } else {
+                                    null
+                                },
+                                remoteFocusedMarker = if (
+                                    remoteHud.focus.choiceFocusActive &&
+                                    remoteHud.focus.focusedChoiceCardKey == cardKey
+                                ) {
+                                    remoteHud.focus.focusedOptionMarker
+                                } else {
+                                    null
+                                },
                                 onToggle = { group, marker ->
                                     choiceStore.toggle(cardKey, group, marker)
                                     choiceStoreRev++
@@ -984,7 +1123,18 @@ fun ChatScreen(
         approval?.let { req ->
             val token = state.approvalTokens[req.eventId]
             androidx.compose.runtime.key(token?.stableKey() ?: req.eventId) {
-                ApprovalCard(req, busy = req.eventId in state.inFlightApprovalIds) { allow, always ->
+                ApprovalCard(
+                    req = req,
+                    busy = req.eventId in state.inFlightApprovalIds,
+                    remoteFocusedOption = if (
+                        remoteHud.focus.approvalFocusActive &&
+                        remoteHud.focus.approvalApprovalId == req.eventId
+                    ) {
+                        remoteHud.focus.approvalOption
+                    } else {
+                        null
+                    },
+                ) { allow, always ->
                     if (allow) haptics?.confirm() else haptics?.reject()
                     vm.answerApproval(req, allow, always, expectedToken = token)
                 }
@@ -1022,6 +1172,17 @@ fun ChatScreen(
         OutboxBar(
             entries = OfflineOutboxStore.forSession(state.outbox, state.host?.deviceId, chat.sessionId),
             onCancel = vm::cancelOutboxEntry,
+        )
+
+        StylusQuoteBasketBar(
+            items = state.stylusQuotes,
+            onUndo = { vm.undoStylusQuote() },
+            onRemove = vm::removeStylusQuote,
+            onClear = vm::clearStylusQuotes,
+            onStageToComposer = {
+                composerCollapsed = false
+                vm.stageStylusQuotesToComposer()
+            },
         )
 
         if (!imeVisible && chat.rows.isNotEmpty()) {
@@ -1165,6 +1326,7 @@ fun ChatScreen(
                 onRegenGhost = { text -> vm.regenGhostSuggestion(chat.sessionId, text) },
                 onDismissGhost = vm::dismissGhostSuggestion,
                 onConsumeFailedSend = vm::consumeFailedSend,
+                onInputFocusChanged = vm::setComposerInputFocused,
                 onSubmit = vm::send,
                 onStop = vm::stop,
                 onError = { msg -> vm.showError(msg) },
@@ -1191,6 +1353,7 @@ fun ChatScreen(
                 failedSend = state.failedSends[FailedSendStore.key(state.host?.deviceId, chat.sessionId)],
             ),
             actions = composerActions,
+            remoteCommands = remoteComposerCommands,
         )
             }
         }

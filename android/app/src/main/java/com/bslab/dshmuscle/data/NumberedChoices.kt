@@ -98,6 +98,14 @@ data class NumberedChoiceState(
         return copy(selections = nextMap, lastError = null)
     }
 
+    fun selectSingle(group: NumberedChoiceGroup, marker: String): NumberedChoiceState {
+        if (submitting || submitted) return this
+        if (group.options.none { it.marker == marker }) return this
+        val nextMap = LinkedHashMap(selections)
+        nextMap[group.id] = listOf(marker)
+        return copy(selections = nextMap, lastError = null)
+    }
+
     fun beginSubmit(groups: List<NumberedChoiceGroup>): NumberedChoiceState? {
         if (!isReadyToSubmit(groups)) return null
         return copy(submitting = true, lastError = null)
@@ -132,6 +140,12 @@ class ChoiceCardStore {
 
     fun toggle(key: ChoiceCardKey, group: NumberedChoiceGroup, marker: String): NumberedChoiceState {
         val updated = stateFor(key).toggle(group, marker)
+        states[key] = updated
+        return updated
+    }
+
+    fun selectSingle(key: ChoiceCardKey, group: NumberedChoiceGroup, marker: String): NumberedChoiceState {
+        val updated = stateFor(key).selectSingle(group, marker)
         states[key] = updated
         return updated
     }

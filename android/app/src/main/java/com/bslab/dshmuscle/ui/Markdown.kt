@@ -38,26 +38,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bslab.dshmuscle.data.ChatFileLink
 import com.bslab.dshmuscle.data.ChatHtmlRefs
 import com.bslab.dshmuscle.data.ChatImageRefs
+import com.bslab.dshmuscle.data.isAudioPath
 import com.bslab.dshmuscle.data.isImagePath
+import com.bslab.dshmuscle.data.isVideoPath
+import kotlinx.coroutines.withTimeoutOrNull
 
 private enum class TableAlign { Start, Center, End }
 
@@ -214,13 +223,12 @@ fun LazyMarkdown(
         itemsIndexed(parsed, key = { idx, _ -> idx }) { _, block ->
             when (block) {
                 is Block.Prose -> {
-                    val styled = remember(block.text, color, p.code, p.accent) {
-                        inline(block.text, color, p.code, p.accent, onOpenFile, openUrl)
-                    }
-                    Text(
-                        styled,
-                        style = MaterialTheme.typography.bodyLarge,
+                    ClickableInlineText(
+                        text = block.text,
                         color = color,
+                        style = MaterialTheme.typography.bodyLarge,
+                        onOpenFile = onOpenFile,
+                        onOpenUrl = openUrl,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -260,14 +268,9 @@ fun LazyMarkdown(
                             Text("复制", style = MaterialTheme.typography.labelMedium, color = p.muted)
                         }
                     }
-                    Text(
-                        block.text,
-                        fontFamily = Mono,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
-                        color = p.text,
-                        softWrap = false,
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    StylusHighlightableCodeText(
+                        text = block.text,
+                        lang = block.lang,
                     )
                 }
             }
@@ -291,6 +294,7 @@ fun Markdown(
     onCopied: () -> Unit = {},
     onOpenFile: (String) -> Unit = {},
     imagePreviews: Boolean = false,
+    attachmentSourceText: String = text,
     selectionWrapper: @Composable (@Composable () -> Unit) -> Unit = { it() },
 ) {
     val p = LocalPalette.current
@@ -307,9 +311,8 @@ fun Markdown(
     }
     val body = remember(shownText, shownImages) { if (shownImages.isEmpty()) shownText else ChatImageRefs.removePreviewedLinks(shownText, shownImages) }
     val parsed = remember(body) { splitProseParagraphs(blocks(body)) }
-    val fileLinks = remember(shownText, shownImages) {
-        ChatImageRefs.fileLinks(shownText, shownImages)
-            .sortedByDescending { it.path.lowercase().endsWith(".apk") }
+    val fileLinks = remember(shownText, attachmentSourceText, shownImages) {
+        mergeAndSortFileLinks(shownText, attachmentSourceText, shownImages)
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (parsed.isNotEmpty()) selectionWrapper {
@@ -317,25 +320,15 @@ fun Markdown(
             val linkGuard = LocalReplyLinkGuard.current
             val inlineOpenUrl: (String) -> Unit = { url -> if (linkGuard?.blocked() != true) openUrl(url) }
             val inlineOpenFile: (String) -> Unit = { path -> if (linkGuard?.blocked() != true) onOpenFile(path) }
-            val latestOpenFile by rememberUpdatedState(inlineOpenFile)
-            val latestOpenUrl by rememberUpdatedState(inlineOpenUrl)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 for (block in parsed) when (block) {
                     is Block.Prose -> {
-                        val styled = remember(block.text, color, p.code, p.accent) {
-                            inline(
-                                block.text,
-                                color,
-                                p.code,
-                                p.accent,
-                                { path -> latestOpenFile(path) },
-                                { url -> latestOpenUrl(url) },
-                            )
-                        }
-                        Text(
-                            styled,
-                            style = MaterialTheme.typography.bodyLarge,
+                        ClickableInlineText(
+                            text = block.text,
                             color = color,
+                            style = MaterialTheme.typography.bodyLarge,
+                            onOpenFile = inlineOpenFile,
+                            onOpenUrl = inlineOpenUrl,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -377,14 +370,9 @@ fun Markdown(
                                 }
                             }
                         }
-                        Text(
-                            block.text,
-                            fontFamily = Mono,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            color = p.text,
-                            softWrap = false,
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        StylusHighlightableCodeText(
+                            text = block.text,
+                            lang = block.lang,
                         )
                     }
                 }
@@ -400,8 +388,8 @@ fun Markdown(
             ) {
                 fileLinks.forEach { link ->
                     val lower = link.path.lowercase()
-                    val isVideo = lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm") || lower.endsWith(".mkv") || lower.endsWith(".m4v")
-                    val isAudio = com.bslab.dshmuscle.data.isAudioPath(lower)
+                    val isVideo = isVideoPath(lower)
+                    val isAudio = isAudioPath(lower)
                     val actionText = when {
                         isImagePath(lower) -> "查看"
                         lower.endsWith(".apk") -> "下载安装"
@@ -460,31 +448,20 @@ private fun computeTableColumnWidths(headers: List<String>, rows: List<List<Stri
 private fun RememberedInlineText(
     text: String,
     color: Color,
-    style: androidx.compose.ui.text.TextStyle,
+    style: TextStyle,
     onOpenFile: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
     textAlign: TextAlign? = null,
 ) {
-    val p = LocalPalette.current
-    val latestOpenFile by rememberUpdatedState(onOpenFile)
-    val latestOpenUrl by rememberUpdatedState(onOpenUrl)
-    val styled = remember(text, color, p.code, p.accent) {
-        inline(
-            text,
-            color,
-            p.code,
-            p.accent,
-            { path -> latestOpenFile(path) },
-            { url -> latestOpenUrl(url) },
-        )
-    }
-    Text(
-        styled,
-        style = style,
+    ClickableInlineText(
+        text = text,
         color = color,
-        textAlign = textAlign,
+        style = style,
+        onOpenFile = onOpenFile,
+        onOpenUrl = onOpenUrl,
         modifier = modifier,
+        textAlign = textAlign,
     )
 }
 
@@ -661,109 +638,291 @@ private fun MarkdownTable(
     }
 }
 
-private fun inline(
-    src: String,
+internal const val INLINE_FILE_TAG = "DSH_FILE_LINK"
+internal const val INLINE_URL_TAG = "DSH_URL_LINK"
+
+internal fun mergeAndSortFileLinks(
+    primaryText: String,
+    fullSourceText: String = primaryText,
+    excludeImages: Set<String> = emptySet(),
+): List<ChatFileLink> {
+    val primary = ChatImageRefs.fileLinks(primaryText, excludeImages)
+    val merged = if (fullSourceText.length > primaryText.length && fullSourceText != primaryText) {
+        val seen = primary.mapTo(HashSet()) { it.path }
+        val extras = ChatImageRefs.fileLinks(fullSourceText, excludeImages).filter { it.path !in seen }
+        if (extras.isEmpty()) primary else primary + extras
+    } else {
+        primary
+    }
+    return merged.sortedBy { fileLinkSortRank(it.path) }
+}
+
+internal fun fileLinkSortRank(path: String): Int {
+    val lower = path.lowercase()
+    return when {
+        lower.endsWith(".apk") -> 0
+        isVideoPath(lower) -> 1
+        isAudioPath(lower) -> 2
+        else -> 3
+    }
+}
+
+/**
+ * Renders inline Markdown with layout-coordinate tap hit-testing instead of Compose 1.7's
+ * `LinkAnnotation.Clickable` (`TextLinkScope`), which shifts `Outline.Generic` clip bounds off
+ * the link box when long filenames wrap across multiple lines or land on soft line breaks, while
+ * keeping `SelectionContainer` native long-press text selection intact.
+ */
+@Composable
+private fun ClickableInlineText(
+    text: String,
     color: Color,
-    codeBg: Color,
-    accent: Color,
+    style: TextStyle,
     onOpenFile: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
-): AnnotatedString = buildAnnotatedString {
-    src.lines().forEachIndexed { index, raw ->
-        if (index > 0) append('\n')
-        var line = raw
-        val heading = HEADING_REGEX.find(line)
-        val isHeading = heading != null
-        if (heading != null) {
-            line = line.substring(heading.range.last + 1)
-        } else {
-            BULLET_REGEX.find(line)?.let {
-                append(it.groupValues[1] + "•  ")
-                line = line.substring(it.range.last + 1)
+    modifier: Modifier = Modifier,
+    textAlign: TextAlign? = null,
+) {
+    val p = LocalPalette.current
+    val linkGuard = LocalReplyLinkGuard.current
+    val latestGuard by rememberUpdatedState(linkGuard)
+    val latestOpenFile by rememberUpdatedState(onOpenFile)
+    val latestOpenUrl by rememberUpdatedState(onOpenUrl)
+    val built = remember(text, p.code, p.accent) {
+        buildInlineAnnotatedString(text, p.code, p.accent)
+    }
+    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var highlightRange by remember { mutableStateOf<IntRange?>(null) }
+    val tapModifier = if (built.hasLinks) {
+        Modifier.pointerInput(built.annotated) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                if (down.isConsumed) return@awaitEachGesture
+                val layoutAtDown = layoutResult ?: return@awaitEachGesture
+                val slop = viewConfiguration.touchSlop
+                val hitPadding = (slop * 0.6f).coerceIn(6f, 18f)
+                val hitAtDown = hitTestInlineLink(built.annotated, layoutAtDown, down.position, hitPadding)
+                    ?: return@awaitEachGesture
+                // Do NOT consume `down`: allows LazyColumn scrolling and SelectionContainer long-press selection.
+                val timeout = viewConfiguration.longPressTimeoutMillis
+                var upChange: PointerInputChange? = null
+                val releasedInTime = withTimeoutOrNull(timeout) {
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Main)
+                        val c = ev.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
+                        if (c.isConsumed) return@withTimeoutOrNull false
+                        if ((c.position - down.position).getDistance() > slop) return@withTimeoutOrNull false
+                        if (!c.pressed) {
+                            upChange = c
+                            return@withTimeoutOrNull true
+                        }
+                    }
+                }
+                val up = upChange
+                if (releasedInTime == true && up != null && !up.isConsumed && latestGuard?.blocked() != true) {
+                    val currentLayout = layoutResult ?: layoutAtDown
+                    val hitAtUp = hitTestInlineLink(built.annotated, currentLayout, up.position, hitPadding)
+                    if (hitAtUp == hitAtDown) {
+                        up.consume()
+                        when (hitAtUp) {
+                            is InlineLinkKind.File -> latestOpenFile(hitAtUp.openTarget)
+                            is InlineLinkKind.Url -> latestOpenUrl(hitAtUp.url)
+                        }
+                    }
+                }
             }
         }
-        val headingStyle = if (isHeading) SpanStyle(fontWeight = FontWeight.SemiBold, fontSize = 17.sp) else null
-        if (headingStyle != null) pushStyle(headingStyle)
-        var i = 0
-        while (i < line.length) {
-            when {
-                line.startsWith("![", i) -> {
-                    // Skip leading '!' for markdown image links so it renders cleanly as a tappable link.
-                    i++
-                }
-                line.startsWith("**", i) && line.indexOf("**", i + 2) > 0 -> {
-                    val end = line.indexOf("**", i + 2)
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(line.substring(i + 2, end)) }
-                    i = end + 2
-                }
-                line[i] == '`' && line.indexOf('`', i + 1) > 0 -> {
-                    val end = line.indexOf('`', i + 1)
-                    withStyle(SpanStyle(fontFamily = Mono, background = codeBg, color = accent, fontSize = 14.sp)) {
-                        append(line.substring(i + 1, end))
+    } else {
+        Modifier
+    }
+
+    val plainText = remember(built.annotated) { built.annotated.text }
+    val stylusModifier = Modifier
+        .drawStylusHighlight(layoutResult, highlightRange)
+        .stylusTextHighlight(
+            textProvider = { plainText },
+            layoutProvider = { layoutResult },
+            sourceLabel = "AI 回复",
+            wholeLinesOnly = false,
+            onHighlightRangeChanged = { highlightRange = it },
+        )
+
+    Text(
+        text = built.annotated,
+        style = style,
+        color = color,
+        textAlign = textAlign,
+        onTextLayout = { layoutResult = it },
+        modifier = modifier.then(stylusModifier).then(tapModifier),
+    )
+}
+
+@Composable
+private fun StylusHighlightableCodeText(
+    text: String,
+    lang: String,
+) {
+    val p = LocalPalette.current
+    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var highlightRange by remember { mutableStateOf<IntRange?>(null) }
+    val sourceLabel = remember(lang) { if (lang.isNotBlank()) "代码块 ($lang)" else "代码块" }
+    Text(
+        text = text,
+        fontFamily = Mono,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
+        color = p.text,
+        softWrap = false,
+        onTextLayout = { layoutResult = it },
+        modifier = Modifier
+            .horizontalScroll(rememberScrollState())
+            .drawStylusHighlight(layoutResult, highlightRange)
+            .stylusTextHighlight(
+                textProvider = { text },
+                layoutProvider = { layoutResult },
+                sourceLabel = sourceLabel,
+                wholeLinesOnly = true,
+                sourcePathForLines = sourceLabel,
+                onHighlightRangeChanged = { highlightRange = it },
+            ),
+    )
+}
+
+internal data class BuiltInlineText(
+    val annotated: AnnotatedString,
+    val hasLinks: Boolean,
+)
+
+internal fun buildInlineAnnotatedString(
+    src: String,
+    codeBg: Color,
+    accent: Color,
+): BuiltInlineText {
+    val parsedLines = MarkdownInlineParser.parseLines(src)
+    var sawLink = false
+
+    fun AnnotatedString.Builder.appendTokens(tokens: List<InlineSpanToken>, insideLink: Boolean) {
+        for (token in tokens) {
+            when (token) {
+                is InlineSpanToken.Plain -> {
+                    if (token.bold && !insideLink) {
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                            append(token.text)
+                        }
+                    } else {
+                        append(token.text)
                     }
-                    i = end + 1
                 }
-                line[i] == '[' -> {
-                    val closeBracket = line.indexOf(']', i + 1)
-                    val openParen = if (closeBracket > i && closeBracket + 1 < line.length && line[closeBracket + 1] == '(') closeBracket + 1 else -1
-                    val closeParen = if (openParen > 0) line.indexOf(')', openParen + 1) else -1
-                    if (closeParen > openParen) {
-                        val label = line.substring(i + 1, closeBracket)
-                        val target = line.substring(openParen + 1, closeParen).trim().removePrefix("<").removeSuffix(">")
-                        if (target.startsWith("file://") || target.startsWith("/")) {
-                            withLink(
-                                LinkAnnotation.Clickable(
-                                    tag = target,
-                                    styles = TextLinkStyles(SpanStyle(color = accent, fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline)),
-                                    linkInteractionListener = { onOpenFile(target) },
-                                ),
-                            ) {
-                                append(label)
+                is InlineSpanToken.Code -> {
+                    val codeStyle = SpanStyle(
+                        fontFamily = Mono,
+                        background = codeBg,
+                        color = accent,
+                        fontSize = 14.sp,
+                        fontWeight = if (token.bold) FontWeight.SemiBold else null,
+                        textDecoration = if (insideLink) TextDecoration.Underline else null,
+                    )
+                    withStyle(codeStyle) {
+                        append(token.text)
+                    }
+                }
+                is InlineSpanToken.Link -> {
+                    val weight = if (token.bold) FontWeight.SemiBold else FontWeight.Medium
+                    when (val kind = token.link) {
+                        is InlineLinkKind.File -> {
+                            sawLink = true
+                            pushStringAnnotation(tag = INLINE_FILE_TAG, annotation = kind.openTarget)
+                            withStyle(SpanStyle(color = accent, fontWeight = weight, textDecoration = TextDecoration.Underline)) {
+                                appendTokens(token.children, insideLink = true)
                             }
-                        } else if (target.startsWith("http://") || target.startsWith("https://")) {
-                            withLink(
-                                LinkAnnotation.Clickable(
-                                    tag = target,
-                                    styles = TextLinkStyles(SpanStyle(color = accent, fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline)),
-                                    linkInteractionListener = { onOpenUrl(target) },
-                                ),
-                            ) {
-                                append(label)
+                            pop()
+                        }
+                        is InlineLinkKind.Url -> {
+                            sawLink = true
+                            pushStringAnnotation(tag = INLINE_URL_TAG, annotation = kind.url)
+                            withStyle(SpanStyle(color = accent, fontWeight = weight, textDecoration = TextDecoration.Underline)) {
+                                appendTokens(token.children, insideLink = true)
                             }
-                        } else {
-                            withStyle(SpanStyle(color = accent, fontWeight = FontWeight.Medium)) {
-                                append(label)
+                            pop()
+                        }
+                        null -> {
+                            withStyle(SpanStyle(color = accent, fontWeight = weight)) {
+                                appendTokens(token.children, insideLink = true)
                             }
                         }
-                        i = closeParen + 1
-                    } else {
-                        append(line[i])
-                        i++
                     }
-                }
-                line.startsWith("https://", i) || line.startsWith("http://", i) -> {
-                    var end = i
-                    while (end < line.length && !line[end].isWhitespace() && line[end] !in charArrayOf(')', ']', '>', '，', '。', '；')) {
-                        end++
-                    }
-                    val url = line.substring(i, end)
-                    withLink(
-                        LinkAnnotation.Clickable(
-                            tag = url,
-                            styles = TextLinkStyles(SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
-                            linkInteractionListener = { onOpenUrl(url) },
-                        ),
-                    ) {
-                        append(url)
-                    }
-                    i = end
-                }
-                else -> {
-                    append(line[i])
-                    i++
                 }
             }
         }
-        if (headingStyle != null) pop()
     }
+
+    val annotated = buildAnnotatedString {
+        parsedLines.forEachIndexed { index, line ->
+            if (index > 0) append('\n')
+            if (line.bulletPrefix != null) append(line.bulletPrefix)
+            val headingStyle = if (line.isHeading) SpanStyle(fontWeight = FontWeight.SemiBold, fontSize = 17.sp) else null
+            if (headingStyle != null) pushStyle(headingStyle)
+            appendTokens(line.tokens, insideLink = false)
+            if (headingStyle != null) pop()
+        }
+    }
+    return BuiltInlineText(annotated, sawLink)
+}
+
+internal fun findInlineLinkAtOffset(text: AnnotatedString, charOffset: Int): InlineLinkKind? {
+    if (charOffset !in 0 until text.length) return null
+    text.getStringAnnotations(tag = INLINE_FILE_TAG, start = charOffset, end = charOffset + 1)
+        .firstOrNull { charOffset >= it.start && charOffset < it.end }
+        ?.let { return InlineLinkKind.File(it.item) }
+    text.getStringAnnotations(tag = INLINE_URL_TAG, start = charOffset, end = charOffset + 1)
+        .firstOrNull { charOffset >= it.start && charOffset < it.end }
+        ?.let { return InlineLinkKind.Url(it.item) }
+    return null
+}
+
+private fun hitTestInlineLink(
+    text: AnnotatedString,
+    layout: TextLayoutResult,
+    pos: Offset,
+    slopPx: Float,
+): InlineLinkKind? {
+    if (text.isEmpty() || layout.lineCount <= 0) return null
+    if (pos.y < layout.getLineTop(0) - slopPx || pos.y > layout.getLineBottom(layout.lineCount - 1) + slopPx) {
+        return null
+    }
+    val line = layout.getLineForVerticalPosition(pos.y)
+    if (line !in 0 until layout.lineCount) return null
+    if (pos.y < layout.getLineTop(line) - slopPx || pos.y > layout.getLineBottom(line) + slopPx) {
+        return null
+    }
+    val lineLeft = minOf(layout.getLineLeft(line), layout.getLineRight(line))
+    val lineRight = maxOf(layout.getLineLeft(line), layout.getLineRight(line))
+    if (pos.x < lineLeft - slopPx || pos.x > lineRight + slopPx) {
+        return null
+    }
+    val lineStart = layout.getLineStart(line)
+    val lineEnd = layout.getLineEnd(line, visibleEnd = true)
+    if (lineEnd <= lineStart) return null
+    val rawOffset = layout.getOffsetForPosition(pos)
+    // Clamp into [lineStart, lineEnd - 1] so tapping the trailing edge of a wrapped link's first line
+    // (where getOffsetForPosition returns lineEnd, i.e. the start of the next line) stays on that line.
+    val charIdx = rawOffset.coerceIn(lineStart, (lineEnd - 1).coerceAtLeast(lineStart))
+    if (charIdx !in 0 until text.length) return null
+
+    val box = layout.getBoundingBox(charIdx)
+    val boxLeft = minOf(box.left, box.right)
+    val boxRight = maxOf(box.left, box.right)
+    if (boxRight > boxLeft && (pos.x < boxLeft - slopPx * 1.5f || pos.x > boxRight + slopPx * 1.5f)) {
+        val prev = charIdx - 1
+        if (prev >= lineStart && prev in 0 until text.length) {
+            val pBox = layout.getBoundingBox(prev)
+            val pLeft = minOf(pBox.left, pBox.right)
+            val pRight = maxOf(pBox.left, pBox.right)
+            if (pos.x >= pLeft - slopPx * 1.5f && pos.x <= pRight + slopPx * 1.5f) {
+                return findInlineLinkAtOffset(text, prev)
+            }
+        }
+        return null
+    }
+    return findInlineLinkAtOffset(text, charIdx)
 }

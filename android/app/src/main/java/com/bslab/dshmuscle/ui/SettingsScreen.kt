@@ -380,6 +380,39 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     HorizontalDivider(color = p.stroke)
 
+                    // Lock-screen direct wake (Bluetooth remote / tablet desk stand mode)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("锁屏免解锁直达（遥控器唤醒 / 支架模式）", style = MaterialTheme.typography.bodyMedium, color = p.text)
+                            Text(
+                                "开启后平板息屏上锁仍可用蓝牙遥控器点亮直达当前对话并口播，切出其他软件仍受系统锁屏密码保护（外出携带建议关闭）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.muted,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(
+                            checked = state.lockScreenDirectWakeEnabled,
+                            onCheckedChange = { enabled ->
+                                vm.setLockScreenDirectWakeEnabled(enabled)
+                                haptics?.tick()
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = p.ink,
+                                checkedTrackColor = p.accent,
+                                uncheckedThumbColor = p.muted,
+                                uncheckedTrackColor = p.cardHigh,
+                                uncheckedBorderColor = p.stroke,
+                            ),
+                        )
+                    }
+
+                    HorizontalDivider(color = p.stroke)
+
                     // Default sidebar grouping preference
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("侧栏默认排布", style = MaterialTheme.typography.bodyMedium, color = p.text)

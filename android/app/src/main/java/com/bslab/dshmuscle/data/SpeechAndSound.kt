@@ -18,6 +18,8 @@ enum class SoundCue {
     Done,
     Approval,
     Error,
+    RemoteStart,
+    RemoteStop,
 }
 
 /**
@@ -598,11 +600,18 @@ class SpeechAndSound(context: Context) {
     fun playCue(cue: SoundCue) {
         if (!soundEnabled) return
         runCatching {
-            val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55)
+            val volume = when (cue) {
+                SoundCue.RemoteStart -> 75
+                SoundCue.RemoteStop -> 65
+                else -> 55
+            }
+            val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, volume)
             val (tone, ms) = when (cue) {
                 SoundCue.Done -> ToneGenerator.TONE_PROP_ACK to 110
                 SoundCue.Approval -> ToneGenerator.TONE_PROP_BEEP2 to 180
                 SoundCue.Error -> ToneGenerator.TONE_PROP_NACK to 160
+                SoundCue.RemoteStart -> ToneGenerator.TONE_PROP_BEEP to 90
+                SoundCue.RemoteStop -> ToneGenerator.TONE_PROP_ACK to 80
             }
             tg.startTone(tone, ms)
             mainHandler.postDelayed({

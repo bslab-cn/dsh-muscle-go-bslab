@@ -339,8 +339,9 @@ class ChatEngine {
             lastSeq = seq
             if (seq < oldestSeq) oldestSeq = seq
         }
-        foldEventInto(ev, items, trackLive = true, acc = liveTurn)
-        settledItemsSnapshot = null
+        if (foldEventInto(ev, items, trackLive = true, acc = liveTurn)) {
+            settledItemsSnapshot = null
+        }
     }
 
     private fun foldEventInto(
@@ -348,14 +349,15 @@ class ChatEngine {
         target: MutableList<ChatItem>,
         trackLive: Boolean,
         acc: TurnAccumulator,
-    ) {
+    ): Boolean {
+        var mutated = false
         val seq = ev.optLong("seq", -1)
         val evTime = ev.optLong("time", 0L)
         val data = ev.optJSONObject("data") ?: JSONObject()
         val key = "e$seq"
         when (ev.optString("type")) {
             "turn/start" -> {
-                if (acc.hasPending()) acc.flushInto(target)
+                if (acc.hasPending() && acc.flushInto(target)) mutated = true
                 acc.active = true
                 acc.turn = data.optInt("turn").takeIf { it > 0 }
                 acc.turnStartTime = evTime
@@ -372,17 +374,20 @@ class ChatEngine {
                 if (acc.turnStartTime > 0L && evTime > acc.turnStartTime) {
                     acc.totalDurationMs = evTime - acc.turnStartTime
                 }
-                acc.flushInto(target)
-                outcome(key, data.optJSONObject("reason"))?.let { target += it }
+                if (acc.flushInto(target)) mutated = true
+                outcome(key, data.optJSONObject("reason"))?.let {
+                    target += it
+                    mutated = true
+                }
             }
             "user/message" -> {
                 val source = data.optJSONObject("source")
-                if (source?.optString("kind") != "user") return
+                if (source?.optString("kind") != "user") return false
                 val content = data.optJSONArray("content")
                 val text = Text.of(content)
                 val images = content.objects().count { it.optString("type") == "image" }
                 val files = extractFileAttachmentNames(content)
-                if (text.isBlank() && images == 0 && files.isEmpty()) return
+                if (text.isBlank() && images == 0 && files.isEmpty()) return false
                 val incoming = ChatItem.User(key, text, images, files = files)
                 if (trackLive) {
                     val rpc = source.str("rpcId") ?: source.str("requestId")
@@ -408,6 +413,7 @@ class ChatEngine {
                     }
                 }
                 target += incoming
+                mutated = true
             }
             "assistant/message" -> {
                 if (trackLive) clearDraft()
@@ -457,6 +463,7 @@ class ChatEngine {
                 val reasoning = Text.of(content, "reasoning").trim()
                 if (text.isNotEmpty() || reasoning.isNotEmpty()) {
                     target += ChatItem.Assistant(key, text, reasoning, data.optBoolean("interrupted"))
+                    mutated = true
                     if (text.isNotEmpty()) acc.lastTextAssistantKey = key
                 }
             }
@@ -469,6 +476,7 @@ class ChatEngine {
                     data.optString("arguments"),
                 )
                 target += tool
+                mutated = true
                 if (target === items) toolIndexByKey[tool.key] = target.lastIndex
             }
             "deliverables/presented" -> {
@@ -482,6 +490,7 @@ class ChatEngine {
                         ?: d.str("description")?.substringBefore('｜')?.trim()?.takeIf { it.isNotEmpty() }
                         ?: path.substringAfterLast('/')
                     target += ChatItem.Deliverable("${key}_d$idx", title, path)
+                    mutated = true
                 }
             }
             "permission/preset" -> if (trackLive) {
@@ -497,7 +506,7 @@ class ChatEngine {
             }
             "tool/result" -> {
                 val msg = data.optJSONObject("message")
-                val callId = msg.str("toolCallId") ?: return
+                val callId = msg.str("toolCallId") ?: return false
                 val callKey = "t$callId"
                 val i = if (target === items) {
                     val cached = toolIndexByKey[callKey]
@@ -511,22 +520,23 @@ class ChatEngine {
                 } else {
                     target.indexOfFirst { it.key == callKey }
                 }
-                if (i < 0) return
+                if (i < 0) return false
                 val err = data.optJSONObject("error")
                 val rawText = Text.of(msg?.optJSONArray("content")).ifBlank { err.str("reason") ?: err.str("code") ?: "" }
                 val text = capToolResultText(rawText)
                 target[i] = (target[i] as ChatItem.Tool).copy(result = text, failed = err != null || msg?.optBoolean("isError") == true)
+                mutated = true
             }
             "command/run" -> {
-                if (!trackLive) return
+                if (!trackLive) return false
                 val cmdId = data.str("commandId") ?: key
                 val name = data.str("name")?.trim().orEmpty()
-                if (name.isEmpty()) return
+                if (name.isEmpty()) return false
                 val args = data.str("args")?.trim()?.takeIf { it.isNotEmpty() }
                 val prefix = if (name.startsWith("/")) name else "/$name"
                 val line = if (args != null) "$prefix $args" else prefix
                 val durableKey = "cmd:$cmdId"
-                if (target.any { it.key == durableKey }) return
+                if (target.any { it.key == durableKey }) return false
                 // Only adopt an explicit local slash command submitted by the user in this chat;
                 // never inject background/automatic polling commands (e.g. /agy, /omni, /quota, /dsh-host) into chat.
                 val localIdx = target.indexOfLast {
@@ -537,14 +547,15 @@ class ChatEngine {
                 if (localIdx >= 0) {
                     val prev = target[localIdx] as ChatItem.Command
                     target[localIdx] = prev.copy(key = durableKey)
+                    mutated = true
                 }
             }
             "command/done" -> {
-                val cmdId = data.str("commandId") ?: return
+                val cmdId = data.str("commandId") ?: return false
                 val durableKey = "cmd:$cmdId"
                 val i = target.indexOfFirst { it.key == durableKey }
-                if (i < 0) return
-                val cur = target[i] as? ChatItem.Command ?: return
+                if (i < 0) return false
+                val cur = target[i] as? ChatItem.Command ?: return false
                 val kind = data.str("kind")?.lowercase()
                 val text = data.str("text")?.trim()?.takeIf { it.isNotEmpty() }
                 val localized = TextLocalization.localizeCommandOutput(text, cur.commandLine)
@@ -553,8 +564,10 @@ class ChatEngine {
                     running = false,
                     failed = kind == "error",
                 )
+                mutated = true
             }
         }
+        return mutated
     }
 
     fun stream(frame: JSONObject) {
@@ -656,17 +669,22 @@ class ChatEngine {
             model = model,
         )
 
-        fun flushInto(target: MutableList<ChatItem>) {
+        fun flushInto(target: MutableList<ChatItem>): Boolean {
+            var updated = false
             val telemetry = build()
             val assistantKey = lastTextAssistantKey
             if (assistantKey != null && telemetry.hasMetrics) {
                 val idx = target.indexOfLast { it.key == assistantKey }
                 if (idx >= 0) {
                     val a = target[idx] as? ChatItem.Assistant
-                    if (a != null) target[idx] = a.copy(telemetry = telemetry)
+                    if (a != null) {
+                        target[idx] = a.copy(telemetry = telemetry)
+                        updated = true
+                    }
                 }
             }
             reset()
+            return updated
         }
 
         fun reset() {

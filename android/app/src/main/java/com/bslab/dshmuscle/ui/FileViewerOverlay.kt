@@ -75,11 +75,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.bslab.dshmuscle.FileDownload
 import com.bslab.dshmuscle.ImagePreview
+import com.bslab.dshmuscle.data.DeliverableAnnotTarget
+import com.bslab.dshmuscle.data.DeliverableKind
 import com.bslab.dshmuscle.data.DownloadRoute
 import com.bslab.dshmuscle.data.DownloadRouteFormatter
 import com.bslab.dshmuscle.data.formatFileSize
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -194,6 +202,29 @@ fun ImagePreviewOverlay(
     var decodeError by remember(path) { mutableStateOf<String?>(null) }
     var scale by remember(path) { mutableFloatStateOf(1f) }
     var offset by remember(path) { mutableStateOf(Offset.Zero) }
+    var annotBitmap by remember(path) { mutableStateOf<Bitmap?>(null) }
+    val annotHost = LocalDeliverableAnnotHost.current
+    val haptics = LocalHaptics.current
+
+    fun openImageAnnotator() {
+        val readyBmp = decodedBitmap ?: decodedDrawable?.let { d ->
+            val w = d.intrinsicWidth.takeIf { it > 0 } ?: 1080
+            val h = d.intrinsicHeight.takeIf { it > 0 } ?: 1080
+            runCatching {
+                val b = Bitmap.createBitmap(w.coerceAtMost(2048), h.coerceAtMost(2048), Bitmap.Config.ARGB_8888)
+                val c = android.graphics.Canvas(b)
+                d.setBounds(0, 0, b.width, b.height)
+                d.draw(c)
+                b
+            }.getOrNull()
+        }
+        if (readyBmp != null) {
+            haptics?.tick()
+            annotBitmap = readyBmp
+        } else {
+            annotHost.onToast("图片尚未加载完成，请稍后重试")
+        }
+    }
 
     LaunchedEffect(path) {
         loading = true
@@ -310,6 +341,7 @@ fun ImagePreviewOverlay(
             onShare = onShare,
             onOpenExternal = onOpenExternal,
             leading = {
+                if (!isSvg) PreviewPill("🖊️ 批注", Color(0xFFE53935), ::openImageAnnotator)
                 if (!isSvg) PreviewPill("存相册", Color.White.copy(alpha = 0.16f), onSaveGallery)
             },
         )
@@ -317,6 +349,20 @@ fun ImagePreviewOverlay(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .let { mod ->
+                    if (!isSvg) {
+                        mod.pointerInput(path, decodedBitmap, decodedDrawable) {
+                            awaitEachGesture {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val c = ev.changes.firstOrNull() ?: return@awaitEachGesture
+                                if (c.type == PointerType.Stylus && c.pressed && ev.type == PointerEventType.Press) {
+                                    c.consume()
+                                    openImageAnnotator()
+                                }
+                            }
+                        }
+                    } else mod
+                }
                 .pointerInput(path) {
                     detectTapGestures(
                         onDoubleTap = {
@@ -405,6 +451,22 @@ fun ImagePreviewOverlay(
             }
         }
     }
+
+    annotBitmap?.let { bmp ->
+        DeliverableAnnotateOverlay(
+            bitmap = bmp,
+            target = DeliverableAnnotTarget(
+                kind = DeliverableKind.Image,
+                displayName = preview.name,
+                remotePath = preview.remotePath ?: preview.name,
+            ),
+            onClose = { annotBitmap = null },
+            onCloseAllToChat = {
+                annotBitmap = null
+                onClose()
+            },
+        )
+    }
 }
 
 /**
@@ -459,6 +521,8 @@ fun OfficePdfPreviewOverlay(
         onShare = onShare,
         onOpenExternal = onOpenExternal,
         onClose = onClose,
+        remotePath = path,
+        deliverableKind = DeliverableKind.fromPath(path),
     )
 }
 
@@ -483,6 +547,32 @@ fun VideoPreviewOverlay(
     var durationMs by remember(preview.file.absolutePath) { mutableIntStateOf(0) }
     var seeking by remember(preview.file.absolutePath) { mutableStateOf(false) }
     var errorMsg by remember(preview.file.absolutePath) { mutableStateOf<String?>(null) }
+    var frozenAnnot by remember(preview.file.absolutePath) { mutableStateOf<Pair<Long, Bitmap>?>(null) }
+    var extractingFrame by remember(preview.file.absolutePath) { mutableStateOf(false) }
+    val annotHost = LocalDeliverableAnnotHost.current
+    val scope = rememberCoroutineScope()
+
+    fun freezeAndAnnotate() {
+        if (extractingFrame) return
+        val vv = videoViewRef
+        if (vv != null && vv.isPlaying) {
+            runCatching { vv.pause() }
+            playing = false
+        }
+        val captureMs = (vv?.currentPosition ?: positionMs).coerceAtLeast(0).toLong()
+        positionMs = captureMs.toInt()
+        extractingFrame = true
+        haptics?.tick()
+        scope.launch {
+            val bmp = extractVideoFrameBitmap(preview.file, captureMs)
+            extractingFrame = false
+            if (bmp != null) {
+                frozenAnnot = captureMs to bmp
+            } else {
+                annotHost.onToast("提取视频帧失败，请稍后重试")
+            }
+        }
+    }
 
     LaunchedEffect(playing, seeking) {
         while (playing && !seeking) {
@@ -550,6 +640,11 @@ fun VideoPreviewOverlay(
             onShare = { haptics?.tick(); onShare() },
             onOpenExternal = { haptics?.tick(); onOpenExternal() },
             leading = {
+                PreviewPill(
+                    if (extractingFrame) "抽帧中…" else "🖊️ 定格批注",
+                    Color(0xFFE53935),
+                    ::freezeAndAnnotate,
+                )
                 PreviewPill("存相册", p.accent.copy(alpha = 0.16f), { haptics?.confirm(); onSaveGallery() }, p.accent)
             },
         )
@@ -558,6 +653,16 @@ fun VideoPreviewOverlay(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .pointerInput(preview.file.absolutePath) {
+                    awaitEachGesture {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        val c = ev.changes.firstOrNull() ?: return@awaitEachGesture
+                        if (c.type == PointerType.Stylus && c.pressed && ev.type == PointerEventType.Press) {
+                            c.consume()
+                            freezeAndAnnotate()
+                        }
+                    }
+                }
                 .clickable {
                     val vv = videoViewRef ?: return@clickable
                     haptics?.tick()
@@ -701,6 +806,23 @@ fun VideoPreviewOverlay(
                 )
             }
         }
+    }
+
+    frozenAnnot?.let { (captureMs, bmp) ->
+        DeliverableAnnotateOverlay(
+            bitmap = bmp,
+            target = DeliverableAnnotTarget(
+                kind = DeliverableKind.VideoFrame,
+                displayName = preview.name,
+                remotePath = preview.remotePath ?: preview.name,
+                videoPositionMs = captureMs,
+            ),
+            onClose = { frozenAnnot = null },
+            onCloseAllToChat = {
+                frozenAnnot = null
+                onClose()
+            },
+        )
     }
 }
 
@@ -1125,6 +1247,8 @@ fun LocalPdfPreviewOverlay(
         onShare = { haptics?.tick(); onShare() },
         onOpenExternal = { haptics?.tick(); onOpenExternal() },
         onClose = { haptics?.tick(); onClose() },
+        remotePath = preview.remotePath ?: preview.name,
+        deliverableKind = DeliverableKind.Pdf,
     )
 }
 

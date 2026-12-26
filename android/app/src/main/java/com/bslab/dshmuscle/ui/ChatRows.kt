@@ -187,10 +187,13 @@ private fun UserBubble(item: ChatItem.User, onCopied: () -> Unit, onQuote: (Stri
                 Modifier
                     .widthIn(max = LocalWindowLayout.current.userBubbleMaxWidthDp.dp)
                     .alpha(if (item.pending) 0.6f else 1f)
-                    .clip(BubbleUser)
-                    .background(p.userBubble.copy(alpha = glass.userBubbleAlpha))
+                    // Avoid `.clip(BubbleUser)` (asymmetric RoundedCornerShape -> Outline.Generic Path
+                    // hit-test collapses at y >= 8192px in Compose 1.7 / Skia Path.op).
+                    .background(p.userBubble.copy(alpha = glass.userBubbleAlpha), BubbleUser)
                     .let { if (glass.active) it.border(1.dp, glass.glassBorderBrush(p), BubbleUser) else it }
                     .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
                         onClick = {},
                         onLongClick = { if (item.text.isNotBlank()) menu = true },
                     )
@@ -311,8 +314,11 @@ private fun AssistantBubble(
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(BubbleBot)
-            .background(p.card.copy(alpha = glass.aiBubbleAlpha))
+            // Avoid `.clip(BubbleBot)` (asymmetric RoundedCornerShape): Compose 1.7 converts
+            // non-simple RoundRects into `Outline.Generic(Path)`, whose `isInPath` hit-test
+            // intersects a 0.01px probe rect via Skia `Path.op` and fails at y >= 8192px,
+            // silently dropping all link/pill/selection touches in tall replies.
+            .background(p.card.copy(alpha = glass.aiBubbleAlpha), BubbleBot)
             .let {
                 if (streaming) it.border(1.dp, p.accent.copy(alpha = 0.35f), BubbleBot)
                 else it.border(1.dp, glass.glassBorderBrush(p), BubbleBot)
@@ -378,6 +384,7 @@ private fun AssistantBubble(
                 onCopied = onCopied,
                 onOpenFile = onOpenFile,
                 imagePreviews = !streaming,
+                attachmentSourceText = if (!streaming && fullQuoteText.isNotBlank()) fullQuoteText else shownText,
                 selectionWrapper = { content ->
                     ReplySelectionHost(
                         onCopied = onCopied,
@@ -1567,16 +1574,27 @@ fun Thinking() {
 
 /** Approval pinned above the composer: the agent is blocked until answered. */
 @Composable
-fun ApprovalCard(req: HostRequest.Approval, busy: Boolean = false, onAnswer: (Boolean, Boolean) -> Unit) {
+fun ApprovalCard(
+    req: HostRequest.Approval,
+    busy: Boolean = false,
+    remoteFocusedOption: com.bslab.dshmuscle.data.ApprovalFocusOption? = null,
+    onAnswer: (Boolean, Boolean) -> Unit,
+) {
     val p = LocalPalette.current
     val glass = LocalGlassStyle.current
+    val denyFocused = remoteFocusedOption == com.bslab.dshmuscle.data.ApprovalFocusOption.DENY
+    val allowFocused = remoteFocusedOption == com.bslab.dshmuscle.data.ApprovalFocusOption.ALLOW
     Column(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(p.card.copy(alpha = glass.cardAlpha))
-            .border(1.dp, p.amber.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+            .border(
+                width = if (remoteFocusedOption != null) 1.8.dp else 1.dp,
+                color = if (remoteFocusedOption != null) p.accent.copy(alpha = 0.8f) else p.amber.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(16.dp),
+            )
             .padding(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1596,18 +1614,26 @@ fun ApprovalCard(req: HostRequest.Approval, busy: Boolean = false, onAnswer: (Bo
                 onClick = { onAnswer(false, false) },
                 enabled = !busy,
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = p.danger),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = if (denyFocused) p.danger.copy(alpha = 0.22f) else androidx.compose.ui.graphics.Color.Transparent,
+                    contentColor = p.danger,
+                ),
+                border = androidx.compose.foundation.BorderStroke(
+                    width = if (denyFocused) 2.5.dp else 1.dp,
+                    color = if (denyFocused) p.danger else p.danger.copy(alpha = 0.55f),
+                ),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                 modifier = Modifier.weight(0.85f).height(40.dp),
-            ) { Text("拒绝", maxLines = 1) }
+            ) { Text(if (denyFocused) "▶ 拒绝" else "拒绝", maxLines = 1) }
             Button(
                 onClick = { onAnswer(true, false) },
                 enabled = !busy,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = p.mint, contentColor = p.ink),
+                border = if (allowFocused) androidx.compose.foundation.BorderStroke(2.5.dp, p.text) else null,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                 modifier = Modifier.weight(1f).height(40.dp),
-            ) { Text("允许本次", maxLines = 1) }
+            ) { Text(if (allowFocused) "▶ 允许本次" else "允许本次", maxLines = 1) }
             OutlinedButton(
                 onClick = { onAnswer(true, true) },
                 enabled = !busy,
@@ -1860,6 +1886,7 @@ fun QuickChoiceCards(
     choices: List<QuickChoice>,
     enabled: Boolean = true,
     busy: Boolean = false,
+    remoteFocusedMarker: String? = null,
     onPick: (QuickChoice) -> Unit,
     onQuoteSelection: (String) -> Unit = {},
     onQuoteFullReply: (() -> Unit)? = null,
@@ -1875,13 +1902,28 @@ fun QuickChoiceCards(
         choices.forEach { c ->
             var menuExpanded by remember { mutableStateOf(false) }
             val cleanLabel = stripLeadingRecommendedTag(c.label)
+            val remoteFocused = remoteFocusedMarker != null && remoteFocusedMarker == c.index
             Box(Modifier.fillMaxWidth()) {
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (c.recommended) p.accent.copy(alpha = 0.12f) else p.cardHigh)
-                        .border(1.dp, if (c.recommended) p.accent.copy(alpha = 0.55f) else p.stroke, RoundedCornerShape(12.dp))
+                        .background(
+                            when {
+                                remoteFocused -> p.accent.copy(alpha = 0.24f)
+                                c.recommended -> p.accent.copy(alpha = 0.12f)
+                                else -> p.cardHigh
+                            },
+                        )
+                        .border(
+                            width = if (remoteFocused) 2.5.dp else 1.dp,
+                            color = when {
+                                remoteFocused -> p.accent
+                                c.recommended -> p.accent.copy(alpha = 0.55f)
+                                else -> p.stroke
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                        )
                         .combinedClickable(
                             onClick = { if (enabled && !busy) onPick(c) },
                             onLongClick = {
@@ -1896,10 +1938,10 @@ fun QuickChoiceCards(
                     Text(
                         c.index,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (c.recommended) p.ink else p.accent,
+                        color = if (c.recommended || remoteFocused) p.ink else p.accent,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(if (c.recommended) p.accent else p.accent.copy(alpha = 0.14f))
+                            .background(if (c.recommended || remoteFocused) p.accent else p.accent.copy(alpha = 0.14f))
                             .padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                     Text(

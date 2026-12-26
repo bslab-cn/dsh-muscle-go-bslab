@@ -52,6 +52,8 @@ fun NumberedChoiceCard(
     groups: List<NumberedChoiceGroup>,
     state: NumberedChoiceState,
     online: Boolean = true,
+    remoteFocusedGroupId: String? = null,
+    remoteFocusedMarker: String? = null,
     onToggle: (NumberedChoiceGroup, String) -> Unit,
     onFillComposer: () -> Unit,
     onSubmit: () -> Unit,
@@ -91,6 +93,7 @@ fun NumberedChoiceCard(
                 showGroupPrefix = groups.size > 1 || group.title.isNotBlank(),
                 group = group,
                 selectedMarkers = state.selectedMarkers(group.id),
+                remoteFocusedMarker = if (remoteFocusedGroupId == group.id) remoteFocusedMarker else null,
                 interactive = !state.submitting && !state.submitted,
                 onToggleOption = { marker ->
                     haptics?.tick()
@@ -194,6 +197,7 @@ private fun ChoiceGroupSection(
     showGroupPrefix: Boolean,
     group: NumberedChoiceGroup,
     selectedMarkers: List<String>,
+    remoteFocusedMarker: String? = null,
     interactive: Boolean,
     onToggleOption: (String) -> Unit,
     onQuoteSelection: (String) -> Unit,
@@ -307,6 +311,7 @@ private fun ChoiceGroupSection(
             ChoiceOptionRow(
                 option = option,
                 selected = option.marker in selectedMarkers,
+                remoteFocused = remoteFocusedMarker != null && remoteFocusedMarker == option.marker,
                 multi = isMulti,
                 interactive = interactive,
                 groupHeading = heading,
@@ -325,6 +330,7 @@ private fun ChoiceGroupSection(
 private fun ChoiceOptionRow(
     option: NumberedChoiceOption,
     selected: Boolean,
+    remoteFocused: Boolean = false,
     multi: Boolean,
     interactive: Boolean,
     groupHeading: String,
@@ -339,15 +345,21 @@ private fun ChoiceOptionRow(
     val clipboard = LocalClipboardManager.current
     var optionMenuExpanded by remember { mutableStateOf(false) }
     val bgColor = when {
+        remoteFocused -> p.accent.copy(alpha = 0.25f)
         selected -> p.accent.copy(alpha = 0.16f)
         else -> p.cardHigh
     }
     val borderColor = when {
+        remoteFocused -> p.accent
         selected -> p.accent
         option.recommended -> p.accent.copy(alpha = 0.42f)
         else -> p.stroke
     }
-    val borderWidth = if (selected) 1.5.dp else 1.dp
+    val borderWidth = when {
+        remoteFocused -> 2.5.dp
+        selected -> 1.5.dp
+        else -> 1.dp
+    }
     val displayLabel = displayOptionLabel(option)
     val showRecPill = option.recommended && !displayLabel.contains("推荐")
 

@@ -87,12 +87,17 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.bslab.dshmuscle.data.DeliverableAnnotationModel
 import com.bslab.dshmuscle.data.FreefallActiveTask
 import com.bslab.dshmuscle.data.FreefallScreenClient
 import com.bslab.dshmuscle.data.HostDisplayAction
@@ -106,6 +111,7 @@ import com.bslab.dshmuscle.data.mapTapToRemotePoint
 import com.bslab.dshmuscle.data.matchVoiceDisplayCommand
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -138,6 +144,7 @@ private enum class AnnotTool(val label: String) {
     Oval("红圈"),
     Arrow("箭头"),
     Freehand("涂鸦"),
+    Eraser("橡皮擦"),
 }
 
 private data class AnnotStroke(
@@ -163,6 +170,7 @@ fun RemoteScreenOverlay(
     onAskAiWithScreen: (ImageAttachment) -> Unit,
     onSendAnnotatedScreen: (ImageAttachment, String) -> Unit = { img, _ -> onAskAiWithScreen(img) },
     onTranscribeVoice: (suspend (ByteArray) -> String)? = null,
+    stylusDoubleTapEvents: SharedFlow<Unit>? = null,
     onToast: (String) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -234,11 +242,37 @@ fun RemoteScreenOverlay(
     var annotateMode by remember { mutableStateOf(false) }
     var pausedBeforeAnnotate by remember { mutableStateOf(false) }
     var annotTool by remember { mutableStateOf(AnnotTool.Oval) }
+    var lastAnnotDrawingTool by remember { mutableStateOf(AnnotTool.Oval) }
     var annotColor by remember { mutableStateOf(AnnotColors.first()) }
     var annotStrokes by remember { mutableStateOf<List<AnnotStroke>>(emptyList()) }
     var activeStroke by remember { mutableStateOf<AnnotStroke?>(null) }
     var annotPrompt by remember { mutableStateOf("") }
     var exportingAnnot by remember { mutableStateOf(false) }
+
+    // Stylus real-cursor hover & right-click toggle state
+    var stylusHoverPos by remember { mutableStateOf<Offset?>(null) }
+    var lastHoverMacPoint by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var lastHoverSentAtMs by remember { mutableLongStateOf(0L) }
+    var nextStylusClickRight by remember { mutableStateOf(false) }
+
+    LaunchedEffect(stylusDoubleTapEvents) {
+        stylusDoubleTapEvents?.collect {
+            haptics?.tick()
+            if (annotateMode) {
+                if (annotTool == AnnotTool.Eraser) {
+                    annotTool = lastAnnotDrawingTool
+                    onToast("已切回${annotTool.label}")
+                } else {
+                    lastAnnotDrawingTool = annotTool
+                    annotTool = AnnotTool.Eraser
+                    onToast("已切到橡皮擦")
+                }
+            } else {
+                nextStylusClickRight = !nextStylusClickRight
+                onToast(if (nextStylusClickRight) "下一次笔尖点击触发 Mac 右键" else "已恢复左键点击")
+            }
+        }
+    }
 
     fun enterAnnotateMode() {
         val bytes = lastFrameBytes
@@ -627,7 +661,10 @@ fun RemoteScreenOverlay(
                         text = tool.label,
                         color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
                         bg = if (selected) Color(0xFFE53935) else PillBg,
-                        onClick = { annotTool = tool },
+                        onClick = {
+                            annotTool = tool
+                            if (tool != AnnotTool.Eraser) lastAnnotDrawingTool = tool
+                        },
                     )
                 }
                 AnnotColors.forEach { col ->
@@ -691,16 +728,135 @@ fun RemoteScreenOverlay(
                                 activeStroke = when (cur.tool) {
                                     AnnotTool.Oval, AnnotTool.Arrow -> cur.copy(points = listOf(cur.points.first(), norm))
                                     AnnotTool.Freehand -> cur.copy(points = cur.points + norm)
+                                    AnnotTool.Eraser -> null
+                                }
+                                if (annotTool == AnnotTool.Eraser) {
+                                    annotStrokes = annotStrokes.filterNot { s ->
+                                        s.points.any { pt -> kotlin.math.hypot(pt.x - norm.x, pt.y - norm.y) <= 0.055f }
+                                    }
                                 }
                             },
                             onDragEnd = {
                                 activeStroke?.let { s ->
-                                    annotStrokes = annotStrokes + s
+                                    if (s.tool != AnnotTool.Eraser) annotStrokes = annotStrokes + s
                                 }
                                 activeStroke = null
                             },
                             onDragCancel = { activeStroke = null },
                         )
+                    }
+                }
+                .pointerInput(actionSerializer, annotateMode, screenW, screenH, originX, originY, doubleTapMode, zoomScale, zoomOffset, boxSize) {
+                    if (!annotateMode) {
+                        awaitPointerEventScope {
+                            var stylusDownPos: Offset? = null
+                            var stylusSecondary = false
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val c = ev.changes.firstOrNull { it.type == PointerType.Stylus || it.type == PointerType.Eraser }
+                                    ?: continue
+                                when (ev.type) {
+                                    PointerEventType.Exit -> {
+                                        stylusHoverPos = null
+                                        stylusDownPos = null
+                                    }
+                                    PointerEventType.Move -> {
+                                        if (!c.pressed) {
+                                            stylusHoverPos = c.position
+                                            val mapped = mapTapToRemotePoint(
+                                                tapX = c.position.x,
+                                                tapY = c.position.y,
+                                                boxW = boxSize.width.toFloat(),
+                                                boxH = boxSize.height.toFloat(),
+                                                screenW = screenW,
+                                                screenH = screenH,
+                                                originX = originX,
+                                                originY = originY,
+                                                zoomScale = zoomScale,
+                                                offsetX = zoomOffset.x,
+                                                offsetY = zoomOffset.y,
+                                            )
+                                            if (mapped != null) {
+                                                val nowMs = System.currentTimeMillis()
+                                                val prev = lastHoverMacPoint
+                                                if (DeliverableAnnotationModel.shouldSyncStylusHover(
+                                                        lastX = prev?.first,
+                                                        lastY = prev?.second,
+                                                        nextX = mapped.first,
+                                                        nextY = mapped.second,
+                                                        lastSentAtMs = lastHoverSentAtMs,
+                                                        nowMs = nowMs,
+                                                    )
+                                                ) {
+                                                    if (prev != null) {
+                                                        actionSerializer.addMoveDelta(
+                                                            (mapped.first - prev.first).toFloat(),
+                                                            (mapped.second - prev.second).toFloat(),
+                                                        )
+                                                    } else {
+                                                        // First hover sample: anchor point cleanly so subsequent deltas are exact.
+                                                        postAction {
+                                                            client.move(sessionId, 0, 0, originX, originY, screenW, screenH)
+                                                        }
+                                                    }
+                                                    lastHoverMacPoint = mapped
+                                                    lastHoverSentAtMs = nowMs
+                                                }
+                                            }
+                                        }
+                                    }
+                                    PointerEventType.Press -> {
+                                        stylusHoverPos = c.position
+                                        stylusDownPos = c.position
+                                        stylusSecondary = ev.buttons.isSecondaryPressed || nextStylusClickRight
+                                        c.consume()
+                                    }
+                                    PointerEventType.Release -> {
+                                        val downAt = stylusDownPos
+                                        stylusDownPos = null
+                                        if (downAt != null && (c.position - downAt).getDistance() <= 14.dp.toPx()) {
+                                            val mapped = mapTapToRemotePoint(
+                                                tapX = c.position.x,
+                                                tapY = c.position.y,
+                                                boxW = boxSize.width.toFloat(),
+                                                boxH = boxSize.height.toFloat(),
+                                                screenW = screenW,
+                                                screenH = screenH,
+                                                originX = originX,
+                                                originY = originY,
+                                                zoomScale = zoomScale,
+                                                offsetX = zoomOffset.x,
+                                                offsetY = zoomOffset.y,
+                                            )
+                                            if (mapped != null) {
+                                                val doRightClick = stylusSecondary
+                                                if (doRightClick && nextStylusClickRight) {
+                                                    nextStylusClickRight = false
+                                                }
+                                                lastHoverMacPoint = mapped
+                                                tapRipple = c.position to doRightClick
+                                                haptics?.tick()
+                                                scope.launch {
+                                                    delay(360)
+                                                    tapRipple = null
+                                                }
+                                                if (doRightClick) {
+                                                    postAction("笔尖右键点击") {
+                                                        client.tap(sessionId, mapped.first, mapped.second, doubleTap = false, rightClick = true)
+                                                    }
+                                                } else {
+                                                    postAction {
+                                                        client.tap(sessionId, mapped.first, mapped.second, doubleTap = doubleTapMode, rightClick = false)
+                                                    }
+                                                }
+                                            }
+                                            c.consume()
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
                     }
                 }
                 .pointerInput(actionSerializer, annotateMode, touchpadMode, screenW, screenH, originX, originY, doubleTapMode) {
@@ -822,6 +978,32 @@ fun RemoteScreenOverlay(
                 }
             }
 
+            // Stylus real-cursor hover reticle (hidden for finger touch and when pen leaves screen)
+            if (!annotateMode) {
+                stylusHoverPos?.let { hp ->
+                    Canvas(Modifier.fillMaxSize()) {
+                        drawStylusReticle(
+                            pos = hp,
+                            isEraser = false,
+                            accentColor = if (nextStylusClickRight) p.amber else p.accent,
+                        )
+                    }
+                }
+                if (nextStylusClickRight) {
+                    Text(
+                        "右键待触发 · 笔尖轻点或双击取消",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF1A1606),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp)
+                            .clip(CircleShape)
+                            .background(p.amber)
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
             // Live circle / arrow / freehand annotation overlay
             if (annotateMode && bmp != null) {
                 val allStrokes = activeStroke?.let { annotStrokes + it } ?: annotStrokes
@@ -881,6 +1063,7 @@ fun RemoteScreenOverlay(
                                     style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
                                 )
                             }
+                            AnnotTool.Eraser -> Unit
                         }
                     }
                 }
@@ -1467,6 +1650,7 @@ private fun renderAnnotatedJpeg(sourceBytes: ByteArray, strokes: List<AnnotStrok
                     }
                     canvas.drawPath(path, strokePaint)
                 }
+                AnnotTool.Eraser -> Unit
             }
         }
         val out = ByteArrayOutputStream()

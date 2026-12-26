@@ -41,6 +41,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import android.graphics.Bitmap
+import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,10 +52,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.bslab.dshmuscle.data.DeliverableAnnotTarget
+import com.bslab.dshmuscle.data.DeliverableKind
 import com.bslab.dshmuscle.data.WorkspaceEntry
 import com.bslab.dshmuscle.data.WorkspaceFileText
 import com.bslab.dshmuscle.data.WorkspaceListing
@@ -366,11 +373,14 @@ private fun FilePreviewPane(
 ) {
     val p = LocalPalette.current
     val clipboard = LocalClipboardManager.current
+    val hostView = LocalView.current
+    val annotHost = LocalDeliverableAnnotHost.current
     val isMarkdown = remember(file.path) {
         val lower = file.path.lowercase()
         lower.endsWith(".md") || lower.endsWith(".markdown")
     }
     var renderMarkdown by remember(file.path) { mutableStateOf(isMarkdown) }
+    var annotBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     Column(
         Modifier
@@ -405,6 +415,26 @@ private fun FilePreviewPane(
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                 )
             }
+            Text(
+                "🖊️圈批",
+                style = MaterialTheme.typography.labelMedium,
+                color = androidx.compose.ui.graphics.Color.White,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .padding(start = 4.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(androidx.compose.ui.graphics.Color(0xFFE53935))
+                    .clickable {
+                        val bmp = captureViewToBitmap(hostView)
+                        if (bmp != null) {
+                            annotBitmap = bmp
+                        } else {
+                            annotHost.onToast("当前视图暂无法截屏圈批")
+                        }
+                    }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            )
             IconButton(onClick = onDownload) { Icon(Icons.down, downloadLabel, tint = p.text) }
             IconButton(onClick = {
                 clipboard.setText(AnnotatedString(file.text))
@@ -499,15 +529,12 @@ private fun FilePreviewPane(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(12.dp),
                 ) {
-                    itemsIndexed(rawChunks, key = { idx, _ -> idx }) { _, chunk ->
-                        Text(
-                            chunk,
-                            fontFamily = Mono,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                            color = p.text,
-                            softWrap = false,
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(hScroll),
+                    itemsIndexed(rawChunks, key = { idx, _ -> idx }) { idx, chunk ->
+                        StylusSourceCodeChunk(
+                            text = chunk,
+                            sourcePath = file.path,
+                            lineBase = idx * 40 + 1,
+                            hScroll = hScroll,
                         )
                     }
                 }
@@ -525,4 +552,53 @@ private fun FilePreviewPane(
             }
         }
     }
+
+    annotBitmap?.let { bmp ->
+        DeliverableAnnotateOverlay(
+            bitmap = bmp,
+            target = DeliverableAnnotTarget(
+                kind = DeliverableKind.fromPath(file.path),
+                displayName = file.path.substringAfterLast('/'),
+                remotePath = file.path,
+            ),
+            onClose = { annotBitmap = null },
+            onCloseAllToChat = {
+                annotBitmap = null
+                onBack()
+            },
+        )
+    }
+}
+
+@Composable
+private fun StylusSourceCodeChunk(
+    text: String,
+    sourcePath: String,
+    lineBase: Int,
+    hScroll: androidx.compose.foundation.ScrollState,
+) {
+    val p = LocalPalette.current
+    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var highlightRange by remember { mutableStateOf<IntRange?>(null) }
+    Text(
+        text = text,
+        fontFamily = Mono,
+        fontSize = 12.sp,
+        lineHeight = 18.sp,
+        color = p.text,
+        softWrap = false,
+        onTextLayout = { layoutResult = it },
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(hScroll)
+            .drawStylusHighlight(layoutResult, highlightRange)
+            .stylusTextHighlight(
+                textProvider = { text },
+                layoutProvider = { layoutResult },
+                wholeLinesOnly = true,
+                lineNumberBase = lineBase,
+                sourcePathForLines = sourcePath,
+                onHighlightRangeChanged = { highlightRange = it },
+            ),
+    )
 }

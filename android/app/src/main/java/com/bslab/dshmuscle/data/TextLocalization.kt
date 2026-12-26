@@ -178,6 +178,8 @@ object TextLocalization {
         "workspace/name-conflict" -> "已经有同名的工作区了，换个名字"
         "workspace/invalid-path" -> "这个路径不能用作工作区（不存在或不是文件夹）"
         "workspace/not-found" -> "这个工作区已经不在了，下拉刷新一下"
+        "workspace/sessions-active" -> "该工作区内有正在运行的会话，请先等待完成或停止后再归档"
+        "workspace/move-invalid" -> "工作区位置调整无效，请刷新列表后重试"
         "directory-picker/unreadable" -> "读取不了这个文件夹"
         "directory-picker/unavailable" -> "电脑端不支持在手机上浏览文件夹"
         "directory-picker/exists" -> "这里已经有同名文件夹了"

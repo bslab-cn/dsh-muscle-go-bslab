@@ -36,6 +36,17 @@ class HostApi(private val repo: PocketRepository) {
     /** Drops the registration only; the folder and its sessions stay on the computer. */
     suspend fun deleteWorkspace(id: String) = repo.call("workspace/delete", req("workspaceId" to id))
 
+    /** Moves [workspaceId] immediately before [beforeWorkspaceId], or to the end when null. */
+    suspend fun insertWorkspaceBefore(workspaceId: String, beforeWorkspaceId: String? = null): List<String> =
+        (repo.call("workspace/insertBefore", req("workspaceId" to workspaceId, "beforeWorkspaceId" to beforeWorkspaceId)) as? JSONObject)
+            ?.optJSONArray("workspaceIds").strings()
+
+    /** Archives all active sessions inside [workspaceId] while keeping the workspace registration. */
+    suspend fun archiveAllWorkspaceSessions(workspaceId: String): Pair<List<String>, List<String>> {
+        val raw = repo.call("workspace/archiveAllSessions", req("workspaceId" to workspaceId)) as? JSONObject
+        return raw?.optJSONArray("newlyArchivedSessionIds").strings() to raw?.optJSONArray("archivedSessionIds").strings()
+    }
+
     suspend fun pinSession(id: String, pin: Boolean): List<String> =
         (repo.call(if (pin) "workspace/pinSession" else "workspace/unpinSession", req("sessionId" to id)) as? JSONObject)
             ?.optJSONArray("pinnedSessionIds").strings()

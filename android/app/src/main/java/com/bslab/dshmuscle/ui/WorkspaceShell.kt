@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -63,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -70,8 +72,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bslab.dshmuscle.AppViewModel
+import com.bslab.dshmuscle.RemoteUiEvent
 import com.bslab.dshmuscle.UiState
+import com.bslab.dshmuscle.data.CommandCenterModel
 import com.bslab.dshmuscle.data.HostRequest
 import com.bslab.dshmuscle.data.SessionRow
 import com.bslab.dshmuscle.data.Workspace
@@ -95,6 +100,8 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var sidebarExpanded by rememberSaveable { mutableStateOf(true) }
+    val remoteHud by vm.remoteHud.collectAsStateWithLifecycle()
+    val remoteFocusedSessionId = remoteHud.sidebarSessionId.takeIf { remoteHud.focus.sidebarFocusActive }
 
     var query by rememberSaveable { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
@@ -103,8 +110,30 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
     var archiving by remember { mutableStateOf<SessionRow?>(null) }
     var renamingWs by remember { mutableStateOf<Workspace?>(null) }
     var removingWs by remember { mutableStateOf<Workspace?>(null) }
+    var archivingWsSessions by remember { mutableStateOf<Workspace?>(null) }
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
     val showAll = remember { mutableStateMapOf<String, Boolean>() }
+
+    LaunchedEffect(vm, layout.usePersistentSidebar) {
+        vm.remoteUiEvents.collect { ev ->
+            when (ev) {
+                is RemoteUiEvent.OpenSidebarDrawer -> {
+                    if (query.isNotBlank()) query = ""
+                    if (layout.usePersistentSidebar) {
+                        sidebarExpanded = true
+                    } else {
+                        scope.launch { drawerState.open() }
+                    }
+                }
+                RemoteUiEvent.CloseSidebarDrawer -> {
+                    if (!layout.usePersistentSidebar) {
+                        scope.launch { drawerState.close() }
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
 
     LaunchedEffect(query) {
         delay(320)
@@ -201,6 +230,7 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
             hits = hits,
             byId = byId,
             activeSessionId = activeSessionId,
+            remoteFocusedSessionId = remoteFocusedSessionId,
             commandCenterCount = commandCenterCount,
             query = query,
             onQueryChange = { query = it },
@@ -212,6 +242,7 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
             onPickPresetFor = { presetFor = it },
             onRenameWs = { renamingWs = it },
             onRemoveWs = { removingWs = it },
+            onArchiveWsSessions = { archivingWsSessions = it },
         )
     }
 
@@ -314,7 +345,7 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
     }
     if (creating) {
         NewSessionSheet(
-            workspaces = ws.items,
+            workspaces = ws.orderedItems,
             initialWorkspace = state.lastWorkspaceId,
             presets = state.agentPresets,
             defaultFullAccess = state.defaultFullAccess,
@@ -334,6 +365,9 @@ fun WorkspaceShell(state: UiState, vm: AppViewModel) {
     removingWs?.let { w ->
         ConfirmDialog("移除工作区", "移除「${w.title}」？（不删本地文件）", "移除", danger = true, onConfirm = { haptics?.reject(); vm.removeWorkspace(w.id) }) { removingWs = null }
     }
+    archivingWsSessions?.let { w ->
+        ConfirmDialog("归档工作区会话", "归档「${w.title}」下的全部活跃会话？（保留工作区本身）", "归档", danger = true, onConfirm = { haptics?.reject(); vm.archiveAllWorkspaceSessions(w.id) }) { archivingWsSessions = null }
+    }
 }
 
 /** Landing stage when no session is currently open: quick dashboard instead of an empty screen. */
@@ -350,6 +384,7 @@ private fun WorkspaceSidebarContent(
     hits: Map<String, String>?,
     byId: Map<String, SessionRow>,
     activeSessionId: String?,
+    remoteFocusedSessionId: String?,
     commandCenterCount: Int,
     query: String,
     onQueryChange: (String) -> Unit,
@@ -361,12 +396,100 @@ private fun WorkspaceSidebarContent(
     onPickPresetFor: (Workspace) -> Unit,
     onRenameWs: (Workspace) -> Unit,
     onRemoveWs: (Workspace) -> Unit,
+    onArchiveWsSessions: (Workspace) -> Unit,
 ) {
     val p = LocalPalette.current
     val layout = LocalWindowLayout.current
     val haptics = LocalHaptics.current
     val ws = state.workspaces
     val sidePad = if (layout.usePersistentSidebar) 14.dp else 12.dp
+    val sidebarListState = rememberLazyListState()
+
+    LaunchedEffect(remoteFocusedSessionId, query, state.sessionViewMode, ws.items, ws.pinnedWorkspaces, ws.bottomWorkspaces, pinnedIds, live) {
+        val targetId = remoteFocusedSessionId ?: return@LaunchedEffect
+        if (query.isNotBlank()) return@LaunchedEffect
+        if (state.sessionViewMode != "workspace") {
+            if (targetId in pinnedIds) expanded["__pinned__"] = true
+            val pinnedSorted = pinned.sortedByDescending { it.updatedAt }
+            val flat = live.filter { it.id !in pinnedIds }.sortedByDescending { it.updatedAt }
+            val keys = buildList<String> {
+                if (pinnedSorted.isNotEmpty()) {
+                    add("all-pinned-h")
+                    if (expanded["__pinned__"] ?: true) {
+                        pinnedSorted.forEach { add("ap-${it.id}") }
+                    }
+                }
+                if (pinnedSorted.isNotEmpty() && flat.isNotEmpty()) add("all-active-h")
+                flat.forEach { add("a-${it.id}") }
+            }
+            val targetKey = if (targetId in pinnedIds) "ap-$targetId" else "a-$targetId"
+            val idx = keys.indexOf(targetKey)
+            if (idx >= 0) sidebarListState.animateScrollToItem(idx)
+        } else {
+            val ownerWs = ws.owner(targetId)
+            when {
+                targetId in pinnedIds -> expanded["__pinned__"] = true
+                ownerWs != null -> {
+                    expanded[ownerWs.id] = true
+                    val rows = ownerWs.sessionIds.mapNotNull { byId[it] }.filter { it.id !in pinnedIds }
+                    if (rows.size > DRAWER_PREVIEW) showAll[ownerWs.id] = true
+                }
+                else -> {
+                    expanded[GROUP_OTHERS] = true
+                    if (others.size > DRAWER_PREVIEW) showAll[GROUP_OTHERS] = true
+                }
+            }
+            val keys = buildList<String> {
+                if (ws.items.isEmpty() && ws.loaded) add("intro")
+                if (pinned.isNotEmpty()) {
+                    add("pinned-h")
+                    if (expanded["__pinned__"] ?: true) {
+                        pinned.forEach { add("p-${it.id}") }
+                    }
+                }
+                val orderedWs = ws.orderedItems
+                val validPinned = ws.pinnedWorkspaces.filter { id -> orderedWs.any { it.id == id } }
+                val validBottom = ws.bottomWorkspaces.filter { id -> id !in validPinned && orderedWs.any { it.id == id } }
+                val hasMiddle = orderedWs.size > validPinned.size + validBottom.size
+                orderedWs.forEachIndexed { idx, w ->
+                    val pinIdx = validPinned.indexOf(w.id)
+                    val isWsPinned = pinIdx >= 0
+                    val bottomIdx = validBottom.indexOf(w.id)
+                    val isWsBottom = !isWsPinned && bottomIdx >= 0
+                    if (isWsBottom && bottomIdx == 0 && idx > 0 && hasMiddle) {
+                        add("ws-bottom-div")
+                    }
+                    add("w-${w.id}")
+                    if (expanded[w.id] ?: true) {
+                        val rows = w.sessionIds.mapNotNull { byId[it] }.filter { it.id !in pinnedIds }.sortedByDescending { it.updatedAt }
+                        val visible = if (showAll[w.id] == true) rows else rows.take(DRAWER_PREVIEW)
+                        visible.forEach { add("${w.id}-${it.id}") }
+                        if (rows.size > visible.size) add("m-${w.id}")
+                        if (rows.isEmpty()) add("e-${w.id}")
+                    }
+                    if (isWsPinned && pinIdx == validPinned.lastIndex && orderedWs.size > validPinned.size) {
+                        add("ws-pin-div")
+                    }
+                }
+                if (others.isNotEmpty()) {
+                    add(GROUP_OTHERS)
+                    if (expanded[GROUP_OTHERS] ?: ws.items.isEmpty()) {
+                        val rows = others.sortedByDescending { it.updatedAt }
+                        val visible = if (showAll[GROUP_OTHERS] == true) rows else rows.take(DRAWER_PREVIEW)
+                        visible.forEach { add("$GROUP_OTHERS-${it.id}") }
+                        if (rows.size > visible.size) add("m-$GROUP_OTHERS")
+                    }
+                }
+            }
+            val targetKey = when {
+                targetId in pinnedIds -> "p-$targetId"
+                ownerWs != null -> "${ownerWs.id}-$targetId"
+                else -> "$GROUP_OTHERS-$targetId"
+            }
+            val idx = keys.indexOf(targetKey)
+            if (idx >= 0) sidebarListState.animateScrollToItem(idx)
+        }
+    }
     Column(
         Modifier
             .fillMaxHeight()
@@ -467,6 +590,7 @@ private fun WorkspaceSidebarContent(
 
         // Workspaces & sessions tree
         LazyColumn(
+            state = sidebarListState,
             contentPadding = PaddingValues(horizontal = sidePad, vertical = if (layout.usePersistentSidebar) 10.dp else 8.dp),
             verticalArrangement = Arrangement.spacedBy(if (layout.usePersistentSidebar) 3.dp else 0.dp),
             modifier = Modifier.weight(1f),
@@ -480,7 +604,8 @@ private fun WorkspaceSidebarContent(
                     DrawerSessionRow(
                         row = row,
                         active = row.id == activeSessionId,
-                        unread = isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt),
+                        remoteFocused = row.id == remoteFocusedSessionId,
+                        unread = CommandCenterModel.isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt),
                         snippet = hits?.get(row.id),
                         folder = ws.owner(row.id)?.title,
                         waiting = pending[row.id]?.size ?: 0,
@@ -522,7 +647,8 @@ private fun WorkspaceSidebarContent(
                             DrawerSessionRow(
                                 row = row,
                                 active = row.id == activeSessionId,
-                                unread = isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt),
+                                remoteFocused = row.id == remoteFocusedSessionId,
+                                unread = CommandCenterModel.isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt),
                                 snippet = null,
                                 folder = ws.owner(row.id)?.title,
                                 waiting = pending[row.id]?.size ?: 0,
@@ -546,7 +672,8 @@ private fun WorkspaceSidebarContent(
                         DrawerSessionRow(
                             row = row,
                             active = row.id == activeSessionId,
-                            unread = isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt),
+                            remoteFocused = row.id == remoteFocusedSessionId,
+                            unread = CommandCenterModel.isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt),
                             snippet = null,
                             folder = ws.owner(row.id)?.title,
                             waiting = pending[row.id]?.size ?: 0,
@@ -572,7 +699,7 @@ private fun WorkspaceSidebarContent(
                         )
                     }
                     if (open) drawerGroup("all-" + GROUP_ARCHIVED, archived.sortedByDescending { it.updatedAt }, showAll, "") { row ->
-                        DrawerSessionRow(row, row.id == activeSessionId, false, null, ws.owner(row.id)?.title, 0, false, true, actions)
+                        DrawerSessionRow(row, row.id == activeSessionId, false, false, null, ws.owner(row.id)?.title, 0, false, true, actions)
                     }
                 }
                 return@LazyColumn
@@ -624,14 +751,58 @@ private fun WorkspaceSidebarContent(
                 }
                 if (pinnedOpen) {
                     items(pinned, key = { "p-" + it.id }) { row ->
-                        DrawerSessionRow(row, row.id == activeSessionId, isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt), null, ws.owner(row.id)?.title, pending[row.id]?.size ?: 0, true, false, actions)
+                        DrawerSessionRow(row, row.id == activeSessionId, row.id == remoteFocusedSessionId, CommandCenterModel.isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt), null, ws.owner(row.id)?.title, pending[row.id]?.size ?: 0, true, false, actions)
                     }
                 }
             }
 
-            ws.items.forEach { w ->
+            val orderedWorkspaces = ws.orderedItems
+            val validPinnedWs = ws.pinnedWorkspaces.filter { id -> orderedWorkspaces.any { it.id == id } }
+            val validBottomWs = ws.bottomWorkspaces.filter { id -> id !in validPinnedWs && orderedWorkspaces.any { it.id == id } }
+            val hasMiddleWs = orderedWorkspaces.size > validPinnedWs.size + validBottomWs.size
+            orderedWorkspaces.forEachIndexed { idx, w ->
+                val pinIdx = validPinnedWs.indexOf(w.id)
+                val isWsPinned = pinIdx >= 0
+                val bottomIdx = validBottomWs.indexOf(w.id)
+                val isWsBottom = !isWsPinned && bottomIdx >= 0
                 val rows = w.sessionIds.mapNotNull { byId[it] }.filter { it.id !in pinnedIds }.sortedByDescending { it.updatedAt }
                 val open = expanded[w.id] ?: true
+                if (isWsBottom && bottomIdx == 0 && idx > 0 && hasMiddleWs) {
+                    item(key = "ws-bottom-div") {
+                        HorizontalDivider(
+                            color = p.stroke.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                val wsMenu = buildList<Triple<ImageVector, String, () -> Unit>> {
+                    if (!isWsPinned) {
+                        add(Triple(Icons.pin, "置顶项目") { haptics?.click(); vm.workspaceOrderAction(w.id, "pin") })
+                    } else {
+                        if (pinIdx > 0) {
+                            add(Triple(Icons.up, "移到最顶") { haptics?.click(); vm.workspaceOrderAction(w.id, "move-top") })
+                        }
+                        add(Triple(Icons.pin, "取消置顶") { haptics?.tick(); vm.workspaceOrderAction(w.id, "unpin") })
+                    }
+                    if (!isWsBottom) {
+                        add(Triple(Icons.down, "置底项目") { haptics?.click(); vm.workspaceOrderAction(w.id, "archive") })
+                    } else {
+                        if (bottomIdx < validBottomWs.lastIndex) {
+                            add(Triple(Icons.down, "移到最底") { haptics?.click(); vm.workspaceOrderAction(w.id, "move-bottom") })
+                        }
+                        add(Triple(Icons.up, "取消置底") { haptics?.tick(); vm.workspaceOrderAction(w.id, "unarchive") })
+                    }
+                    add(
+                        Triple(Icons.add, "新建会话") {
+                            haptics?.click()
+                            onCloseDrawer()
+                            if (state.agentPresets.size > 1) onPickPresetFor(w) else vm.newSession(w.id, null)
+                        },
+                    )
+                    add(Triple(Icons.edit, "重命名") { onRenameWs(w) })
+                    add(Triple(Icons.archive, "归档全部会话") { onArchiveWsSessions(w) })
+                    add(Triple(Icons.remove, "移除工作区") { onRemoveWs(w) })
+                }
                 item(key = "w-" + w.id) {
                     DrawerWorkspaceHeader(
                         title = w.title,
@@ -640,25 +811,28 @@ private fun WorkspaceSidebarContent(
                         open = open,
                         running = rows.any { it.running },
                         waiting = rows.sumOf { pending[it.id]?.size ?: 0 },
+                        pinned = isWsPinned,
+                        bottom = isWsBottom,
+                        onTogglePin = { haptics?.click(); vm.togglePinWorkspace(w.id) },
                         onToggle = { haptics?.tick(); expanded[w.id] = !open },
                         onAdd = {
                             haptics?.click()
                             onCloseDrawer()
                             if (state.agentPresets.size > 1) onPickPresetFor(w) else vm.newSession(w.id, null)
                         },
-                        menu = listOf(
-                            Triple(Icons.add, "新建会话") {
-                                haptics?.click()
-                                onCloseDrawer()
-                                if (state.agentPresets.size > 1) onPickPresetFor(w) else vm.newSession(w.id, null)
-                            },
-                            Triple(Icons.edit, "重命名") { onRenameWs(w) },
-                            Triple(Icons.remove, "移除工作区") { onRemoveWs(w) },
-                        ),
+                        menu = wsMenu,
                     )
                 }
                 if (open) drawerGroup(w.id, rows, showAll, "暂无会话，点右边 + 新建") { row ->
-                    DrawerSessionRow(row, row.id == activeSessionId, isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt), null, null, pending[row.id]?.size ?: 0, false, false, actions)
+                    DrawerSessionRow(row, row.id == activeSessionId, row.id == remoteFocusedSessionId, CommandCenterModel.isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt), null, null, pending[row.id]?.size ?: 0, false, false, actions)
+                }
+                if (isWsPinned && idx == validPinnedWs.lastIndex && orderedWorkspaces.size > validPinnedWs.size) {
+                    item(key = "ws-pin-div") {
+                        HorizontalDivider(
+                            color = p.stroke.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
 
@@ -678,7 +852,7 @@ private fun WorkspaceSidebarContent(
                     )
                 }
                 if (open) drawerGroup(GROUP_OTHERS, others.sortedByDescending { it.updatedAt }, showAll, "") { row ->
-                    DrawerSessionRow(row, row.id == activeSessionId, isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt), null, null, pending[row.id]?.size ?: 0, false, false, actions)
+                    DrawerSessionRow(row, row.id == activeSessionId, row.id == remoteFocusedSessionId, CommandCenterModel.isSessionUnread(row, row.id == activeSessionId, false, state.seenSeeded, state.seenSessionAt), null, null, pending[row.id]?.size ?: 0, false, false, actions)
                 }
             }
 
@@ -698,7 +872,7 @@ private fun WorkspaceSidebarContent(
                     )
                 }
                 if (open) drawerGroup(GROUP_ARCHIVED, archived.sortedByDescending { it.updatedAt }, showAll, "") { row ->
-                    DrawerSessionRow(row, row.id == activeSessionId, false, null, ws.owner(row.id)?.title, 0, false, true, actions)
+                    DrawerSessionRow(row, row.id == activeSessionId, false, false, null, ws.owner(row.id)?.title, 0, false, true, actions)
                 }
             }
         }
@@ -929,7 +1103,7 @@ private fun WorkspaceDashboard(
                     val glass = LocalGlassStyle.current
                     val interactionSource = remember { MutableInteractionSource() }
                     val folder = ws.owner(row.id)?.title ?: row.cwd?.substringAfterLast('/')
-                    val unread = isSessionUnread(row, false, false, state.seenSeeded, state.seenSessionAt)
+                    val unread = CommandCenterModel.isSessionUnread(row, false, false, state.seenSeeded, state.seenSessionAt)
                     val cardShape = RoundedCornerShape(12.dp)
                     Box(Modifier.fillMaxWidth()) {
                         Row(
@@ -1056,25 +1230,49 @@ private fun DrawerWorkspaceHeader(
     onToggle: () -> Unit,
     onAdd: (() -> Unit)?,
     menu: List<Triple<ImageVector, String, () -> Unit>>,
+    pinned: Boolean = false,
+    bottom: Boolean = false,
+    onTogglePin: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
+    val haptics = LocalHaptics.current
     var showMenu by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp)) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .combinedClickable(onClick = onToggle, onLongClick = { if (menu.isNotEmpty()) showMenu = true })
+                .combinedClickable(
+                    onClick = onToggle,
+                    onLongClick = {
+                        if (menu.isNotEmpty()) {
+                            haptics?.tick()
+                            showMenu = true
+                        }
+                    },
+                )
                 .padding(start = 6.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(if (open) Icons.expand else Icons.chevron, null, tint = p.muted, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Icon(icon, null, tint = p.accent, modifier = Modifier.size(18.dp))
+            Icon(icon, null, tint = if (bottom) p.muted else p.accent, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, style = MaterialTheme.typography.bodyMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (pinned) FontWeight.SemiBold else MaterialTheme.typography.bodyMedium.fontWeight,
+                        color = if (bottom) p.text.copy(alpha = 0.72f) else p.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (bottom) {
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.down, "已置底", tint = p.muted, modifier = Modifier.size(12.dp))
+                    }
                     if (running) {
                         Spacer(Modifier.width(6.dp))
                         Dot(p.mint, pulse = true, size = 6)
@@ -1091,6 +1289,23 @@ private fun DrawerWorkspaceHeader(
                 }
                 Text(subtitle, style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (onTogglePin != null) {
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (pinned) p.accent.copy(alpha = 0.16f) else Color.Transparent)
+                        .clickable(onClick = onTogglePin),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.pin,
+                        if (pinned) "取消置顶" else "置顶项目",
+                        tint = if (pinned) p.accent else p.muted.copy(alpha = 0.55f),
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
             if (onAdd != null) {
                 IconButton(onClick = onAdd, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.add, "在此工作区新建会话", tint = p.accent, modifier = Modifier.size(18.dp))
@@ -1101,18 +1316,6 @@ private fun DrawerWorkspaceHeader(
             menu.forEach { (ic, label, act) -> MenuRow(ic, label) { showMenu = false; act() } }
         }
     }
-}
-
-private fun isSessionUnread(
-    row: SessionRow,
-    active: Boolean,
-    archived: Boolean,
-    seenSeeded: Boolean,
-    seenSessionAt: Map<String, Long>,
-): Boolean {
-    if (!seenSeeded || active || archived || row.updatedAt <= 0L) return false
-    val seenAt = seenSessionAt[row.id]
-    return seenAt == null || row.updatedAt > seenAt
 }
 
 @Composable
@@ -1136,6 +1339,7 @@ private fun SessionMenu(
 private fun DrawerSessionRow(
     row: SessionRow,
     active: Boolean,
+    remoteFocused: Boolean,
     unread: Boolean,
     snippet: String?,
     folder: String?,
@@ -1151,6 +1355,7 @@ private fun DrawerSessionRow(
     var menu by remember(row.id) { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
     val bg = when {
+        remoteFocused -> p.accent.copy(alpha = 0.28f)
         active -> p.accent.copy(alpha = if (glass.active) 0.20f else 0.16f)
         unread -> p.cardHigh.copy(alpha = if (glass.active) (glass.cardAlpha + 0.08f).coerceAtMost(1f) else 0.9f)
         else -> p.card.copy(alpha = if (glass.active) glass.cardAlpha else 0.55f)
@@ -1164,6 +1369,7 @@ private fun DrawerSessionRow(
                 .background(bg)
                 .let {
                     when {
+                        remoteFocused -> it.border(2.2.dp, p.accent, shape)
                         waiting > 0 -> it.border(1.dp, p.amber.copy(alpha = 0.65f), shape)
                         active -> it.border(1.dp, p.accent.copy(alpha = 0.55f), shape)
                         unread -> it.border(1.dp, p.accent.copy(alpha = 0.48f), shape)
@@ -1182,6 +1388,9 @@ private fun DrawerSessionRow(
                 ),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (remoteFocused) {
+                    Text("▸ ", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = p.accent)
+                }
                 if (pinned) {
                     Icon(Icons.pin, null, tint = p.accent, modifier = Modifier.size(13.dp))
                     Spacer(Modifier.width(5.dp))
@@ -1196,12 +1405,25 @@ private fun DrawerSessionRow(
                 Text(
                     row.title,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal,
-                    color = if (active) p.accent else p.text,
+                    fontWeight = if (unread || remoteFocused) FontWeight.Bold else FontWeight.Normal,
+                    color = if (active || remoteFocused) p.accent else p.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (remoteFocused) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "遥控",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = p.ink,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(p.accent)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
                 if (unread) {
                     Spacer(Modifier.width(6.dp))
                     Text(

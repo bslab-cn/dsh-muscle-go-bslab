@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -245,30 +246,20 @@ private fun FileChangeCard(
                     change.hunks.take(6).forEachIndexed { idx, hunk ->
                         if (idx > 0) HorizontalDivider(color = p.stroke.copy(alpha = 0.5f))
                         if (hunk.oldText.isNotEmpty()) {
-                            hunk.oldText.lines().take(24).forEach { line ->
-                                Text(
-                                    "- $line",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    color = p.danger,
-                                    modifier = Modifier
-                                        .background(p.danger.copy(alpha = 0.10f))
-                                        .padding(horizontal = 4.dp),
-                                )
-                            }
+                            StylusDiffLinesBlock(
+                                lines = hunk.oldText.lines().take(24).map { "- $it" },
+                                color = p.danger,
+                                bgColor = p.danger.copy(alpha = 0.10f),
+                                sourceLabel = "${change.fileName} (旧代码)",
+                            )
                         }
                         if (hunk.newText.isNotEmpty()) {
-                            hunk.newText.lines().take(24).forEach { line ->
-                                Text(
-                                    "+ $line",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    color = p.mint,
-                                    modifier = Modifier
-                                        .background(p.mint.copy(alpha = 0.10f))
-                                        .padding(horizontal = 4.dp),
-                                )
-                            }
+                            StylusDiffLinesBlock(
+                                lines = hunk.newText.lines().take(24).map { "+ $it" },
+                                color = p.mint,
+                                bgColor = p.mint.copy(alpha = 0.10f),
+                                sourceLabel = "${change.fileName} (新代码)",
+                            )
                         }
                     }
                     change.patchPreview?.let { patch ->
@@ -286,4 +277,36 @@ private fun FileChangeCard(
             }
         }
     }
+}
+
+@Composable
+private fun StylusDiffLinesBlock(
+    lines: List<String>,
+    color: androidx.compose.ui.graphics.Color,
+    bgColor: androidx.compose.ui.graphics.Color,
+    sourceLabel: String,
+) {
+    val joined = remember(lines) { lines.joinToString("\n") }
+    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var highlightRange by remember { mutableStateOf<IntRange?>(null) }
+    Text(
+        text = joined,
+        fontFamily = FontFamily.Monospace,
+        fontSize = 11.sp,
+        lineHeight = 16.sp,
+        color = color,
+        softWrap = false,
+        onTextLayout = { layoutResult = it },
+        modifier = Modifier
+            .background(bgColor)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .drawStylusHighlight(layoutResult, highlightRange)
+            .stylusTextHighlight(
+                textProvider = { joined },
+                layoutProvider = { layoutResult },
+                sourceLabel = sourceLabel,
+                wholeLinesOnly = true,
+                onHighlightRangeChanged = { highlightRange = it },
+            ),
+    )
 }

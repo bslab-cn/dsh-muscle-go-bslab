@@ -11,8 +11,8 @@
 
 <sub><em>Formerly <code>dsh-muscle-go</code>, renamed to <code>dsh-muscle-go-bslab</code> to align with the BSLab <code>-bslab</code> suite. Old links redirect automatically, and Android package ID <code>com.bslab.dshmuscle</code> stays unchanged for seamless in-place upgrades.</em></sub>
 
-<h3>6.6 MB pure native Android client vs 250 MB heavy shells — live Mac secondary screen, floating-orb vision phone control &amp; zero-extra-cost driving voice cockpit, all in your pocket.</h3>
-<p>Just <strong>6.6 MB APK</strong>, ~300ms cold start, zero cross-platform bloat. <strong>v2.1.0</strong> refines the entire pocket AI cockpit end to end — smooth even on hundred-step engineering sessions: <strong>closed-loop hands-free Driving Mode with voice replies to <code>ask_question</code>, one-shot multi-card voice selection &amp; zero extra API billing</strong>; <strong>floating voice orb that self-heals across model faults and cancels in-flight actions instantly</strong>; <strong>live Mac secondary screen with pixel-accurate zoomed taps &amp; strict FIFO gesture ordering</strong>; plus zero-loss first stream frames, 16 MiB ordered frame reassembly, and single-flight refresh-token rotation. Free, open source, end-to-end encrypted, zero telemetry.</p>
+<h3>6.7 MB pure native Android client vs 250 MB heavy shells — live Mac secondary screen, floating-orb vision phone control, hands-free driving cockpit, plus stylus annotation &amp; Bluetooth remote tablet workbench.</h3>
+<p>Just <strong>6.7 MB APK</strong>, ~300ms cold start, zero cross-platform bloat. <strong>v2.2.1</strong> unifies the mobile &amp; tablet AI cockpit end to end: <strong>stylus drag-to-quote highlighter basket (up to 12 numbered quotes with finger/stylus separation), live Mac hover cursor &amp; unified numbered red-pen annotation across Word/Excel/PPT/PDF/Images/Video frames/HTML/Code with one-tap source feedback</strong>; <strong>Bluetooth HID remote voice dictation, D-pad scroll/choice/approval navigation, unlock-free tablet wake &amp; 45-second smart keep-awake</strong>; <strong>3-section workspace pin/sink with desktop sync &amp; batch session archiving</strong>; and <strong>a root fix for the Compose 1.7 + Skia &gt;8192px tall-bubble touch dead zone plus bold/multi-line inline video links</strong>. Free, open source, end-to-end encrypted, zero telemetry.</p>
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
@@ -21,7 +21,7 @@
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases">
     <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go-bslab/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
   </a>
-  <img src="https://img.shields.io/badge/APK-6.6%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.6 MB" />
+  <img src="https://img.shields.io/badge/APK-6.7%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.7 MB" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-AGPL--3.0-f59e0b?style=for-the-badge" alt="AGPL-3.0" />
@@ -31,7 +31,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v2.1.5)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK v2.1.5" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v2.2.1)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK v2.2.1" />
   </a>
   &nbsp;
   <a href="deploy/README.md">
@@ -43,9 +43,21 @@
 
 ---
 
-## v2.1.0: Full-Stack Refinement — Smooth Even on Hundred-Step Sessions
+## What's New in v2.2.1 (All Upgrades Since v2.1.5)
 
-Four headline capabilities you feel the moment you install `v2.1.0`:
+- **✍️ Stylus Drag-to-Quote Basket, Live Mac Hover Cursor & All-Format Numbered Annotation**:
+  - **Clean Finger / Stylus Separation**: Fingers keep scrolling, tapping links, and selecting text normally, while stylus drags (>10dp) highlight text live across chat replies, code blocks, and file previews, snap cleanly to natural word/line bounds, and collect up to 12 numbered (`①②③`) quotes with file/line citations (tap the stylus eraser end to undo).
+  - **True Stylus Hover & Barrel Double-Tap on Mac Screen**: Hovering a stylus over the live desktop view moves the real Mac cursor in real time; stylus double-tap (tuned for OPPO Pencil 3 Pro and Android styli) toggles Mac right-click in control mode or pen/eraser in annotation mode.
+  - **Unified Red-Pen Source Feedback Across Every Deliverable**: Annotate **Word, Excel, PPT, PDF (with page numbers), Images, paused Video frames (with timestamps), HTML, and Code/Text** using auto-renumbered `①②③` circles, arrows, freehand ink, and an eraser, then send a structured source-revision prompt straight back to AI (with left-hand Bluetooth remote voice send right inside the annotator).
+- **🎮 Bluetooth HID Remote Control, Unlock-Free Tablet Wake & 45s Smart Keep-Awake**: Tuned for Bluetooth remotes such as Xiaomi RC003 (with micro-switch debounce and auto-repeat suppression) — one-click voice dictation to send or stage drafts, D-pad scrolling, approval/choice card navigation, sidebar switching, jump-to-next-actionable session, two-tap safety stop during generation, optional lock-screen wake-to-console (first press wakes without accidental recording), and dynamic 45-second `SmartKeepAwakePolicy`.
+- **📌 Three-Section Workspace Pin/Sink, Batch Archiving & Desktop Order Sync**: Pin active projects to the top or sink dormant ones to the bottom with visual dividers, sync workspace ordering bidirectionally with desktop via `workspace/insertBefore` (safe fallback on older hosts), and batch-archive all active sessions inside a workspace with confirmation.
+- **🎯 Root Fix for >8192px Tall-Bubble Touch Dead Zone & Inline Video Links**: Eliminated asymmetric `.clip(...)` paths on chat/image bubbles that triggered Compose 1.7 + Skia `Path.op` empty hit-tests at `y >= 8192px`, restoring full-length link, pill, and selection responsiveness on tall high-DPI replies; added recursive `MarkdownInlineParser` for bold-nested/parenthesized/literal-`%` file links, line-bound tap hit-testing for multi-line filenames, APK/video-first pill sorting, and poll-induced list-churn suppression.
+
+---
+
+## Core Pillars (Pocket & Tablet AI Cockpit)
+
+Four headline capabilities built into the `v2.2.1` native foundation:
 
 ### 1. 🚗 Closed-Loop Driving & Walking Voice Cockpit (Zero Extra API Cost)
 - **Hear the point in 3 sentences — no staring at walls of text**: Tap the car icon in the chat top bar to launch the high-contrast, keep-screen-on Driving Cockpit (your full detailed Markdown stays untouched in chat). Replies are distilled into a crisp spoken briefing covering the conclusion, any risks, and numbered choices with the recommended option.
@@ -68,8 +80,8 @@ Four headline capabilities you feel the moment you install `v2.1.0`:
 - **Pixel-accurate `2x–4x` zoomed taps & right-clicks**: Center-anchor inverse coordinate mapping keeps taps dead-on while zoomed and panned, with multi-monitor edge clamping so the viewport reaches every corner without drifting off-screen; scroll events automatically target the zoomed viewport center.
 - **Strict FIFO gesture ordering**: A single-coroutine dispatch queue coalesces rapid trackpad moves and flushes residual deltas synchronously before every click, eliminating out-of-order jumps.
 
-### 4. ⚡ 6.6 MB Pure Native Foundation Built for Heavy Sessions
-- Still just **6.6 MB APK** with ~300ms cold start;
+### 4. ⚡ 6.7 MB Pure Native Foundation Built for Heavy Sessions
+- Still just **6.7 MB APK** with ~300ms cold start;
 - **Zero-jank hundred-step coding sessions**: Extracts diffs and deliverables off the UI thread with debouncing, indexes tool outputs in `O(1)` with surrogate-safe memory caps, and streams replies with `StringBuilder`, `O(1)` incremental token estimates, 24ms frame coalescing, and Markdown paragraph caching; native text selection stays strictly scoped to message bodies and APK install buttons pin to the top so links never get blocked;
 - **Hardened transport & credentials**: Pre-registers `streamId` before opening streams to prevent first-frame race drops, reassembles >4 MiB frames strictly in FIFO order up to 16 MiB, keeps encrypted relay probes running independently alongside LAN direct, enforces 180-second tiered transcription timeouts to prevent duplicate submits, and protects single-use `refresh_token` values with concurrent single-flight rotation and monotonic synchronous persistence;
 - **Saturates your self-hosted public relay over 5G/WAN** and shifts seamlessly to [`lan-direct/`](lan-direct/) on the same Wi-Fi, opening high-res images/SVGs/videos/PDF/Office/APKs directly in-app.
@@ -101,11 +113,11 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 
 ---
 
-## 9 Outcomes You Feel Immediately
+## 10 Outcomes You Feel Immediately
 
-| Everyday Scenario | Typical Cross-Platform Shell | With DSH Muscle Go · BSLab v2.1.0 |
+| Everyday Scenario | Typical Cross-Platform Shell | With DSH Muscle Go · BSLab v2.2.1 |
 | :--- | :--- | :--- |
-| **1. Footprint & Launch** | 200–300 MB heavy shell, slow boot, high RAM | **6.6 MB APK** — tens of times smaller, ~300ms cold start, minimal RAM footprint |
+| **1. Footprint & Launch** | 200–300 MB heavy shell, slow boot, high RAM | **6.7 MB APK** — tens of times smaller, ~300ms cold start, minimal RAM footprint |
 | **2. Connection Stability** | Endless spinners on reconnect or thread switch | **Zero-loss first frames, 16 MiB ordered reassembly & independent relay probes** alongside LAN direct, with single-flight token rotation |
 | **3. Hundred-Step Sessions** | Long threads stutter, lag, or time out | **Off-thread diff/artifact extraction, `O(1)` incremental streaming & Markdown caching** keep hundred-step sessions effortless |
 | **4. Remote File Pulls** | Stalls on cellular / WAN networks | **Saturates your self-hosted relay over WAN** and shifts to LAN on the same Wi-Fi; 50 MB resumable transfers & 180s tiered audio timeouts |
@@ -114,6 +126,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 | **7. Voice-Orb Phone Control** | Chat-only; cannot operate other apps on your phone | **Single-shot uploads, post-wait visual sync, sparse auto-screenshots, model failover & instant cancel** with strict payment/delete guardrails |
 | **8. Live Desktop Screen** | Misaligned zoomed taps; out-of-order gestures | **Pixel-accurate `2x–4x` zoomed taps & strict FIFO trackpad/click ordering**, red-circle draw-to-ask AI, and one-tap sleep/wake/lock |
 | **9. Field Media Input** | Heavy audio buffers & cross-session mix-ups | **Snap photos, shoot video, pick media & record audio in the composer** with single-pass WAV encoding and strict session isolation |
+| **10. Tablet Stylus, Remote & Workspaces** | Finger-only tapping; dead bottom links; messy sidebar | **Stylus quote basket + all-format numbered annotation + live hover cursor**; **Bluetooth remote voice/approvals/lock-screen wake**; **synced workspace pin/sink + full-length >8192px taps** |
 
 ---
 

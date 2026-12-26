@@ -37,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -200,6 +201,9 @@ internal fun ReplySelectionHost(
                 // 在 Initial 捕获按下，在 Final 观察子控件消费与抬手，避免早于 SelectionContainer 的 showMenu()。
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (down.type == PointerType.Stylus || down.type == PointerType.Eraser) {
+                        return@awaitEachGesture
+                    }
                     val selectedAtDown = state.hasActiveSelection
                     guard.onDown(selectedAtDown)
                     val timeout = viewConfiguration.longPressTimeoutMillis

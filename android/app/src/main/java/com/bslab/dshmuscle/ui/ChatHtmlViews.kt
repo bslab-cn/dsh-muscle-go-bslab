@@ -67,6 +67,9 @@ import com.bslab.dshmuscle.data.ChatHtmlStore
 import com.bslab.dshmuscle.data.ChatImageErrorKind
 import com.bslab.dshmuscle.data.ChatImageException
 import com.bslab.dshmuscle.data.ChatImageKey
+import com.bslab.dshmuscle.data.DeliverableAnnotTarget
+import com.bslab.dshmuscle.data.DeliverableKind
+import android.graphics.Bitmap
 import kotlinx.coroutines.CancellationException
 import java.io.ByteArrayInputStream
 import kotlin.math.abs
@@ -293,15 +296,18 @@ private fun HtmlWebViewHost(
     storageKey: String,
     doc: ChatHtmlDoc,
     inline: Boolean,
+    onFrameReady: (FrameLayout) -> Unit = {},
     onFailed: () -> Unit,
     modifier: Modifier,
 ) {
     val context = LocalContext.current
     val failed by rememberUpdatedState(onFailed)
+    val frameCb by rememberUpdatedState(onFrameReady)
     AndroidView(
         modifier = modifier,
-        factory = { c -> FrameLayout(c) },
+        factory = { c -> FrameLayout(c).also { frameCb(it) } },
         update = { frame ->
+            frameCb(frame)
             val wv = ChatHtmlWebViews.obtain(context, storageKey, doc, inline) { failed() }
             if (wv.parent !== frame) {
                 (wv.parent as? ViewGroup)?.removeView(wv)
@@ -363,6 +369,19 @@ fun ChatHtmlCard(path: String, label: String, rowKey: String, onDownload: () -> 
         mutableStateOf<HtmlState>(if (src == null) HtmlState.Failed(ChatImageErrorKind.Denied, false) else HtmlState.Loading)
     }
     var fullscreen by rememberSaveable(path) { mutableStateOf(false) }
+    var webViewFrame by remember { mutableStateOf<FrameLayout?>(null) }
+    var fullscreenFrame by remember { mutableStateOf<FrameLayout?>(null) }
+    var annotBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    val annotHost = LocalDeliverableAnnotHost.current
+    fun captureAndAnnotate(targetFrame: FrameLayout?) {
+        val frame = targetFrame ?: return
+        val bmp = captureViewToBitmap(frame)
+        if (bmp != null) {
+            annotBitmap = bmp
+        } else {
+            annotHost.onToast("网页尚未渲染完成，请稍后再试")
+        }
+    }
     LaunchedEffect(key, attempt) {
         val s = src ?: return@LaunchedEffect
         if (state is HtmlState.Failed) state = HtmlState.Loading
@@ -405,6 +424,7 @@ fun ChatHtmlCard(path: String, label: String, rowKey: String, onDownload: () -> 
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            HtmlPill("笔批", accent = false, enabled = ready != null) { captureAndAnnotate(webViewFrame) }
             HtmlPill("下载", accent = false, onClick = onDownload)
             HtmlPill("全屏", accent = true, enabled = ready != null) { fullscreen = true }
         }
@@ -414,7 +434,14 @@ fun ChatHtmlCard(path: String, label: String, rowKey: String, onDownload: () -> 
         ) {
             when {
                 ready != null && fullscreen -> Text("已在全屏查看", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                ready != null -> HtmlWebViewHost(storageKey, ready.doc, inline = true, onFailed = onPageFailed, modifier = Modifier.fillMaxSize())
+                ready != null -> HtmlWebViewHost(
+                    storageKey = storageKey,
+                    doc = ready.doc,
+                    inline = true,
+                    onFrameReady = { webViewFrame = it },
+                    onFailed = onPageFailed,
+                    modifier = Modifier.fillMaxSize(),
+                )
                 current is HtmlState.Failed -> Column(
                     Modifier.padding(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -450,12 +477,35 @@ fun ChatHtmlCard(path: String, label: String, rowKey: String, onDownload: () -> 
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    HtmlPill("笔批", accent = false) { captureAndAnnotate(fullscreenFrame) }
                     HtmlPill("下载", accent = false, onClick = onDownload)
                 }
                 Box(Modifier.weight(1f).fillMaxWidth().background(Color.White)) {
-                    HtmlWebViewHost(storageKey, ready.doc, inline = false, onFailed = onPageFailed, modifier = Modifier.fillMaxSize())
+                    HtmlWebViewHost(
+                        storageKey = storageKey,
+                        doc = ready.doc,
+                        inline = false,
+                        onFrameReady = { fullscreenFrame = it },
+                        onFailed = onPageFailed,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
         }
+    }
+    annotBitmap?.let { bmp ->
+        DeliverableAnnotateOverlay(
+            bitmap = bmp,
+            target = DeliverableAnnotTarget(
+                kind = DeliverableKind.WebPage,
+                displayName = title,
+                remotePath = path,
+            ),
+            onClose = { annotBitmap = null },
+            onCloseAllToChat = {
+                annotBitmap = null
+                fullscreen = false
+            },
+        )
     }
 }

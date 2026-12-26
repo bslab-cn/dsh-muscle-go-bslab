@@ -1,10 +1,17 @@
 package com.bslab.dshmuscle
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -35,6 +42,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import com.bslab.dshmuscle.data.RemoteControlEngine
+import com.bslab.dshmuscle.ui.RemoteControlHud
 import com.bslab.dshmuscle.ui.AppUpdateDialog
 import com.bslab.dshmuscle.data.isMarkdownPath
 import com.bslab.dshmuscle.ui.AudioPreviewOverlay
@@ -63,27 +73,134 @@ import com.bslab.dshmuscle.ui.TrustDialog
 import com.bslab.dshmuscle.ui.VideoPreviewOverlay
 import com.bslab.dshmuscle.ui.WorkspaceShell
 import com.bslab.dshmuscle.data.SharedIntentToken
+import com.bslab.dshmuscle.data.StylusEventHelper
+import com.bslab.dshmuscle.ui.DeliverableAnnotHostBridge
+import com.bslab.dshmuscle.ui.LocalDeliverableAnnotHost
+import com.bslab.dshmuscle.ui.LocalStylusQuoteSink
+import com.bslab.dshmuscle.ui.StylusQuoteSink
 import com.bslab.dshmuscle.widget.MuscleWidgetProvider
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
     private val notifyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private val remoteMicPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        vm.onRemoteMicPermissionResult(granted)
+    }
 
     /** Identifies the last share handed to the view model, so a re-created activity does not deliver it again. */
     private var handledShareToken: String? = null
+
+    private var lastWakeFromOffUptimeMs: Long = Long.MIN_VALUE
+    private var screenWasOff: Boolean = false
+    private var screenStateReceiverRegistered: Boolean = false
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenWasOff = true
+                    lastWakeFromOffUptimeMs = Long.MIN_VALUE
+                    applyKeepScreenOn(false)
+                    vm.onScreenOff()
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    lastWakeFromOffUptimeMs = SystemClock.uptimeMillis()
+                    screenWasOff = false
+                    vm.onScreenOn(lastWakeFromOffUptimeMs)
+                    applyKeepScreenOn(vm.keepScreenOn.value)
+                }
+            }
+        }
+    }
+
+    private fun applyKeepScreenOn(keepOn: Boolean) {
+        if (keepOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyLockScreenWakePolicy(enabled: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(enabled)
+            setTurnScreenOn(enabled)
+        } else {
+            val flags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            if (enabled) {
+                window.addFlags(flags)
+            } else {
+                window.clearFlags(flags)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handledShareToken = savedInstanceState?.getString(KEY_SHARE_TOKEN)
         enableEdgeToEdge()
+        applyLockScreenWakePolicy(vm.isLockScreenDirectWakeEnabledSync())
+        val powerManager = getSystemService(PowerManager::class.java)
+        screenWasOff = powerManager?.isInteractive == false
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(screenStateReceiver, screenFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(screenStateReceiver, screenFilter)
+        }
+        screenStateReceiverRegistered = true
         if (Build.VERSION.SDK_INT >= 33) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        lifecycleScope.launch {
+            vm.remoteMicPermissionRequests.collect {
+                remoteMicPermission.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
         handleIncomingIntent(intent, recreated = savedInstanceState != null)
         setContent {
             val s by vm.state.collectAsStateWithLifecycle()
+            val keepScreenOn by vm.keepScreenOn.collectAsStateWithLifecycle()
+            val remoteHudMain by vm.remoteHud.collectAsStateWithLifecycle()
+            LaunchedEffect(s.lockScreenDirectWakeEnabled) {
+                applyLockScreenWakePolicy(s.lockScreenDirectWakeEnabled)
+            }
+            LaunchedEffect(keepScreenOn) {
+                applyKeepScreenOn(keepScreenOn)
+            }
+            LaunchedEffect(s.chat?.running, s.transcribingVoice, remoteHudMain.recording, remoteHudMain.transcribing) {
+                vm.syncKeepAwake()
+            }
             val view = LocalView.current
             val haptics = remember(view, s.hapticsEnabled) { Haptics(view, s.hapticsEnabled) }
-            CompositionLocalProvider(LocalHaptics provides haptics) {
+            val annotHostBridge = remember(vm) {
+                DeliverableAnnotHostBridge(
+                    remoteHud = vm.remoteHud,
+                    stylusDoubleTapEvents = vm.stylusDoubleTapEvents,
+                    onRegisterHandler = vm::registerDeliverableAnnotHandler,
+                    onSendAnnotatedDirect = vm::sendDeliverableAnnotatedDirect,
+                    onStageAnnotated = vm::stageDeliverableAnnotated,
+                    onStopRemoteRecording = { vm.stopRemoteRecordingAndSend() },
+                    onCancelRemoteRecording = { vm.cancelRemoteRecording() },
+                    onToast = { vm.notifyCopied(it) },
+                )
+            }
+            val stylusQuoteSink = remember(vm) {
+                StylusQuoteSink(
+                    onAddQuote = vm::addStylusQuote,
+                    onUndoQuote = vm::undoStylusQuote,
+                )
+            }
+            CompositionLocalProvider(
+                LocalHaptics provides haptics,
+                LocalDeliverableAnnotHost provides annotHostBridge,
+                LocalStylusQuoteSink provides stylusQuoteSink,
+            ) {
             PocketTheme(
                 mode = s.themeMode,
                 preset = s.themePreset,
@@ -161,6 +278,8 @@ class MainActivity : ComponentActivity() {
                                 null
                             }
                         }
+                        val remoteHud by vm.remoteHud.collectAsStateWithLifecycle()
+                        Box(Modifier.fillMaxSize()) {
                         com.bslab.dshmuscle.ui.DrivingModeOverlay(
                             sessionTitle = chat?.title.orEmpty(),
                             running = chat?.running == true,
@@ -188,6 +307,20 @@ class MainActivity : ComponentActivity() {
                             onVoiceRecorded = vm::submitDrivingVoice,
                             onError = { vm.showError(it) },
                         )
+                        if (remoteHud.recording || remoteHud.transcribing || !remoteHud.hint.isNullOrBlank()) {
+                            RemoteControlHud(
+                                hud = remoteHud,
+                                onStopAndSend = { vm.stopRemoteRecordingAndSend() },
+                                onCancelRecording = { vm.cancelRemoteRecording() },
+                                onSendStagedDraft = { vm.requestSendStagedDraft() },
+                                onClearStagedDraft = { vm.requestClearStagedDraft() },
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .statusBarsPadding()
+                                    .padding(top = 56.dp),
+                            )
+                        }
+                        }
                     }
                     if (s.showRemoteScreen) {
                         val sid = vm.remoteScreenSessionId()
@@ -201,6 +334,7 @@ class MainActivity : ComponentActivity() {
                                 onAskAiWithScreen = vm::attachCapturedScreen,
                                 onSendAnnotatedScreen = vm::sendAnnotatedScreen,
                                 onTranscribeVoice = vm::transcribeAudioBytes,
+                                stylusDoubleTapEvents = vm.stylusDoubleTapEvents,
                                 onToast = { vm.notifyCopied(it) },
                                 onClose = vm::closeRemoteScreen,
                             )
@@ -435,6 +569,47 @@ class MainActivity : ComponentActivity() {
                 deliverShare(intent, text, uris, recreated)
             }
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (StylusEventHelper.isStylusDoubleTapKey(event.keyCode)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (vm.onStylusDoubleTap()) return true
+            } else if (event.action == KeyEvent.ACTION_UP) {
+                return true
+            }
+        }
+        val dev = event.device
+        val isRemote = RemoteControlEngine.isRemoteDevice(
+            keyboardType = dev?.keyboardType ?: -1,
+            deviceName = dev?.name,
+        )
+        val nowUptimeMs = SystemClock.uptimeMillis()
+        val interactive = getSystemService(PowerManager::class.java)?.isInteractive ?: true
+        val justWokeFromSleep = if (!interactive) {
+            screenWasOff = true
+            true
+        } else if (screenWasOff) {
+            screenWasOff = false
+            lastWakeFromOffUptimeMs = nowUptimeMs
+            true
+        } else {
+            lastWakeFromOffUptimeMs > 0L &&
+                nowUptimeMs - lastWakeFromOffUptimeMs in 0L until RemoteControlEngine.WAKE_GUARD_MS
+        }
+        val eventTime = if (event.eventTime > 0L) event.eventTime else nowUptimeMs
+        if (vm.onRemoteKeyEvent(event.keyCode, event.action, event.repeatCount, eventTime, isRemote, justWokeFromSleep)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onDestroy() {
+        if (screenStateReceiverRegistered) {
+            runCatching { unregisterReceiver(screenStateReceiver) }
+            screenStateReceiverRegistered = false
+        }
+        super.onDestroy()
     }
 
     override fun onResume() {
