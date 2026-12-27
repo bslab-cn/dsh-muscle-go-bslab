@@ -316,6 +316,12 @@ class PocketRepository(context: Context) {
         plain.edit().putBoolean(KEY_LOCK_SCREEN_DIRECT_WAKE, enabled).apply()
     }
 
+    fun crossHostAlertsEnabled(): Boolean = plain.getBoolean(KEY_CROSS_HOST_ALERTS, true)
+
+    fun setCrossHostAlertsEnabled(enabled: Boolean) {
+        plain.edit().putBoolean(KEY_CROSS_HOST_ALERTS, enabled).apply()
+    }
+
     fun ttsSpeechRate(): Float = plain.getFloat(KEY_TTS_SPEECH_RATE, com.bslab.dshmuscle.data.SpeechAndSound.DEFAULT_SPEECH_RATE).coerceIn(0.8f, 1.6f)
 
     fun setTtsSpeechRate(rate: Float) {
@@ -371,6 +377,11 @@ class PocketRepository(context: Context) {
             }
         }
         val json = raw ?: bridge.callEndpointJson(endpoint, argsJson)
+        org.json.JSONTokener(json).nextValue().takeUnless { it == JSONObject.NULL }
+    }
+
+    suspend fun callRpc(method: String, params: JSONObject = JSONObject()): Any? = io {
+        val json = bridge.callRpcJson(method, params.toString())
         org.json.JSONTokener(json).nextValue().takeUnless { it == JSONObject.NULL }
     }
 
@@ -476,6 +487,7 @@ class PocketRepository(context: Context) {
         const val KEY_CONCISE_MODE = "concise_mode"
         const val KEY_AUTO_VOICE_BRIEF = "auto_voice_brief"
         const val KEY_LOCK_SCREEN_DIRECT_WAKE = "lock_screen_direct_wake"
+        const val KEY_CROSS_HOST_ALERTS = "cross_host_alerts_enabled"
         const val KEY_TTS_SPEECH_RATE = "tts_speech_rate"
         const val KEY_DEFAULT_FULL_ACCESS = "default_full_access"
 

@@ -27,6 +27,7 @@ import com.bslab.dshmuscle.data.AtomicTaskKey
 import com.bslab.dshmuscle.data.ApprovalDecisionResult
 import com.bslab.dshmuscle.data.ApprovalSlotAllocator
 import com.bslab.dshmuscle.data.ApprovalToken
+import com.bslab.dshmuscle.data.CrossHostAlertKind
 import com.bslab.dshmuscle.data.EXTRA_REQUEST_PROMOTED_ONGOING_KEY
 import com.bslab.dshmuscle.data.InterruptToken
 import com.bslab.dshmuscle.data.LiveTaskPolicy
@@ -296,6 +297,8 @@ object Notifier {
     const val EXTRA_SESSION_ID = "dsh_session_id"
     const val EXTRA_EVENT_ID = "dsh_event_id"
     const val EXTRA_HOST_ID = "dsh_host_id"
+    const val EXTRA_ATTENTION_TOKEN = "dsh_attention_token"
+    const val EXTRA_OPEN_HOST_ONLY = "dsh_open_host_only"
     const val EXTRA_CONNECTION_GEN = "dsh_connection_gen"
     const val EXTRA_INTERRUPT_RUN_STARTED_AT_MS = "dsh_interrupt_run_started_at_ms"
     const val EXTRA_OPEN_UPDATE = "dsh_open_update"
@@ -322,8 +325,10 @@ object Notifier {
     private const val ID_LIVE_PROGRESS_FINISH = 4
     private const val INTERRUPT_REQUEST_CODE = 9_001
     private const val RECOVER_TAG_PREFIX = "dsh_recover:"
+    private const val CROSS_HOST_TAG_PREFIX = "dsh_cross_host:"
 
     private const val ID_RECOVER = 30_000
+    private const val ID_CROSS_HOST = 32_000
     private val nextId = AtomicInteger(100)
     private val nextRecoverRequestCode = AtomicInteger(31_000)
     private val approvalSlots = ApprovalSlotAllocator()
@@ -1115,6 +1120,81 @@ object Notifier {
     fun cancelAppUpdate(context: Context) {
         runCatching {
             context.getSystemService(NotificationManager::class.java).cancel(ID_APP_UPDATE)
+        }
+    }
+
+    /** Posts a high-priority cross-host alert notification that switches directly to the target computer when tapped. */
+    fun notifyCrossHostAlert(
+        context: Context,
+        hostId: String,
+        hostName: String,
+        title: String,
+        body: String,
+        attentionToken: String?,
+        kind: CrossHostAlertKind,
+        tagKey: String,
+    ): Boolean {
+        if (!canPost(context) || hostId.isBlank()) return false
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return false
+        val channelEnabled = runCatching {
+            nm.areNotificationsEnabled() &&
+                nm.getNotificationChannel(CH_ALERT)?.importance?.let {
+                    it != NotificationManager.IMPORTANCE_NONE
+                } == true
+        }.getOrDefault(false)
+        if (!channelEnabled) return false
+
+        val cleanTagKey = tagKey.ifBlank { kind.name.lowercase() }
+        val tag = "$CROSS_HOST_TAG_PREFIX$hostId:$cleanTagKey"
+        val reqCode = 40_000 + (tag.hashCode() and 0x3FFF)
+        val intent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .setData(Uri.parse("dshmuscle://cross-host/${Uri.encode(hostId)}/${Uri.encode(cleanTagKey)}"))
+            .putExtra(EXTRA_HOST_ID, hostId)
+            .putExtra(EXTRA_OPEN_HOST_ONLY, true)
+        if (!attentionToken.isNullOrBlank()) {
+            intent.putExtra(EXTRA_ATTENTION_TOKEN, attentionToken)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val subTag = when (kind) {
+            CrossHostAlertKind.APPROVAL_NEEDED -> "$hostName · 待审批"
+            CrossHostAlertKind.QUESTION_NEEDED -> "$hostName · 待提问"
+            CrossHostAlertKind.TURN_FAILED -> "$hostName · 任务失败"
+            CrossHostAlertKind.TURN_COMPLETED -> "$hostName · 已完成"
+        }
+        val safeTitle = title.trim().ifBlank { subTag }.take(60)
+        val safeBody = body.trim().ifBlank { "点击切换到该电脑查看详情" }.take(160)
+        val n = Notification.Builder(context, CH_ALERT)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setColor(BRAND_NOTIFICATION_COLOR)
+            .setSubText(subTag)
+            .setContentTitle(safeTitle)
+            .setContentText(safeBody)
+            .setStyle(Notification.BigTextStyle().bigText(safeBody))
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .setGroup("dsh_cross_host_$hostId")
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .build()
+        return runCatching {
+            nm.notify(tag, ID_CROSS_HOST, n)
+        }.isSuccess
+    }
+
+    fun cancelCrossHostAlerts(context: Context, hostId: String) {
+        if (hostId.isBlank()) return
+        val prefix = "$CROSS_HOST_TAG_PREFIX$hostId:"
+        runCatching {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return@runCatching
+            nm.activeNotifications
+                ?.filter { it.tag?.startsWith(prefix) == true }
+                ?.forEach { nm.cancel(it.tag, it.id) }
         }
     }
 

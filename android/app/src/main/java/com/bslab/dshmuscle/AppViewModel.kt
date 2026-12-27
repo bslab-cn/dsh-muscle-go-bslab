@@ -59,7 +59,10 @@ import com.bslab.dshmuscle.data.DirLevel
 import com.bslab.dshmuscle.data.WorkspacePinPlanner
 import com.bslab.dshmuscle.data.strings
 import com.bslab.dshmuscle.data.ChatItem
+import com.bslab.dshmuscle.data.CrossHostAlertEvent
+import com.bslab.dshmuscle.data.CrossHostAlertKind
 import com.bslab.dshmuscle.data.FileRefCandidate
+import com.bslab.dshmuscle.data.MultiHostAttentionMonitor
 import com.bslab.dshmuscle.data.FreefallScreenClient
 import com.bslab.dshmuscle.data.GhostSuggestionItem
 import com.bslab.dshmuscle.data.GoalInfo
@@ -314,6 +317,17 @@ sealed interface RemoteUiEvent {
     data class AppendAndSendDraft(val text: String) : RemoteUiEvent
 }
 
+data class CrossHostBannerState(
+    val hostId: String,
+    val hostName: String,
+    val kind: CrossHostAlertKind,
+    val title: String,
+    val body: String,
+    val attentionToken: String? = null,
+    val revision: Long = 0L,
+    val urgency: String = "normal",
+)
+
 data class UiState(
     val screen: Screen = Screen.Boot,
     val themeMode: ThemeMode = ThemeMode.System,
@@ -332,6 +346,8 @@ data class UiState(
     val drivingMode: Boolean = false,
     val autoVoiceBriefEnabled: Boolean = false,
     val lockScreenDirectWakeEnabled: Boolean = true,
+    val crossHostAlertsEnabled: Boolean = true,
+    val crossHostBanner: CrossHostBannerState? = null,
     val ttsSpeechRate: Float = SpeechAndSound.DEFAULT_SPEECH_RATE,
     val drivingBriefText: String = "",
     val drivingBriefLoading: Boolean = false,
@@ -644,6 +660,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private val lastReplyAlertBySession = mutableMapOf<String, Long>()
     private var pendingOpenSessionId: String? = null
     private var pendingOpenHostId: String? = null
+    private var pendingAttentionToken: String? = null
+    private var pendingAttentionFromCrossHost: Boolean = false
+    private val multiHostMonitor = MultiHostAttentionMonitor()
+    private var multiHostMonitorJob: Job? = null
+    private var crossHostBannerDismissJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var liveProgressSessionId: String? = null
     private var liveProgressStartedAt: Long = 0L
@@ -759,6 +780,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             val savedConcise = repo.conciseMode()
             val savedAutoVoiceBrief = repo.autoVoiceBriefEnabled()
             val savedLockScreenDirectWake = repo.lockScreenDirectWakeEnabled()
+            val savedCrossHostAlerts = repo.crossHostAlertsEnabled()
             val savedTtsRate = repo.ttsSpeechRate()
             speechAndSound.speechRate = savedTtsRate
             val savedDefaultFullAccess = repo.defaultFullAccess()
@@ -787,6 +809,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     conciseMode = savedConcise,
                     autoVoiceBriefEnabled = savedAutoVoiceBrief,
                     lockScreenDirectWakeEnabled = savedLockScreenDirectWake,
+                    crossHostAlertsEnabled = savedCrossHostAlerts,
                     ttsSpeechRate = savedTtsRate,
                     defaultFullAccess = savedDefaultFullAccess,
                     sessionViewMode = savedViewMode,
@@ -815,7 +838,13 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     toast("当前已登录，已忽略外部配对链接。如需导入，请先退出登录")
                 }
                 _state.update { it.copy(screen = Screen.Hosts) }
-                refreshHosts(autoConnect = true)
+                val bootTargetHostId = pendingOpenHostId
+                if (!bootTargetHostId.isNullOrBlank()) {
+                    refreshHostsForPendingTarget(bootTargetHostId)
+                } else {
+                    refreshHosts(autoConnect = true)
+                }
+                ensureMultiHostMonitor()
             }
         }
         periodicUpdateJob = viewModelScope.launch {
@@ -913,6 +942,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         foreground = value
         if (value) {
             resume()
+            restartMultiHostMonitorLoop(immediate = true)
             if (updatePrefs.autoCheckEnabled) {
                 checkForAppUpdate(manual = false)
             }
@@ -928,6 +958,166 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         } else if (wasForeground) {
             repostPendingApprovalNotificationsIfNeeded()
             syncLiveProgressNotification(force = true)
+            restartMultiHostMonitorLoop(immediate = false)
+        }
+    }
+
+    fun setCrossHostAlertsEnabled(enabled: Boolean) {
+        repo.setCrossHostAlertsEnabled(enabled)
+        _state.update {
+            it.copy(
+                crossHostAlertsEnabled = enabled,
+                crossHostBanner = if (enabled) it.crossHostBanner else null,
+            )
+        }
+        if (enabled) {
+            ensureMultiHostMonitor()
+        } else {
+            stopMultiHostMonitor(resetBaseline = true)
+        }
+    }
+
+    fun dismissCrossHostBanner() {
+        crossHostBannerDismissJob?.cancel()
+        crossHostBannerDismissJob = null
+        _state.update { it.copy(crossHostBanner = null) }
+    }
+
+    fun openCrossHostBanner() {
+        val banner = _state.value.crossHostBanner ?: return
+        dismissCrossHostBanner()
+        openHostFromNotification(
+            hostId = banner.hostId,
+            sessionId = null,
+            attentionToken = banner.attentionToken,
+        )
+    }
+
+    private fun stopMultiHostMonitor(resetBaseline: Boolean) {
+        multiHostMonitorJob?.cancel()
+        multiHostMonitorJob = null
+        crossHostBannerDismissJob?.cancel()
+        crossHostBannerDismissJob = null
+        if (resetBaseline) {
+            multiHostMonitor.reset()
+        }
+    }
+
+    private fun restartMultiHostMonitorLoop(immediate: Boolean = true) {
+        if (_state.value.account == null || !_state.value.crossHostAlertsEnabled) {
+            multiHostMonitorJob?.cancel()
+            multiHostMonitorJob = null
+            return
+        }
+        multiHostMonitorJob?.cancel()
+        multiHostMonitorJob = null
+        ensureMultiHostMonitor(initialDelayMs = if (immediate) 0L else 5_000L)
+    }
+
+    private fun ensureMultiHostMonitor(initialDelayMs: Long = 0L) {
+        if (multiHostMonitorJob?.isActive == true) return
+        if (_state.value.account == null || !_state.value.crossHostAlertsEnabled) return
+        val epoch = accountEpoch
+        multiHostMonitorJob = viewModelScope.launch {
+            if (initialDelayMs > 0L) delay(initialDelayMs)
+            var errorBackoffMs = 15_000L
+            while (epoch == accountEpoch && _state.value.account != null && _state.value.crossHostAlertsEnabled) {
+                val hosts = runCatching { repo.listHosts() }.getOrNull()
+                if (epoch != accountEpoch || _state.value.account == null || !_state.value.crossHostAlertsEnabled) {
+                    break
+                }
+                if (hosts == null) {
+                    delay(errorBackoffMs)
+                    errorBackoffMs = (errorBackoffMs * 2).coerceAtMost(60_000L)
+                    continue
+                }
+                errorBackoffMs = 15_000L
+                val activeHostId = _state.value.host?.deviceId
+                mergePolledHosts(hosts)
+                val events = multiHostMonitor.onPollHosts(hosts, activeHostId = activeHostId)
+                events.forEach(::dispatchCrossHostAlert)
+                val nextDelay = MultiHostAttentionMonitor.recommendedPollIntervalMsForHosts(
+                    hosts = hosts,
+                    activeHostId = activeHostId,
+                    foreground = foreground,
+                )
+                delay(nextDelay)
+            }
+        }
+    }
+
+    private fun mergePolledHosts(hosts: List<FfiHostSummary>) {
+        _state.update { cur ->
+            val updatedCurrentHost = cur.host?.let { active ->
+                val matched = hosts.firstOrNull { it.deviceId == active.deviceId }
+                if (matched != null) {
+                    active.copy(
+                        name = matched.name,
+                        online = matched.online,
+                        harnessVersion = matched.harnessVersion,
+                        attentionDigest = matched.attentionDigest,
+                    )
+                } else {
+                    active
+                }
+            }
+            cur.copy(hosts = hosts, host = updatedCurrentHost)
+        }
+    }
+
+    private fun dispatchCrossHostAlert(event: CrossHostAlertEvent) {
+        if (!_state.value.crossHostAlertsEnabled) return
+        if (!foreground) {
+            Notifier.notifyCrossHostAlert(
+                context = app,
+                hostId = event.hostId,
+                hostName = event.hostName,
+                title = event.title,
+                body = event.body,
+                attentionToken = event.attentionToken,
+                kind = event.kind,
+                tagKey = event.tagKey,
+            )
+            return
+        }
+        val cue = when (event.kind) {
+            CrossHostAlertKind.APPROVAL_NEEDED,
+            CrossHostAlertKind.QUESTION_NEEDED,
+            CrossHostAlertKind.TURN_FAILED,
+            -> SoundCue.Approval
+            CrossHostAlertKind.TURN_COMPLETED -> SoundCue.Done
+        }
+        speechAndSound.playCue(cue)
+        crossHostBannerDismissJob?.cancel()
+        _state.update {
+            it.copy(
+                crossHostBanner = CrossHostBannerState(
+                    hostId = event.hostId,
+                    hostName = event.hostName,
+                    kind = event.kind,
+                    title = event.title,
+                    body = event.body,
+                    attentionToken = event.attentionToken,
+                    revision = event.revision,
+                    urgency = event.urgency,
+                ),
+            )
+        }
+        crossHostBannerDismissJob = viewModelScope.launch {
+            delay(10_000L)
+            _state.update { cur ->
+                val b = cur.crossHostBanner
+                if (b != null &&
+                    b.hostId == event.hostId &&
+                    b.kind == event.kind &&
+                    b.revision == event.revision &&
+                    b.attentionToken == event.attentionToken
+                ) {
+                    cur.copy(crossHostBanner = null)
+                } else {
+                    cur
+                }
+            }
         }
     }
 
@@ -4552,6 +4742,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun switchServerAndRelogin(url: String) = launchSafe(busy = true) {
         accountEpoch++
+        stopMultiHostMonitor(resetBaseline = true)
         clearSessionTransientState()
         pendingShare.clear()
         tearDownLink(clearWidget = true)
@@ -4565,6 +4756,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             activeCustomThemeId = cur.activeCustomThemeId,
             fontScale = cur.fontScale,
             lockScreenDirectWakeEnabled = cur.lockScreenDirectWakeEnabled,
+            crossHostAlertsEnabled = cur.crossHostAlertsEnabled,
             server = origin,
         )
         toast("已切换节点")
@@ -4603,10 +4795,12 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val account = repo.login(email.trim(), password)
         _state.update { it.copy(account = account, screen = Screen.Hosts) }
         refreshHosts()
+        ensureMultiHostMonitor()
     }
 
     fun logout() = viewModelScope.launch {
         accountEpoch++
+        stopMultiHostMonitor(resetBaseline = true)
         clearSessionTransientState()
         tearDownLink(clearWidget = true)
         repo.logout()
@@ -4623,6 +4817,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             activeCustomThemeId = cur.activeCustomThemeId,
             fontScale = cur.fontScale,
             lockScreenDirectWakeEnabled = cur.lockScreenDirectWakeEnabled,
+            crossHostAlertsEnabled = cur.crossHostAlertsEnabled,
             server = repo.serverOrigin(),
         )
     }
@@ -4631,7 +4826,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun refreshHosts(autoConnect: Boolean = false) = launchSafe(busy = true) {
         val hosts = repo.listHosts()
-        _state.update { it.copy(hosts = hosts) }
+        mergePolledHosts(hosts)
+        multiHostMonitor.onPollHosts(hosts, activeHostId = _state.value.host?.deviceId)
+            .forEach(::dispatchCrossHostAlert)
         if (autoConnect) {
             hosts.firstOrNull { it.deviceId == repo.lastHostId && it.online && repo.pinnedFingerprint(it.deviceId) != null }
                 ?.let(::chooseHost)
@@ -5041,22 +5238,41 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val sessions = runCatching { Sessions.parse(api.listSessions()) }.getOrDefault(emptyList())
         // Guard against disconnect or host switch while leaving event-stream ready resets intact.
         if (approvals.currentLinkEpoch() != targetLinkEpoch) return
+        Notifier.cancelCrossHostAlerts(app, host.deviceId)
+        if (_state.value.crossHostBanner?.hostId == host.deviceId) {
+            dismissCrossHostBanner()
+        }
         _state.update { it.copy(sessions = sessions) }
         syncSeenWithSessions(sessions)
         if (_state.value.workspaces.loaded) {
             syncWorkspacePinsFromHostIfPossible()
         }
-        // Priority: notification-targeted session matching this host > last active session on this computer.
+        // Priority: explicit targeted session > attention token / attention.list > last active session on this computer.
         val targetedSession = pendingOpenSessionId
         val targetedHost = pendingOpenHostId
+        val targetedToken = pendingAttentionToken
+        val fromCrossHost = pendingAttentionFromCrossHost
         pendingOpenSessionId = null
         pendingOpenHostId = null
-        val targetId = if (targetedSession != null && (targetedHost == null || targetedHost == host.deviceId)) {
-            targetedSession
+        pendingAttentionToken = null
+        pendingAttentionFromCrossHost = false
+        val matchesHost = targetedHost == null || targetedHost == host.deviceId
+        if (matchesHost && targetedSession != null) {
+            val row = sessions.firstOrNull { it.id == targetedSession }
+                ?: SessionRow(targetedSession, sessionTitle(targetedSession), System.currentTimeMillis(), false, null, null)
+            openChat(row)
+        } else if (matchesHost && (targetedToken != null || fromCrossHost)) {
+            resolveAndOpenAttentionTarget(
+                hostId = host.deviceId,
+                attentionToken = targetedToken,
+                sessions = sessions,
+                fallbackToList = fromCrossHost,
+                expectedLinkEpoch = targetLinkEpoch,
+            )
         } else {
-            repo.lastSession(host.deviceId)
+            val lastId = repo.lastSession(host.deviceId)
+            sessions.firstOrNull { it.id == lastId }?.let { openChat(it) }
         }
-        sessions.firstOrNull { it.id == targetId }?.let { openChat(it) }
         refreshQuotas(silent = true)
         archiveStaleSessions(manual = false)
     }
@@ -5853,16 +6069,203 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         toast("已恢复手动审批")
     }
 
+    private fun refreshHostsForPendingTarget(targetHostId: String) = launchSafe(busy = true) {
+        val hosts = repo.listHosts()
+        mergePolledHosts(hosts)
+        multiHostMonitor.onPollHosts(hosts, activeHostId = _state.value.host?.deviceId)
+        val target = hosts.firstOrNull { it.deviceId == targetHostId }
+        when {
+            target == null -> {
+                pendingOpenHostId = null
+                pendingOpenSessionId = null
+                pendingAttentionToken = null
+                pendingAttentionFromCrossHost = false
+                toast("未找到目标电脑，请刷新多机总控")
+            }
+            !target.online -> {
+                pendingOpenHostId = null
+                pendingOpenSessionId = null
+                pendingAttentionToken = null
+                pendingAttentionFromCrossHost = false
+                toast("「${target.name}」当前不在线")
+            }
+            else -> chooseHost(target)
+        }
+    }
+
+    fun openHostFromNotification(
+        hostId: String?,
+        sessionId: String? = null,
+        attentionToken: String? = null,
+    ) {
+        val targetHostId = hostId?.takeIf { it.isNotBlank() }
+        val targetSessionId = sessionId?.takeIf { it.isNotBlank() }
+        val targetToken = attentionToken?.takeIf { it.isNotBlank() }
+
+        if (targetHostId == null) {
+            if (targetSessionId != null) openSessionById(targetSessionId, null)
+            return
+        }
+        if (_state.value.crossHostBanner?.hostId == targetHostId) {
+            dismissCrossHostBanner()
+        }
+        Notifier.cancelCrossHostAlerts(app, targetHostId)
+
+        val s = _state.value
+        if (s.screen == Screen.Boot || s.account == null) {
+            pendingOpenHostId = targetHostId
+            pendingOpenSessionId = targetSessionId
+            pendingAttentionToken = targetToken
+            pendingAttentionFromCrossHost = true
+            return
+        }
+        if (s.link == Link.Online && approvals.currentHostId() == targetHostId) {
+            if (targetSessionId != null) {
+                val row = s.sessions.firstOrNull { it.id == targetSessionId }
+                    ?: SessionRow(targetSessionId, sessionTitle(targetSessionId), System.currentTimeMillis(), false, null, null)
+                openChat(row)
+            } else {
+                val linkEpoch = approvals.currentLinkEpoch()
+                viewModelScope.launch {
+                    resolveAndOpenAttentionTarget(
+                        hostId = targetHostId,
+                        attentionToken = targetToken,
+                        sessions = _state.value.sessions,
+                        fallbackToList = true,
+                        expectedLinkEpoch = linkEpoch,
+                    )
+                }
+            }
+            return
+        }
+
+        pendingOpenHostId = targetHostId
+        pendingOpenSessionId = targetSessionId
+        pendingAttentionToken = targetToken
+        pendingAttentionFromCrossHost = true
+
+        launchSafe(busy = true) {
+            var target = _state.value.hosts.firstOrNull { it.deviceId == targetHostId }
+            if (target == null || !target.online) {
+                val refreshed = runCatching { repo.listHosts() }.getOrNull()
+                if (refreshed != null) {
+                    mergePolledHosts(refreshed)
+                    multiHostMonitor.onPollHosts(refreshed, activeHostId = _state.value.host?.deviceId)
+                        .filter { it.hostId != targetHostId }
+                        .forEach(::dispatchCrossHostAlert)
+                    target = refreshed.firstOrNull { it.deviceId == targetHostId }
+                }
+            }
+            if (target == null) {
+                pendingOpenHostId = null
+                pendingOpenSessionId = null
+                pendingAttentionToken = null
+                pendingAttentionFromCrossHost = false
+                toast("未找到目标电脑，请刷新多机总控")
+                return@launchSafe
+            }
+            if (!target.online) {
+                pendingOpenHostId = null
+                pendingOpenSessionId = null
+                pendingAttentionToken = null
+                pendingAttentionFromCrossHost = false
+                toast("「${target.name}」当前不在线")
+                return@launchSafe
+            }
+            chooseHost(target)
+        }
+    }
+
+    private suspend fun resolveAndOpenAttentionTarget(
+        hostId: String,
+        attentionToken: String?,
+        sessions: List<SessionRow>,
+        fallbackToList: Boolean,
+        expectedLinkEpoch: Long,
+    ) {
+        var resolvedSessionId: String? = null
+        var ackItemId: String? = null
+
+        if (!attentionToken.isNullOrBlank()) {
+            val resolved = runCatching {
+                repo.callRpc("attention.resolveToken", JSONObject().put("token", attentionToken)) as? JSONObject
+            }.getOrNull()
+            if (resolved?.optString("kind") == "session") {
+                resolvedSessionId = resolved.optString("sessionId").takeIf { it.isNotBlank() }
+                ackItemId = resolved.optString("itemId").takeIf { it.isNotBlank() }
+            }
+        }
+
+        if (resolvedSessionId == null && fallbackToList) {
+            val listed = runCatching {
+                repo.callRpc("attention.list", JSONObject()) as? JSONObject
+            }.getOrNull()
+            val items = listed?.optJSONArray("items")
+            if (items != null) {
+                var bestRank = Int.MAX_VALUE
+                var bestUpdatedAt = Long.MIN_VALUE
+                for (i in 0 until items.length()) {
+                    val item = items.optJSONObject(i) ?: continue
+                    val sid = item.optString("sessionId").takeIf { it.isNotBlank() } ?: continue
+                    val status = item.optString("status")
+                    val rank = when (status) {
+                        "waiting_approval" -> 0
+                        "waiting_question" -> 1
+                        "failed_unread" -> 2
+                        "completed_unread" -> 3
+                        else -> continue
+                    }
+                    val updatedAt = item.optLong("updatedAt", 0L)
+                    if (rank < bestRank || (rank == bestRank && updatedAt > bestUpdatedAt)) {
+                        bestRank = rank
+                        bestUpdatedAt = updatedAt
+                        resolvedSessionId = sid
+                        ackItemId = if (status == "failed_unread" || status == "completed_unread") {
+                            item.optString("id").takeIf { it.isNotBlank() }
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }
+        }
+
+        if (approvals.currentLinkEpoch() != expectedLinkEpoch) return
+
+        val finalId = resolvedSessionId ?: repo.lastSession(hostId)
+        if (!finalId.isNullOrBlank()) {
+            val row = sessions.firstOrNull { it.id == finalId }
+                ?: if (resolvedSessionId != null) {
+                    SessionRow(finalId, sessionTitle(finalId), System.currentTimeMillis(), false, null, null)
+                } else {
+                    null
+                }
+            row?.let { openChat(it) }
+        }
+        val itemToAck = ackItemId
+        if (!itemToAck.isNullOrBlank()) {
+            viewModelScope.launch {
+                runCatching {
+                    repo.callRpc(
+                        "attention.ackUnread",
+                        JSONObject().put("itemIds", JSONArray().put(itemToAck)),
+                    )
+                }
+            }
+        }
+    }
+
     fun openSessionById(sessionId: String, hostId: String? = null) {
         if (sessionId.isBlank()) return
         val s = _state.value
-        if (s.link != Link.Online) {
-            pendingOpenSessionId = sessionId
-            pendingOpenHostId = hostId?.takeIf { it.isNotBlank() }
+        val targetHostId = hostId?.takeIf { it.isNotBlank() }
+        if (targetHostId != null && (s.link != Link.Online || approvals.currentHostId() != targetHostId)) {
+            openHostFromNotification(hostId = targetHostId, sessionId = sessionId, attentionToken = null)
             return
         }
-        if (!hostId.isNullOrBlank() && approvals.currentHostId() != hostId) {
-            toast("该通知属于另一台电脑，请先切换主机后再查看")
+        if (s.link != Link.Online) {
+            pendingOpenSessionId = sessionId
+            pendingOpenHostId = targetHostId
             return
         }
         val row = s.sessions.firstOrNull { it.id == sessionId }
@@ -8492,6 +8895,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             )
         }
         reconnectJob?.cancel()
+        stopMultiHostMonitor(resetBaseline = false)
         hostOpsObserveJob?.cancel()
         hostOpsProbeJob?.cancel()
         hostOpsStatusJob?.cancel()

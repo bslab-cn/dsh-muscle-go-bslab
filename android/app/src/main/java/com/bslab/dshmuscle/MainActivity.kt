@@ -22,15 +22,30 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
@@ -39,7 +54,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -451,6 +469,80 @@ class MainActivity : ComponentActivity() {
                             onDismiss = vm::dismissUpdateDialog,
                         )
                     }
+                    s.crossHostBanner?.let { banner ->
+                        val isCritical = banner.urgency == "critical"
+                        val accent = if (isCritical) p.danger else p.accent
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                                .padding(top = 12.dp, start = 16.dp, end = 16.dp)
+                                .fillMaxWidth()
+                                .clickable { vm.openCrossHostBanner() },
+                            shape = RoundedCornerShape(16.dp),
+                            color = p.cardHigh,
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                            shadowElevation = 6.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(accent.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        com.bslab.dshmuscle.ui.Icons.computer,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = banner.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = p.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = banner.body,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = p.muted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                TextButton(
+                                    onClick = { vm.openCrossHostBanner() },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = accent),
+                                ) {
+                                    Text("切换查看", fontWeight = FontWeight.SemiBold)
+                                }
+                                IconButton(
+                                    onClick = { vm.dismissCrossHostBanner() },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(
+                                        com.bslab.dshmuscle.ui.Icons.close,
+                                        contentDescription = "关闭提醒",
+                                        tint = p.muted,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     val message = s.error ?: s.toast
                     if (message != null) {
                         val isError = s.error != null
@@ -462,7 +554,11 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .statusBarsPadding()
-                                .padding(top = 12.dp, start = 16.dp, end = 16.dp),
+                                .padding(
+                                    top = if (s.crossHostBanner != null) 88.dp else 12.dp,
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                ),
                             containerColor = if (isError) p.cardHigh else p.card,
                             contentColor = if (isError) p.danger else p.text,
                             action = {
@@ -508,6 +604,8 @@ class MainActivity : ComponentActivity() {
         intent.action = Intent.ACTION_MAIN
         intent.data = null
         intent.removeExtra(Notifier.EXTRA_HOST_ID)
+        intent.removeExtra(Notifier.EXTRA_OPEN_HOST_ONLY)
+        intent.removeExtra(Notifier.EXTRA_ATTENTION_TOKEN)
         intent.removeExtra(Notifier.EXTRA_CONNECTION_GEN)
         intent.removeExtra(Notifier.EXTRA_SESSION_ID)
         intent.removeExtra(Notifier.EXTRA_EVENT_ID)
@@ -541,11 +639,24 @@ class MainActivity : ComponentActivity() {
             // Taken once: a re-created activity must not import the same link again.
             intent.data = null
         }
-        intent.getStringExtra(Notifier.EXTRA_SESSION_ID)?.takeIf { it.isNotBlank() }?.let { sid ->
-            val hostId = intent.getStringExtra(Notifier.EXTRA_HOST_ID)
-            vm.openSessionById(sid, hostId)
+        val notifSessionId = intent.getStringExtra(Notifier.EXTRA_SESSION_ID)?.takeIf { it.isNotBlank() }
+        val notifHostId = intent.getStringExtra(Notifier.EXTRA_HOST_ID)?.takeIf { it.isNotBlank() }
+        val notifAttentionToken = intent.getStringExtra(Notifier.EXTRA_ATTENTION_TOKEN)?.takeIf { it.isNotBlank() }
+        val openHostOnly = intent.getBooleanExtra(Notifier.EXTRA_OPEN_HOST_ONLY, false)
+        if (notifSessionId != null || openHostOnly || (notifHostId != null && notifAttentionToken != null)) {
+            if (notifHostId != null) {
+                vm.openHostFromNotification(
+                    hostId = notifHostId,
+                    sessionId = notifSessionId,
+                    attentionToken = notifAttentionToken,
+                )
+            } else if (notifSessionId != null) {
+                vm.openSessionById(notifSessionId, null)
+            }
             intent.removeExtra(Notifier.EXTRA_SESSION_ID)
             intent.removeExtra(Notifier.EXTRA_HOST_ID)
+            intent.removeExtra(Notifier.EXTRA_OPEN_HOST_ONLY)
+            intent.removeExtra(Notifier.EXTRA_ATTENTION_TOKEN)
             intent.removeExtra(Notifier.EXTRA_CONNECTION_GEN)
             intent.removeExtra(Notifier.EXTRA_EVENT_ID)
         }

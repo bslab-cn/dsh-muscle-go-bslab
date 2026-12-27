@@ -650,7 +650,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 // System notifications & lockscreen quick actions
-                NotificationSettings()
+                NotificationSettings(
+                    crossHostAlertsEnabled = state.crossHostAlertsEnabled,
+                    onCrossHostAlertsChange = vm::setCrossHostAlertsEnabled,
+                )
 
                 // Relay server
                 SectionHeader("中转服务器")

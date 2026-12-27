@@ -81,6 +81,28 @@ pub struct DeviceTokenPair {
     pub refresh_token_expires_at: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionDigest {
+    pub revision: u64,
+    #[serde(default)]
+    pub pending_approvals: u32,
+    #[serde(default)]
+    pub pending_questions: u32,
+    #[serde(default)]
+    pub running_sessions: u32,
+    #[serde(default)]
+    pub completed_unread: u32,
+    #[serde(default)]
+    pub urgent_kind: Option<String>,
+    #[serde(default)]
+    pub urgency: String,
+    #[serde(default)]
+    pub attention_token: Option<String>,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerHostListing {
@@ -93,6 +115,8 @@ pub struct ServerHostListing {
     pub client_version: Option<String>,
     pub harness_version: Option<String>,
     pub last_seen_at: Option<u64>,
+    #[serde(default)]
+    pub attention_digest: Option<AttentionDigest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,6 +132,8 @@ pub struct AuthorizedPeer {
     pub last_seen_at: Option<u64>,
     pub client_version: Option<String>,
     pub harness_version: Option<String>,
+    #[serde(default)]
+    pub attention_digest: Option<AttentionDigest>,
 }
 
 #[derive(Debug, Clone)]
@@ -333,5 +359,101 @@ mod tests {
             "wss://203.0.113.10/ws/v1/connect"
         );
         assert!(normalize_server_url("https://203.0.113.10/bad/path").is_err());
+    }
+
+    #[test]
+    fn deserialize_host_listing_and_peer_with_and_without_attention_digest() {
+        let with_digest = serde_json::json!({
+            "deviceId": "host-1",
+            "name": "Mac Studio",
+            "platform": "darwin",
+            "membershipId": "mem-1",
+            "online": true,
+            "clientVersion": "1.0.0",
+            "harnessVersion": "2.0.0",
+            "lastSeenAt": 1798339852911u64,
+            "attentionDigest": {
+                "revision": 268,
+                "pendingApprovals": 2,
+                "pendingQuestions": 1,
+                "runningSessions": 3,
+                "completedUnread": 17,
+                "urgentKind": "approval_needed",
+                "urgency": "critical",
+                "attentionToken": "0123456789abcdef0123456789abcdef",
+                "updatedAt": 1798339852911u64
+            }
+        });
+        let listing: ServerHostListing = serde_json::from_value(with_digest).unwrap();
+        assert_eq!(
+            listing.attention_digest,
+            Some(AttentionDigest {
+                revision: 268,
+                pending_approvals: 2,
+                pending_questions: 1,
+                running_sessions: 3,
+                completed_unread: 17,
+                urgent_kind: Some("approval_needed".into()),
+                urgency: "critical".into(),
+                attention_token: Some("0123456789abcdef0123456789abcdef".into()),
+                updated_at: 1798339852911,
+            })
+        );
+
+        let without_digest = serde_json::json!({
+            "deviceId": "host-2",
+            "name": "Old Relay Host",
+            "platform": "linux",
+            "membershipId": "mem-2",
+            "online": false
+        });
+        let legacy_listing: ServerHostListing = serde_json::from_value(without_digest).unwrap();
+        assert_eq!(legacy_listing.attention_digest, None);
+
+        let peer_with_minimal_digest = serde_json::json!({
+            "deviceId": "host-3",
+            "name": "Work PC",
+            "role": "host",
+            "platform": "win32",
+            "identityKey": "pk",
+            "membershipId": "mem-3",
+            "online": true,
+            "lastSeenAt": null,
+            "clientVersion": null,
+            "harnessVersion": null,
+            "attentionDigest": {
+                "revision": 7
+            }
+        });
+        let peer: AuthorizedPeer = serde_json::from_value(peer_with_minimal_digest).unwrap();
+        assert_eq!(
+            peer.attention_digest,
+            Some(AttentionDigest {
+                revision: 7,
+                pending_approvals: 0,
+                pending_questions: 0,
+                running_sessions: 0,
+                completed_unread: 0,
+                urgent_kind: None,
+                urgency: String::new(),
+                attention_token: None,
+                updated_at: 0,
+            })
+        );
+
+        let legacy_peer_json = serde_json::json!({
+            "deviceId": "host-4",
+            "name": "Legacy Peer",
+            "role": "host",
+            "platform": "darwin",
+            "identityKey": "pk",
+            "membershipId": "mem-4",
+            "online": true,
+            "lastSeenAt": null,
+            "clientVersion": null,
+            "harnessVersion": null
+        });
+        let legacy_peer: AuthorizedPeer = serde_json::from_value(legacy_peer_json).unwrap();
+        assert_eq!(legacy_peer.attention_digest, None);
     }
 }

@@ -11,4 +11,4 @@ pub use client::{
 pub use crypto::{IdentityKeyPair, format_identity_fingerprint};
 pub use error::{DshError, Result};
 pub use relay::HostEvent;
-pub use rest::{DeviceTokenPair, normalize_server_url};
+pub use rest::{AttentionDigest, DeviceTokenPair, normalize_server_url};

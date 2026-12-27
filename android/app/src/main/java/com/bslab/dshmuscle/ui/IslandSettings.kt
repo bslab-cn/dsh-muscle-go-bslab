@@ -25,6 +25,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -46,7 +48,10 @@ import com.bslab.dshmuscle.LiveTaskHub
 import com.bslab.dshmuscle.Notifier
 
 @Composable
-internal fun NotificationSettings() {
+internal fun NotificationSettings(
+    crossHostAlertsEnabled: Boolean,
+    onCrossHostAlertsChange: (Boolean) -> Unit,
+) {
     val p = LocalPalette.current
     val haptics = LocalHaptics.current
     val context = LocalContext.current
@@ -103,7 +108,7 @@ internal fun NotificationSettings() {
             Column(Modifier.weight(1f)) {
                 Text("通知与锁屏提醒", style = MaterialTheme.typography.titleMedium, color = p.text)
                 Text(
-                    "实时进度、锁屏快捷审批与回复提醒",
+                    "实时进度、跨机提醒与锁屏快捷审批",
                     style = MaterialTheme.typography.labelMedium,
                     color = p.muted,
                 )
@@ -132,6 +137,34 @@ internal fun NotificationSettings() {
                 Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                HorizontalDivider(color = p.stroke)
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("跨电脑任务提醒", style = MaterialTheme.typography.bodyMedium, color = p.text)
+                        Text(
+                            "其他在线电脑有审批、提问、失败或完成时提醒并支持一键切机",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.muted,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Switch(
+                        checked = crossHostAlertsEnabled,
+                        onCheckedChange = { enabled ->
+                            haptics?.tick()
+                            onCrossHostAlertsChange(enabled)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = p.ink,
+                            checkedTrackColor = p.accent,
+                        ),
+                    )
+                }
+
                 HorizontalDivider(color = p.stroke)
 
                 Row(

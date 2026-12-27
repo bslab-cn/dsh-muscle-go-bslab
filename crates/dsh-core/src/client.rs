@@ -9,8 +9,8 @@ use crate::crypto::{IdentityKeyPair, format_identity_fingerprint};
 use crate::error::{DshError, Result};
 use crate::relay::{EncryptedRelaySession, HostEvent};
 use crate::rest::{
-    AuthorizedPeer, DeviceDescriptor, DeviceTokenPair, RemoteServerApi, ServerHostListing,
-    normalize_server_url,
+    AttentionDigest, AuthorizedPeer, DeviceDescriptor, DeviceTokenPair, RemoteServerApi,
+    ServerHostListing, normalize_server_url,
 };
 
 /// Default placeholder relay URL (users configure their own self-hosted relay on first launch).
@@ -39,6 +39,7 @@ pub struct HostSummary {
     pub harness_version: Option<String>,
     pub identity_key: Option<String>,
     pub fingerprint: Option<String>,
+    pub attention_digest: Option<AttentionDigest>,
 }
 
 /// High-level client state owned by Rust; both CLI and Kotlin/Compose UI drive this.
@@ -166,6 +167,7 @@ impl PocketClient {
                 harness_version: h.harness_version,
                 identity_key: None,
                 fingerprint: None,
+                attention_digest: h.attention_digest,
             })
             .collect())
     }
@@ -183,6 +185,7 @@ impl PocketClient {
             harness_version: peer.harness_version,
             identity_key: Some(peer.identity_key),
             fingerprint: Some(fp),
+            attention_digest: peer.attention_digest,
         })
     }
 
@@ -247,6 +250,14 @@ impl PocketClient {
         self.active_session()
             .await?
             .harness_call(endpoint, args)
+            .await
+    }
+
+    /// Top-level encrypted Noise RPC call (e.g. `attention.resolveToken`, `attention.list`, `attention.ackUnread`).
+    pub async fn call_rpc(&self, method: &str, params: Value) -> Result<Value> {
+        self.active_session()
+            .await?
+            .rpc_call(method, params, std::time::Duration::from_secs(15))
             .await
     }
 

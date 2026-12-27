@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bslab.dshmuscle.Link
 import com.bslab.dshmuscle.UiState
 import uniffi.dsh_ffi.FfiHostSummary
 
@@ -51,8 +52,22 @@ fun HostsScreen(
     val onlineCount = state.hosts.count { it.online }
     val totalCount = state.hosts.size
     val activeHostId = state.host?.deviceId
-    val runningCount = state.sessions.count { it.running }
-    val pendingApprovalCount = state.requests.size
+    val isLinkOnline = state.link == Link.Online
+    val liveRunningCount = state.sessions.count { it.running }
+    val livePendingCount = state.requests.size
+    val totalRunningCount = state.hosts.sumOf { host ->
+        if (!host.online) 0
+        else if (host.deviceId == activeHostId && isLinkOnline) liveRunningCount
+        else host.attentionDigest?.runningSessions?.toInt() ?: 0
+    }
+    val totalPendingCount = state.hosts.sumOf { host ->
+        if (!host.online) 0
+        else if (host.deviceId == activeHostId && isLinkOnline) livePendingCount
+        else {
+            val d = host.attentionDigest
+            (d?.pendingApprovals?.toInt() ?: 0) + (d?.pendingQuestions?.toInt() ?: 0)
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         TopBar(
@@ -129,17 +144,37 @@ fun HostsScreen(
                     onlineCount = onlineCount,
                     totalCount = totalCount,
                     activeHostName = state.host?.name,
-                    runningCount = runningCount,
-                    pendingApprovalCount = pendingApprovalCount,
+                    runningCount = totalRunningCount,
+                    pendingApprovalCount = totalPendingCount,
                 )
             }
             items(state.hosts, key = { it.deviceId }) { host ->
                 val isActive = host.deviceId == activeHostId
+                val isConnected = isActive && isLinkOnline
+                val digest = host.attentionDigest
                 HostCard(
                     host = host,
                     isActive = isActive,
-                    runningCount = if (isActive) runningCount else 0,
-                    pendingApprovalCount = if (isActive) pendingApprovalCount else 0,
+                    isConnected = isConnected,
+                    runningCount = when {
+                        isConnected -> liveRunningCount
+                        host.online -> digest?.runningSessions?.toInt() ?: 0
+                        else -> 0
+                    },
+                    pendingApprovalCount = when {
+                        isConnected -> livePendingCount
+                        host.online -> digest?.pendingApprovals?.toInt() ?: 0
+                        else -> 0
+                    },
+                    pendingQuestionCount = when {
+                        isConnected -> 0
+                        host.online -> digest?.pendingQuestions?.toInt() ?: 0
+                        else -> 0
+                    },
+                    completedUnreadCount = when {
+                        !host.online -> 0
+                        else -> digest?.completedUnread?.toInt() ?: 0
+                    },
                     clickable = host.online && !state.busy,
                     onClick = { onPick(host) },
                 )
@@ -232,8 +267,11 @@ private fun OverviewStat(
 private fun HostCard(
     host: FfiHostSummary,
     isActive: Boolean,
+    isConnected: Boolean,
     runningCount: Int,
     pendingApprovalCount: Int,
+    pendingQuestionCount: Int = 0,
+    completedUnreadCount: Int = 0,
     clickable: Boolean,
     onClick: () -> Unit,
 ) {
@@ -271,19 +309,29 @@ private fun HostCard(
                 }
             }
 
-            if (isActive || runningCount > 0 || pendingApprovalCount > 0) {
+            if (isActive || runningCount > 0 || pendingApprovalCount > 0 || pendingQuestionCount > 0 || completedUnreadCount > 0) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (isActive) {
-                        StatusCapsule("上次连接", p.accent, p.accent.copy(alpha = 0.14f))
+                        StatusCapsule(
+                            if (isConnected) "当前连接" else "上次连接",
+                            p.accent,
+                            p.accent.copy(alpha = 0.14f),
+                        )
                     }
                     if (runningCount > 0) {
                         StatusCapsule("运行中 $runningCount", p.mint, p.mint.copy(alpha = 0.14f))
                     }
                     if (pendingApprovalCount > 0) {
                         StatusCapsule("待审批 $pendingApprovalCount", p.danger, p.danger.copy(alpha = 0.14f))
+                    }
+                    if (pendingQuestionCount > 0) {
+                        StatusCapsule("待提问 $pendingQuestionCount", p.amber, p.amber.copy(alpha = 0.14f))
+                    }
+                    if (completedUnreadCount > 0) {
+                        StatusCapsule("新完成 $completedUnreadCount", p.accent, p.accent.copy(alpha = 0.14f))
                     }
                 }
             }

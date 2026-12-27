@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dsh_core::{
-    DEFAULT_PRIMARY_RELAY, DEFAULT_STANDBY_RELAY, DshError, PocketClient, StoredCredentials,
+    AttentionDigest, DEFAULT_PRIMARY_RELAY, DEFAULT_STANDBY_RELAY, DshError, PocketClient,
+    StoredCredentials,
 };
 use dsh_core::relay::{DISCONNECTED_EVENT, LAGGED_EVENT};
 use serde_json::Value;
@@ -42,6 +43,33 @@ pub struct RelayPreset {
     pub url: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiAttentionDigest {
+    pub revision: u64,
+    pub pending_approvals: u32,
+    pub pending_questions: u32,
+    pub running_sessions: u32,
+    pub completed_unread: u32,
+    pub urgent_kind: Option<String>,
+    pub urgency: String,
+    pub attention_token: Option<String>,
+    pub updated_at: u64,
+}
+
+fn map_attention_digest(d: Option<AttentionDigest>) -> Option<FfiAttentionDigest> {
+    d.map(|digest| FfiAttentionDigest {
+        revision: digest.revision,
+        pending_approvals: digest.pending_approvals,
+        pending_questions: digest.pending_questions,
+        running_sessions: digest.running_sessions,
+        completed_unread: digest.completed_unread,
+        urgent_kind: digest.urgent_kind,
+        urgency: digest.urgency,
+        attention_token: digest.attention_token,
+        updated_at: digest.updated_at,
+    })
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiHostSummary {
     pub device_id: String,
@@ -50,6 +78,7 @@ pub struct FfiHostSummary {
     pub online: bool,
     pub harness_version: Option<String>,
     pub fingerprint: Option<String>,
+    pub attention_digest: Option<FfiAttentionDigest>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -174,6 +203,7 @@ impl PocketBridge {
                 online: h.online,
                 harness_version: h.harness_version,
                 fingerprint: h.fingerprint,
+                attention_digest: map_attention_digest(h.attention_digest),
             })
             .collect())
     }
@@ -187,6 +217,7 @@ impl PocketBridge {
             online: h.online,
             harness_version: h.harness_version,
             fingerprint: h.fingerprint,
+            attention_digest: map_attention_digest(h.attention_digest),
         })
     }
 
@@ -267,6 +298,24 @@ impl PocketBridge {
             detail: e.to_string(),
         })?;
         let res = self.rt.block_on(self.client.call_endpoint(&endpoint, args))?;
+        serde_json::to_string(&res).map_err(|e| PocketError::Failure {
+            code: "SERIALIZE_ERROR".into(),
+            detail: e.to_string(),
+        })
+    }
+
+    /// Calls a top-level encrypted Noise RPC method (`attention.resolveToken`, `attention.list`, `attention.ackUnread`, etc.).
+    pub fn call_rpc_json(
+        &self,
+        method: String,
+        params_json: String,
+    ) -> Result<String, PocketError> {
+        let params: Value =
+            serde_json::from_str(&params_json).map_err(|e| PocketError::Failure {
+                code: "INVALID_ARGS_JSON".into(),
+                detail: e.to_string(),
+            })?;
+        let res = self.rt.block_on(self.client.call_rpc(&method, params))?;
         serde_json::to_string(&res).map_err(|e| PocketError::Failure {
             code: "SERIALIZE_ERROR".into(),
             detail: e.to_string(),
