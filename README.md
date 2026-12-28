@@ -11,8 +11,8 @@
 
 <sub><em>原仓库 <code>dsh-muscle-go</code> 已统一更名为 <code>dsh-muscle-go-bslab</code>（BSLab 系列）；旧链接自动 301 跳转，底层包名 <code>com.bslab.dshmuscle</code> 不变，已装手机可直接覆盖升级。</em></sub>
 
-<h3>6.7 MB 纯原生安卓客户端，干翻 250 MB 跨端重壳——电脑副屏直控、悬浮球 AI 控手机、开车盲操语音简报，加平板手写笔批注与蓝牙遥控，全套工作台装进口袋。</h3>
-<p>安装包仅 <strong>6.8 MB</strong>，零跨端重壳、冷启 300ms 秒开。<strong>v2.2.3 升级</strong>带来<strong>多电脑跨机任务完成与审批提醒（手机停留在 A 电脑时，B 电脑完成任务、失败、待审批或提问仍能前后台弹窗提醒，点开一键切机直达会话）</strong>与<strong>多机总控实时运行中/待审批/新完成角标</strong>；延续 v2.2.2 工作区全入口底部面板、免重启双端置顶同步与 v2.2.1 手写笔批注、蓝牙遥控能力。免费开源、端到端加密、零遥测。</p>
+<h3>在安卓手机和平板上接收任务提醒、处理审批、操控电脑和批注文件。</h3>
+<p><strong>v2.3.1</strong> 新增「深海」主题，输入框里就能查看当前模型的剩余额度。其他电脑有任务完成或等待审批时，点提醒即可打开对应会话。</p>
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
@@ -31,7 +31,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v2.2.3)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK v2.2.3" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v2.3.1)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK v2.3.1" />
   </a>
   &nbsp;
   <a href="deploy/README.md">
@@ -43,7 +43,13 @@
 
 ---
 
-## v2.2.3 最新进化
+## v2.3.1 更新
+
+- 点通道名即可切换模型来源。思考强度随屏幕宽度换行，放大字号也能看清各档名称。
+- 自动置顶的会话在任务结束并查看后回到原项目。手动置顶、待审批和待回答的会话继续保留。
+- 在对话里看着任务完成时，进度圈变成对勾并轻震一下。切回应用时不会补震。
+
+## v2.2.3 升级回顾
 
 - **🔔 多电脑跨机任务完成与审批提醒**：接入中继零明文 `attention.signal.v1` 多机摘要监听，同时连着家里电脑与公司电脑时，即使当前停留在 A 电脑，B 电脑的任务完成、失败、待审批或提问也能及时触发提醒——后台/锁屏弹高优系统通知（带电脑名且按主机独立分组），前台弹带提示音的顶部悬浮横幅，内置首次基线静默、幂等去重与低功耗自适应巡检，并可在设置页一键开关。
 - **🚀 点击一键切机直达会话**：点击跨机系统通知或前台横幅「切换查看」后，自动核验已信任指纹并切换连接至目标电脑，经加密通道解析定位到刚完成或待处理的会话，同时自动清理对应提醒。

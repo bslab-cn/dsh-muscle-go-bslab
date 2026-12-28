@@ -11,8 +11,8 @@
 
 <sub><em>Formerly <code>dsh-muscle-go</code>, renamed to <code>dsh-muscle-go-bslab</code> to align with the BSLab <code>-bslab</code> suite. Old links redirect automatically, and Android package ID <code>com.bslab.dshmuscle</code> stays unchanged for seamless in-place upgrades.</em></sub>
 
-<h3>6.7 MB pure native Android client vs 250 MB heavy shells — live Mac secondary screen, floating-orb vision phone control, hands-free driving cockpit, plus stylus annotation &amp; Bluetooth remote tablet workbench.</h3>
-<p>Just <strong>6.8 MB APK</strong>, ~300ms cold start, zero cross-platform bloat. <strong>v2.2.3</strong> adds <strong>multi-host cross-computer task completion &amp; approval alerts (stay on Computer A while receiving foreground banner or background heads-up notifications from Computer B, with one-tap host switching straight into the target session)</strong> and <strong>live per-host status badges in the Multi-Host dashboard</strong>, building on v2.2.2 Workspace Action Sheet, restart-free pin sync, and v2.2.1 stylus annotation &amp; Bluetooth remote control. Free, open source, end-to-end encrypted, zero telemetry.</p>
+<h3>Control your computer, review approvals and annotate files from an Android phone or tablet.</h3>
+<p><strong>v2.3.1</strong> introduces the Deep Sea theme and shows remaining model quota in the message composer. Tap an alert from another computer to open that conversation.</p>
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
@@ -31,7 +31,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v2.2.3)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK v2.2.3" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v2.3.1)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK v2.3.1" />
   </a>
   &nbsp;
   <a href="deploy/README.md">
@@ -43,7 +43,13 @@
 
 ---
 
-## What's New in v2.2.3
+## What's New in v2.3.1
+
+- Switch providers from a menu. Reasoning levels wrap onto multiple lines on narrow screens.
+- Completed conversations return to their projects once viewed. Manual pins and pending approvals or questions stay visible.
+- A check mark and a brief vibration signal completion while you watch a task. Returning to the app won't replay the vibration.
+
+## Highlights from v2.2.3
 
 - **🔔 Cross-Host Task Completion & Approval Alerts**: Integrates the zero-plaintext `attention.signal.v1` digest protocol so that when connected to multiple computers (e.g., home & office), completions, failures, approvals, and questions on Computer B still alert you while viewing Computer A — high-priority heads-up notifications when backgrounded/locked (per-host grouped with host name), and a non-intrusive top alert banner with sound cue when in the foreground, backed by first-seen baseline suppression, deduplication, adaptive low-power polling, and a Settings toggle.
 - **🚀 One-Tap Host Switch to Target Session**: Tapping a cross-host notification or foreground banner automatically verifies the trusted fingerprint, switches to the target computer, resolves the exact session via encrypted `attention.resolveToken` / `attention.list`, and clears handled alerts.
