@@ -218,7 +218,20 @@ class PocketRepository(context: Context) {
         plain.edit().putString(KEY_THEME, mode).apply()
     }
 
-    fun themePreset(): String = plain.getString(KEY_THEME_PRESET, "mist") ?: "mist"
+    /**
+     * The default look moved from "mist" to "sea". Phones still on the old default follow once;
+     * every other choice, and picking "mist" again later, is left alone.
+     */
+    fun themePreset(): String {
+        val stored = plain.getString(KEY_THEME_PRESET, null)
+        if (!plain.getBoolean(KEY_SEA_DEFAULT_APPLIED, false)) {
+            plain.edit().putBoolean(KEY_SEA_DEFAULT_APPLIED, true)
+                .apply { if (stored == "mist") remove(KEY_THEME_PRESET) }
+                .apply()
+            return if (stored == null || stored == "mist") "sea" else stored
+        }
+        return stored ?: "sea"
+    }
 
     fun setThemePreset(preset: String) {
         plain.edit().putString(KEY_THEME_PRESET, preset).apply()
@@ -310,7 +323,8 @@ class PocketRepository(context: Context) {
         plain.edit().putBoolean(KEY_AUTO_VOICE_BRIEF, enabled).apply()
     }
 
-    fun lockScreenDirectWakeEnabled(): Boolean = plain.getBoolean(KEY_LOCK_SCREEN_DIRECT_WAKE, true)
+    /** Off unless switched on by hand: it shows chats above the lock screen without the PIN. */
+    fun lockScreenDirectWakeEnabled(): Boolean = plain.getBoolean(KEY_LOCK_SCREEN_DIRECT_WAKE, false)
 
     fun setLockScreenDirectWakeEnabled(enabled: Boolean) {
         plain.edit().putBoolean(KEY_LOCK_SCREEN_DIRECT_WAKE, enabled).apply()
@@ -467,13 +481,14 @@ class PocketRepository(context: Context) {
         }
     }
 
-    private companion object {
+    internal companion object {
         const val KEY_CREDS = "credentials"
         const val KEY_SERVER = "server"
         const val PLACEHOLDER_SERVER = "https://relay.example.com"
         const val KEY_LAST_HOST = "last_host"
         const val KEY_THEME = "theme_mode"
         const val KEY_THEME_PRESET = "theme_preset"
+        const val KEY_SEA_DEFAULT_APPLIED = "sea_default_applied"
         const val KEY_CUSTOM_THEME = "custom_theme_id"
         const val KEY_FONT_SCALE = "font_scale"
         const val KEY_SESSION_VIEW_MODE = "session_view_mode"

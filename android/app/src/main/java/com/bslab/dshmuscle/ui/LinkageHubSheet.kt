@@ -1,10 +1,6 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package com.bslab.dshmuscle.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,27 +9,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,20 +31,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bslab.dshmuscle.AppViewModel
 import com.bslab.dshmuscle.UiState
 import com.bslab.dshmuscle.data.BgJob
 import com.bslab.dshmuscle.data.GoalInfo
+import com.bslab.dshmuscle.data.HostTime
 import com.bslab.dshmuscle.data.McpServerItem
 import com.bslab.dshmuscle.data.ScheduleItem
 import com.bslab.dshmuscle.data.ScheduleRunRecord
 
 private enum class HubTab(val label: String) {
     Schedules("定时任务"),
-    Jobs("后台作业"),
-    Mcp("MCP"),
+    Jobs("后台任务"),
+    Mcp("外接工具"),
 }
 
 /**
@@ -83,109 +73,61 @@ fun LinkageHubSheet(
     var deletingSchedule by remember { mutableStateOf<ScheduleItem?>(null) }
     var historySchedule by remember { mutableStateOf<ScheduleItem?>(null) }
 
-    ModalBottomSheet(
-        onDismissRequest = vm::closeLinkageHub,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        sheetMaxWidth = LocalWindowLayout.current.sheetMaxWidthDp?.dp ?: BottomSheetDefaults.SheetMaxWidth,
-        containerColor = p.card,
-        contentColor = p.text,
+    var killingJob by remember { mutableStateOf<BgJob?>(null) }
+
+    Sheet(
+        onDismiss = vm::closeLinkageHub,
+        title = "电脑联动",
+        headerAction = { IconBtn(Icons.refresh, "刷新", { vm.refreshLinkage() }, tint = p.text2, iconSize = 18.dp) },
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.78f)
-                .navigationBarsPadding(),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.bolt, null, tint = p.accent, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("电脑联动", style = MaterialTheme.typography.titleMedium, color = p.text, modifier = Modifier.weight(1f))
-                if (state.hostCapabilities.hasHostOps) {
-                    ActionPill("电脑维护", p.accent) {
-                        vm.closeLinkageHub()
-                        vm.openHostOps()
-                    }
-                    Spacer(Modifier.width(4.dp))
-                }
-                if (state.chat != null && onCreateGoal != null) {
-                    ActionPill("+ 新建目标", p.mint) { showCreateGoal = true }
-                    Spacer(Modifier.width(4.dp))
-                }
-                IconButton(onClick = { vm.refreshLinkage() }) {
-                    Icon(Icons.refresh, "刷新", tint = p.muted, modifier = Modifier.size(18.dp))
+        Column(Modifier.padding(horizontal = 16.dp).heightIn(min = 320.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (state.chat != null) {
+                if (goal != null) {
+                    GoalStrip(goal, vm::goalAction, onEdit = if (onEditGoal != null) ({ editingGoal = goal }) else null)
+                } else if (onCreateGoal != null) {
+                    SoftButton("给这个会话定个目标，让它一直做到完成", { showCreateGoal = true }, Modifier.fillMaxWidth(), icon = Icons.flag, height = 48.dp)
                 }
             }
-
-            if (goal != null) {
-                GoalStrip(
-                    goal = goal,
-                    onAction = vm::goalAction,
-                    onEdit = if (onEditGoal != null) { { editingGoal = goal } } else null,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                )
-            }
-
             SegmentedBar(
                 items = HubTab.entries,
                 selected = tab,
                 label = {
-                    when (it) {
-                        HubTab.Schedules -> "${it.label} (${state.schedules.size})"
-                        HubTab.Jobs -> "${it.label} (${jobs.size})"
-                        HubTab.Mcp -> "${it.label} (${state.mcpServers.size})"
+                    val n = when (it) {
+                        HubTab.Schedules -> state.schedules.size
+                        HubTab.Jobs -> jobs.size
+                        HubTab.Mcp -> state.mcpServers.size
                     }
+                    if (n > 0) "${it.label} $n" else it.label
                 },
                 onSelect = { tab = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth(),
             )
-
-            if (state.linkageBusy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = p.card)
-            else HorizontalDivider(color = p.stroke)
-
-            LazyColumn(
-                Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                when (tab) {
-                    HubTab.Schedules -> {
-                        if (state.schedules.isEmpty()) {
-                            item { EmptyHint("暂无定时任务", "", Modifier.fillMaxWidth()) }
-                        } else {
-                            items(state.schedules, key = { it.id }) { s ->
-                                ScheduleRow(
-                                    item = s,
-                                    onRun = { vm.runScheduleNow(s.id) },
-                                    onEdit = if (onEditSchedule != null) { { editingSchedule = s } } else null,
-                                    onHistory = if (onLoadScheduleHistory != null) { { historySchedule = s } } else null,
-                                    onDelete = if (onDeleteSchedule != null) { { deletingSchedule = s } } else null,
-                                )
-                            }
-                        }
-                    }
-                    HubTab.Jobs -> {
-                        if (state.chat == null) {
-                            item { EmptyHint("先打开一个会话", "", Modifier.fillMaxWidth()) }
-                        } else if (jobs.isEmpty()) {
-                            item { EmptyHint("暂无后台作业", "", Modifier.fillMaxWidth()) }
-                        } else {
-                            items(jobs, key = { it.jobId }) { j ->
-                                JobRow(j) { vm.killBgJob(j.jobId) }
-                            }
-                        }
-                    }
-                    HubTab.Mcp -> {
-                        if (state.mcpServers.isEmpty()) {
-                            item { EmptyHint("暂无 MCP 服务", "", Modifier.fillMaxWidth()) }
-                        } else {
-                            items(state.mcpServers, key = { it.name }) { m ->
-                                McpRow(m) { vm.restartMcp(m.name) }
-                            }
-                        }
+            Box(Modifier.fillMaxWidth().height(2.dp)) {
+                if (state.linkageBusy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = Color.Transparent)
+            }
+            when (tab) {
+                HubTab.Schedules -> if (state.schedules.isEmpty()) Nothing("还没有定时任务。可以直接对电脑说：每天早上九点汇总昨天的邮件。") else {
+                    state.schedules.forEach { s ->
+                        ScheduleRow(
+                            item = s,
+                            onRun = { vm.runScheduleNow(s.id) },
+                            onEdit = if (onEditSchedule != null) ({ editingSchedule = s }) else null,
+                            onHistory = if (onLoadScheduleHistory != null) ({ historySchedule = s }) else null,
+                            onDelete = if (onDeleteSchedule != null) ({ deletingSchedule = s }) else null,
+                        )
                     }
                 }
+                HubTab.Jobs -> when {
+                    state.chat == null -> Nothing("先打开一个会话，才能看到它的后台任务。")
+                    jobs.isEmpty() -> Nothing("这个会话没有后台任务。")
+                    else -> jobs.forEach { j -> JobRow(j) { killingJob = j } }
+                }
+                HubTab.Mcp -> if (state.mcpServers.isEmpty()) Nothing("电脑上还没有外接工具（MCP）。") else {
+                    state.mcpServers.forEach { m -> McpRow(m) { vm.restartMcp(m.name) } }
+                }
+            }
+            if (state.hostCapabilities.hasHostOps) {
+                TextAction("电脑更新与重启", { vm.closeLinkageHub(); vm.openHostOps() }, color = p.text2, icon = Icons.computer)
             }
         }
     }
@@ -233,21 +175,7 @@ fun LinkageHubSheet(
 
     deletingSchedule?.let { s ->
         if (onDeleteSchedule != null) {
-            AlertDialog(
-                onDismissRequest = { deletingSchedule = null },
-                containerColor = p.cardHigh,
-                title = { Text("删除定时任务", color = p.text) },
-                text = { Text("确定删除「${s.title}」吗？此操作无法撤销。", color = p.muted) },
-                confirmButton = {
-                    TextButton(onClick = {
-                        deletingSchedule = null
-                        onDeleteSchedule(s.id)
-                    }) { Text("删除", color = p.danger) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { deletingSchedule = null }) { Text("取消", color = p.muted) }
-                },
-            )
+            ConfirmDialog("删除这个定时任务？", "「${s.title}」删除后不能恢复。", "删除", danger = true, onConfirm = { onDeleteSchedule(s.id) }) { deletingSchedule = null }
         }
     }
 
@@ -260,8 +188,18 @@ fun LinkageHubSheet(
             )
         }
     }
+
+    killingJob?.let { j ->
+        ConfirmDialog("结束这个后台任务？", j.command, "结束", danger = true, onConfirm = { vm.killBgJob(j.jobId) }) { killingJob = null }
+    }
 }
 
+@Composable
+private fun Nothing(text: String) {
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = LocalPalette.current.muted, modifier = Modifier.padding(horizontal = 4.dp, vertical = 14.dp))
+}
+
+/** The standing goal of a conversation: what it is, how far along, and one obvious action. */
 @Composable
 fun GoalStrip(
     goal: GoalInfo,
@@ -270,52 +208,55 @@ fun GoalStrip(
     onEdit: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
-    val shape = RoundedCornerShape(12.dp)
-    val accent = when (goal.phase) {
-        "active" -> p.mint
-        "paused", "blocked" -> p.amber
-        else -> p.accent
-    }
-    Column(
-        modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(p.cardHigh)
-            .border(1.dp, accent.copy(alpha = 0.45f), shape)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    val running = goal.phase == "active" && goal.activation == "armed"
+    var finishing by remember(goal.id) { mutableStateOf(false) }
+    Row(
+        modifier.fillMaxWidth().panel(Radius.medium, p.cardHigh).padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.flag, null, tint = accent, modifier = Modifier.size(15.dp))
-            Spacer(Modifier.width(6.dp))
+        Icon(Icons.flag, null, tint = if (goal.phase == "blocked") p.amber else p.accent, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(goal.objective.ifBlank { "会话目标" }, style = MaterialTheme.typography.bodyMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val rounds = if (goal.maxRounds > 0) "第 ${goal.roundsStarted}/${goal.maxRounds} 轮" else "第 ${goal.roundsStarted} 轮"
             Text(
-                goal.objective.ifBlank { "会话目标" },
-                style = MaterialTheme.typography.bodyMedium,
-                color = p.text,
-                maxLines = 1,
+                goal.blockedMessage?.takeIf { goal.phase == "blocked" } ?: "${goal.phaseLabel} · $rounds",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (goal.phase == "blocked") p.amber else p.text2,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
             )
-            val roundText = if (goal.maxRounds > 0) "${goal.roundsStarted}/${goal.maxRounds}" else "${goal.roundsStarted}"
-            Text("${goal.phaseLabel} · $roundText", style = MaterialTheme.typography.labelMedium, color = accent)
         }
-        goal.blockedMessage?.let {
-            Text(it, style = MaterialTheme.typography.labelMedium, color = p.amber, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (onEdit != null) IconBtn(Icons.edit, "编辑目标", onEdit, tint = p.text2, size = 38.dp, iconSize = 16.dp)
+        if (goal.phase != "complete") {
+            IconBtn(Icons.check, "标为完成", { finishing = true }, tint = p.text2, size = 38.dp, iconSize = 18.dp)
+            TextAction(if (running) "暂停" else "继续", { onAction(if (running) "pause" else "resume") })
         }
-        if (goal.phase != "complete" || onEdit != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (goal.phase != "complete") {
-                    if (goal.phase == "active" && goal.activation == "armed") {
-                        ActionPill("暂停", p.amber) { onAction("pause") }
-                    } else {
-                        ActionPill("继续", p.mint) { onAction("resume") }
-                    }
-                    ActionPill("完成", p.accent) { onAction("complete") }
-                }
-                if (onEdit != null) {
-                    ActionPill("编辑", p.muted, onEdit)
-                }
-            }
+    }
+    if (finishing) {
+        ConfirmDialog("把目标标为完成？", "电脑不会再自动接着做「${goal.objective.take(40)}」。", "完成", onConfirm = { onAction("complete") }) { finishing = false }
+    }
+}
+
+@Composable
+private fun Item(title: String, meta: String, dot: Color, pulse: Boolean = false, mono: Boolean = false, metaColor: Color = LocalPalette.current.text2, actions: @Composable () -> Unit) {
+    val p = LocalPalette.current
+    Column(Modifier.fillMaxWidth().clip(Radius.medium).background(p.cardHigh).padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Dot(dot, pulse = pulse, size = 7)
+            Spacer(Modifier.width(9.dp))
+            Text(
+                title,
+                style = if (mono) MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono) else MaterialTheme.typography.titleSmall,
+                color = p.text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+            )
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(meta, style = MaterialTheme.typography.bodySmall, color = metaColor, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            actions()
         }
     }
 }
@@ -329,33 +270,42 @@ private fun ScheduleRow(
     onDelete: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(p.cardHigh.copy(alpha = 0.65f))
-            .border(1.dp, p.stroke, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Dot(if (item.active) p.mint else p.muted, size = 7)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(item.title, style = MaterialTheme.typography.bodyMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val sub = listOfNotNull(item.kind.ifEmpty { null }, item.nextRunAt?.take(16)?.replace('T', ' ')).joinToString(" · ")
-                if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 1)
-            }
-            Spacer(Modifier.width(8.dp))
-            ActionPill("立即跑", p.accent, onRun)
-        }
-        if (onEdit != null || onHistory != null || onDelete != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (onEdit != null) ActionPill("编辑", p.muted, onEdit)
-                if (onHistory != null) ActionPill("历史", p.accent, onHistory)
-                if (onDelete != null) ActionPill("删除", p.danger, onDelete)
+    var menu by remember(item.id) { mutableStateOf(false) }
+    val meta = if (item.active) {
+        listOfNotNull(
+            HostTime.scheduleKindLabel(item.kind).ifEmpty { null },
+            item.nextRunAt?.let { "下次 ${HostTime.friendlyOrRaw(it)}" },
+        ).joinToString(" · ").ifEmpty { "已启用" }
+    } else "已停用"
+    Item(item.title, meta, if (item.active) p.mint else p.muted) {
+        TextAction("现在跑", onRun)
+        Box {
+            IconBtn(Icons.moreH, "更多操作", { menu = true }, tint = p.text2, size = 38.dp, iconSize = 18.dp)
+            AppMenu(menu, { menu = false }) {
+                if (onHistory != null) MenuRow(Icons.history, "跑过的记录") { menu = false; onHistory() }
+                if (onEdit != null) MenuRow(Icons.edit, "编辑") { menu = false; onEdit() }
+                if (onDelete != null) MenuRow(Icons.delete, "删除", danger = true) { menu = false; onDelete() }
             }
         }
+    }
+}
+
+@Composable
+private fun JobRow(job: BgJob, onKill: () -> Unit) {
+    val p = LocalPalette.current
+    val meta = if (job.running) "运行中" else "已结束" + (job.exitCode?.takeIf { it != 0 }?.let { "，返回 $it" } ?: "")
+    Item(job.command, meta, if (job.running) p.mint else p.muted, pulse = job.running, mono = true) {
+        if (job.running) TextAction("结束", onKill, color = p.danger) else Spacer(Modifier.height(38.dp))
+    }
+}
+
+@Composable
+private fun McpRow(mcp: McpServerItem, onRestart: () -> Unit) {
+    val p = LocalPalette.current
+    val failed = mcp.state == "failed" || mcp.state == "error"
+    val meta = listOfNotNull(mcp.stateLabel, mcp.toolCount?.let { "$it 个工具" }, mcp.lastError?.take(80)).joinToString(" · ")
+    Item(mcp.name, meta, if (mcp.connected) p.mint else if (failed) p.danger else p.amber, metaColor = if (failed) p.danger else p.text2) {
+        TextAction("重启", onRestart)
     }
 }
 
@@ -372,8 +322,9 @@ private fun GoalEditDialog(
     var maxRoundsText by remember { mutableStateOf(initialMaxRounds) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = p.cardHigh,
-        title = { Text(title, color = p.text) },
+        containerColor = p.card,
+        shape = Radius.large,
+        title = { Text(title, style = MaterialTheme.typography.titleLarge, color = p.text) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -383,13 +334,15 @@ private fun GoalEditDialog(
                     singleLine = false,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth(),
+                    shape = Radius.small,
                 )
                 OutlinedTextField(
                     value = maxRoundsText,
                     onValueChange = { s -> maxRoundsText = s.filter { it.isDigit() } },
-                    label = { Text("最大轮次（留空不限）") },
+                    label = { Text("最多跑几轮（不填就不限）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
+                    shape = Radius.small,
                 )
             }
         },
@@ -416,8 +369,9 @@ private fun ScheduleEditDialog(
     var enabled by remember(item.id) { mutableStateOf(item.active) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = p.cardHigh,
-        title = { Text("编辑定时任务", color = p.text) },
+        containerColor = p.card,
+        shape = Radius.large,
+        title = { Text("编辑定时任务", style = MaterialTheme.typography.titleLarge, color = p.text) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -426,6 +380,7 @@ private fun ScheduleEditDialog(
                     label = { Text("任务名称") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
+                    shape = Radius.small,
                 )
                 Row(
                     Modifier.fillMaxWidth(),
@@ -433,7 +388,7 @@ private fun ScheduleEditDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text("启用该任务", style = MaterialTheme.typography.bodyMedium, color = p.text)
-                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                    AppSwitch(enabled, { enabled = it })
                 }
             }
         },
@@ -469,13 +424,14 @@ private fun ScheduleHistoryDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = p.cardHigh,
-        title = { Text("执行历史 · ${item.title}", color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        containerColor = p.card,
+        shape = Radius.large,
+        title = { Text("「${item.title}」跑过的记录", style = MaterialTheme.typography.titleLarge, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
             when {
                 loading -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = p.accent, trackColor = p.card)
                 error != null -> Text(error.orEmpty(), color = p.danger, style = MaterialTheme.typography.bodyMedium)
-                records.isEmpty() -> Text("暂无执行记录", color = p.muted, style = MaterialTheme.typography.bodyMedium)
+                records.isEmpty() -> Text("还没有跑过", color = p.muted, style = MaterialTheme.typography.bodyMedium)
                 else -> LazyColumn(
                     Modifier.fillMaxWidth().fillMaxHeight(0.45f),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -484,9 +440,8 @@ private fun ScheduleHistoryDialog(
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(p.card)
-                                .border(1.dp, p.stroke, RoundedCornerShape(10.dp))
+                                .clip(Radius.small)
+                                .background(p.cardHigh)
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
@@ -496,7 +451,7 @@ private fun ScheduleHistoryDialog(
                                 Text(r.status, style = MaterialTheme.typography.labelMedium, color = if (r.ok) p.mint else p.danger)
                                 Spacer(Modifier.weight(1f))
                                 r.startedAt?.let {
-                                    Text(it.take(16).replace('T', ' '), style = MaterialTheme.typography.labelMedium, color = p.muted)
+                                    Text(HostTime.friendlyOrRaw(it), style = MaterialTheme.typography.labelMedium, color = p.muted)
                                 }
                             }
                             (r.summary ?: r.error)?.takeIf { it.isNotBlank() }?.let {
@@ -513,75 +468,3 @@ private fun ScheduleHistoryDialog(
     )
 }
 
-@Composable
-private fun JobRow(job: BgJob, onKill: () -> Unit) {
-    val p = LocalPalette.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(p.cardHigh.copy(alpha = 0.65f))
-            .border(1.dp, p.stroke, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Dot(if (job.running) p.mint else p.muted, pulse = job.running, size = 7)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(job.command, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono), color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val st = if (job.running) "运行中" else "已结束" + (job.exitCode?.let { " ($it)" } ?: "")
-            Text(st, style = MaterialTheme.typography.labelMedium, color = p.muted)
-        }
-        if (job.running) {
-            Spacer(Modifier.width(8.dp))
-            ActionPill("终止", p.danger, onKill)
-        }
-    }
-}
-
-@Composable
-private fun McpRow(mcp: McpServerItem, onRestart: () -> Unit) {
-    val p = LocalPalette.current
-    val tint = when {
-        mcp.connected -> p.mint
-        mcp.state == "failed" || mcp.state == "error" -> p.danger
-        else -> p.amber
-    }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(p.cardHigh.copy(alpha = 0.65f))
-            .border(1.dp, p.stroke, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Dot(tint, size = 7)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(mcp.name, style = MaterialTheme.typography.bodyMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val meta = listOfNotNull(
-                mcp.stateLabel,
-                mcp.toolCount?.let { "$it 工具" },
-                mcp.lastError?.take(48),
-            ).joinToString(" · ")
-            Text(meta, style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Spacer(Modifier.width(8.dp))
-        ActionPill("重启", p.accent, onRestart)
-    }
-}
-
-@Composable
-internal fun ActionPill(label: String, color: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
-    Text(
-        label,
-        style = MaterialTheme.typography.labelMedium,
-        color = color,
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(color.copy(alpha = 0.14f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-    )
-}

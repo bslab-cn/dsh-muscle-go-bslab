@@ -276,4 +276,12 @@ class PhoneControlGuardTest {
             )
         }
     }
+
+    @Test
+    fun `confirmation says what will be pressed`() {
+        assertEquals("点击「确认转账」", PhoneControlGuard.describeStep("tap", " 确认转账 "))
+        assertEquals("点击屏幕上的一处", PhoneControlGuard.describeStep("tap", ""))
+        assertEquals("输入「888」", PhoneControlGuard.describeStep("input_text", "888"))
+        assertEquals("操作手机", PhoneControlGuard.describeStep("pinch", ""))
+    }
 }

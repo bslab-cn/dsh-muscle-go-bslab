@@ -162,6 +162,21 @@ object PhoneControlGuard {
         return allow()
     }
 
+    /** The step in the words of the person who has to allow it. */
+    fun describeStep(action: String, target: String): String {
+        val on = target.trim().takeIf { it.isNotEmpty() }?.let { "「$it」" }
+        return when (action) {
+            "tap", "click", "double_tap" -> "点击" + (on ?: "屏幕上的一处")
+            "long_press", "long_click" -> "长按" + (on ?: "屏幕上的一处")
+            "input", "type", "set_text", "input_text" -> if (on != null) "输入$on" else "输入文字"
+            "swipe", "scroll", "drag" -> "滑动屏幕"
+            "open_app", "launch", "launch_app" -> "打开应用" + on.orEmpty()
+            "close_app" -> "关闭应用" + on.orEmpty()
+            "back", "home", "recents", "navigate_home" -> "离开当前界面"
+            else -> if (on != null) "操作$on" else "操作手机"
+        }
+    }
+
     fun isPaymentPackage(pkg: String): Boolean {
         if (pkg.isBlank()) return false
         if (pkg in paymentPackages) return true

@@ -6,3 +6,4 @@
 
 - **ds-harness-remote**（MIT，`LICENSE-ds-harness-remote`）：中转控制帧、Noise IK 端到端加密握手与 DSHF 分片协议，遵循 MIT 协议公开规范实现。
 - **DSH Go**（AGPL-3.0）：会话事件与审批/提问等公开协议字段映射参照其公开协议规范实现，本项目同样完整遵循 GNU AGPL-3.0 开源协议。
+- **Lucide**（ISC）：界面线性图标的路径数据，来自 https://lucide.dev ，按 ISC 协议使用。

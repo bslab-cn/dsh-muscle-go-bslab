@@ -1,40 +1,23 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package com.bslab.dshmuscle.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,11 +29,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.bslab.dshmuscle.AppViewModel
 import com.bslab.dshmuscle.UiState
+import com.bslab.dshmuscle.data.HostTime
 import com.bslab.dshmuscle.data.ParsedQuotaPool
 import com.bslab.dshmuscle.data.QuotaPaceStatus
 import com.bslab.dshmuscle.data.QuotaPacing
@@ -63,170 +49,52 @@ import com.bslab.dshmuscle.data.parsePluginQuotas
 fun QuotaUsageSheet(state: UiState, vm: AppViewModel) {
     val p = LocalPalette.current
     val proj = state.chat?.projections
-    val parsedPools = remember(state.pluginQuotas, state.catalog) { parsePluginQuotas(state.pluginQuotas, state.catalog) }
+    val pools = remember(state.pluginQuotas, state.catalog) { parsePluginQuotas(state.pluginQuotas, state.catalog) }
     var showRaw by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(
-        onDismissRequest = vm::closeQuotas,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        sheetMaxWidth = LocalWindowLayout.current.sheetMaxWidthDp?.dp ?: BottomSheetDefaults.SheetMaxWidth,
-        containerColor = p.card,
-        contentColor = p.text,
+    Sheet(
+        onDismiss = vm::closeQuotas,
+        title = "额度与用量",
+        headerAction = { IconBtn(Icons.refresh, "刷新额度", { vm.refreshQuotas() }, tint = p.text2, iconSize = 18.dp) },
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.76f)
-                .navigationBarsPadding(),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.model, null, tint = p.accent, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("模型额度与用量", style = MaterialTheme.typography.titleMedium, color = p.text, modifier = Modifier.weight(1f))
-                IconButton(onClick = { vm.refreshQuotas() }) {
-                    Icon(Icons.refresh, "刷新", tint = p.muted, modifier = Modifier.size(18.dp))
-                }
-            }
-
-            if (state.quotasBusy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = p.card)
-            else HorizontalDivider(color = p.stroke)
-
-            Column(
-                Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                // 1. Current session context & tokens
-                if (proj != null) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(p.cardHigh)
-                            .border(1.dp, p.stroke, RoundedCornerShape(14.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+        Box(Modifier.fillMaxWidth().height(2.dp)) {
+            if (state.quotasBusy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = Color.Transparent)
+        }
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (proj != null) {
+                Block("这个会话") {
+                    proj.context?.let { ctx ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("当前会话上下文", style = MaterialTheme.typography.titleMedium, color = p.text, modifier = Modifier.weight(1f))
-                            Text(
-                                "压缩",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = p.accent,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(p.accent.copy(alpha = 0.14f))
-                                    .clickable {
-                                        vm.closeQuotas()
-                                        vm.compact()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
+                            Text("上下文已用", style = MaterialTheme.typography.bodyMedium, color = p.text, modifier = Modifier.weight(1f))
+                            Text("${formatTokens(ctx.used)} / ${formatTokens(ctx.window)}", style = MaterialTheme.typography.bodySmall, color = p.muted)
+                            Spacer(Modifier.width(10.dp))
+                            Text("${(ctx.fraction * 100).toInt()}%", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = if (ctx.fraction > 0.8f) p.amber else p.text)
                         }
-                        proj.context?.let { ctx ->
-                            val pct = (ctx.fraction * 100).toInt()
-                            val barColor = if (ctx.fraction > 0.8f) p.amber else p.accent
-                            LinearProgressIndicator(
-                                progress = { ctx.fraction },
-                                color = barColor,
-                                trackColor = p.stroke,
-                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                            )
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "${formatTokens(ctx.used)} / ${formatTokens(ctx.window)}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = Mono),
-                                    color = p.muted,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    "$pct%",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = Mono),
-                                    color = barColor,
-                                )
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            Text("输入 ${formatTokens(proj.inputTokens)}", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                            Text("输出 ${formatTokens(proj.outputTokens)}", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                        }
-                        proj.cacheHitPercent?.let { pct ->
-                            val cacheColor = when {
-                                pct >= 80 -> p.mint
-                                pct >= 40 -> p.amber
-                                else -> p.muted
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "缓存命中 $pct%",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = Mono),
-                                    color = cacheColor,
-                                )
-                                Text(
-                                    "命中 ${formatTokens(proj.cacheReadTokens)}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = Mono),
-                                    color = p.muted,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 2. Official subscription quotas (appAuth/usage)
-                if (state.subscriptionQuotas.isNotEmpty()) {
-                    Text("订阅额度", style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.padding(start = 2.dp, top = 2.dp))
-                    state.subscriptionQuotas.forEach { q -> SubscriptionQuotaCard(q) }
-                }
-
-                // 3. Structured pool quotas parsed from /omni & /agy
-                if (parsedPools.isNotEmpty()) {
-                    Text("号池剩余额度", style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.padding(start = 2.dp, top = 2.dp))
-                    parsedPools.forEach { pool -> PoolQuotaCard(pool) }
-                }
-
-                if (state.subscriptionQuotas.isEmpty() && parsedPools.isEmpty() && !state.quotasBusy) {
-                    EmptyHint("暂未读取到额度数据", "点右上角刷新重试", Modifier.fillMaxWidth())
-                }
-
-                // 4. Optional collapsed raw details (hidden by default so the screen stays clean)
-                if (state.pluginQuotas.isNotEmpty()) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { showRaw = !showRaw }
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            if (showRaw) "收起原始诊断信息" else "查看原始诊断信息",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.muted,
-                            modifier = Modifier.weight(1f),
+                        LinearProgressIndicator(
+                            progress = { ctx.fraction },
+                            color = if (ctx.fraction > 0.8f) p.amber else p.accent,
+                            trackColor = lerp(p.line, p.muted, 0.12f),
+                            gapSize = 0.dp,
+                            drawStopIndicator = {},
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
                         )
-                        Icon(if (showRaw) Icons.collapse else Icons.expand, null, tint = p.muted, modifier = Modifier.size(16.dp))
                     }
-                    AnimatedVisibility(showRaw) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            state.pluginQuotas.forEach { report ->
-                                Column(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(p.code)
-                                        .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(report.source, style = MaterialTheme.typography.labelMedium, color = p.accent)
-                                    Text(report.text, style = MaterialTheme.typography.labelMedium.copy(fontFamily = Mono), color = p.muted)
-                                }
-                            }
-                        }
+                    FactRow("输入", formatTokens(proj.inputTokens))
+                    FactRow("输出", formatTokens(proj.outputTokens))
+                    proj.cacheHitPercent?.let { FactRow("缓存命中", "$it%（${formatTokens(proj.cacheReadTokens)}）") }
+                    SoftButton("压缩上下文，腾出空间", { vm.closeQuotas(); vm.compact() }, Modifier.fillMaxWidth(), height = 44.dp, icon = Icons.compress)
+                }
+            }
+            state.subscriptionQuotas.forEach { SubscriptionBlock(it) }
+            pools.forEach { PoolBlock(it) }
+            if (state.subscriptionQuotas.isEmpty() && pools.isEmpty() && !state.quotasBusy) {
+                Text("还没有读到额度，点右上角刷新试试。", style = MaterialTheme.typography.bodyMedium, color = p.muted, modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp))
+            }
+            if (state.pluginQuotas.any { it.text.isNotBlank() }) {
+                TextAction(if (showRaw) "收起原始数据" else "查看原始数据", { showRaw = !showRaw }, color = p.text2)
+                AnimatedVisibility(showRaw) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        state.pluginQuotas.filter { it.text.isNotBlank() }.forEach { CodeBox(it.source, it.text) }
                     }
                 }
             }
@@ -235,65 +103,40 @@ fun QuotaUsageSheet(state: UiState, vm: AppViewModel) {
 }
 
 @Composable
-private fun PoolQuotaCard(pool: ParsedQuotaPool) {
+private fun Block(title: String, note: String? = null, content: @Composable () -> Unit) {
     val p = LocalPalette.current
     Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(p.cardHigh)
-            .border(1.dp, p.stroke, RoundedCornerShape(14.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                pool.name,
-                style = MaterialTheme.typography.titleMedium,
-                color = p.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                pool.resetHint ?: pool.group,
-                style = MaterialTheme.typography.labelMedium,
-                color = p.muted,
-                maxLines = 1,
-            )
-        }
-        pool.metrics.forEach { m ->
-            val effectiveReset = m.resetHint ?: pool.resetHint
-            val pacing = computeQuotaPacing(m.remainPercent, effectiveReset, m.windowMs ?: inferQuotaWindowMs(m.label))
-            QuotaBarRow(label = m.label, remainPercent = m.remainPercent, subtext = m.resetHint, pacing = pacing)
-        }
-    }
-}
-
-@Composable
-private fun SubscriptionQuotaCard(q: SubscriptionQuota) {
-    val p = LocalPalette.current
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(p.cardHigh)
-            .border(1.dp, p.stroke, RoundedCornerShape(14.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth().clip(Radius.medium).background(if (p.isDark) p.ink else p.ink).padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(q.label, style = MaterialTheme.typography.titleMedium, color = p.text, modifier = Modifier.weight(1f))
-            q.plan?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = p.accent) }
+            Text(title, style = MaterialTheme.typography.titleMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (!note.isNullOrBlank()) Text(note, style = MaterialTheme.typography.bodySmall, color = p.muted, maxLines = 1)
         }
+        content()
+    }
+}
+
+@Composable
+private fun PoolBlock(pool: ParsedQuotaPool) {
+    Block(pool.name, pool.resetHint?.let { HostTime.friendlyOrRaw(it) } ?: pool.group) {
+        pool.metrics.forEach { m ->
+            val pacing = computeQuotaPacing(m.remainPercent, m.resetHint ?: pool.resetHint, m.windowMs ?: inferQuotaWindowMs(m.label))
+            QuotaBarRow(label = m.label, remainPercent = m.remainPercent, subtext = m.resetHint?.let { HostTime.friendlyOrRaw(it) }, pacing = pacing)
+        }
+    }
+}
+
+@Composable
+private fun SubscriptionBlock(q: SubscriptionQuota) {
+    Block(q.label, q.plan) {
         q.windows.forEach { w ->
             val remain = (100.0 - w.usedPercent).coerceIn(0.0, 100.0).toInt()
-            val pacing = computeQuotaPacing(remain, w.resetAt, inferQuotaWindowMs(w.id))
             QuotaBarRow(
                 label = windowLabel(w.id),
                 remainPercent = remain,
-                subtext = w.resetAt?.take(16)?.replace('T', ' ')?.let { "重置 $it" },
-                pacing = pacing,
+                subtext = w.resetAt?.let { "${HostTime.friendlyOrRaw(it)} 重置" },
+                pacing = computeQuotaPacing(remain, w.resetAt, inferQuotaWindowMs(w.id)),
             )
         }
     }
@@ -307,10 +150,10 @@ private fun QuotaBarRow(
     pacing: QuotaPacing? = null,
 ) {
     val p = LocalPalette.current
-    val color = when {
-        remainPercent <= 15 -> p.danger
-        remainPercent <= 35 -> p.amber
-        else -> p.mint
+    val color = when (quotaLevel(remainPercent)) {
+        QuotaLevel.Critical -> p.danger
+        QuotaLevel.Low -> p.amber
+        QuotaLevel.Normal -> p.accent
     }
     val paceColor = when {
         remainPercent <= 5 -> p.danger
@@ -320,7 +163,7 @@ private fun QuotaBarRow(
     }
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.weight(1f))
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = p.text, modifier = Modifier.weight(1f))
             if (!subtext.isNullOrBlank()) {
                 Text(
                     subtext,
@@ -333,8 +176,9 @@ private fun QuotaBarRow(
             }
             Text(
                 "$remainPercent%",
-                style = MaterialTheme.typography.labelMedium.copy(fontFamily = Mono),
-                color = color,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (color == p.accent) p.text else color,
             )
         }
         val fillFraction = (remainPercent / 100f).coerceIn(0f, 1f)
@@ -347,6 +191,7 @@ private fun QuotaBarRow(
         ) {
             val trackWidth = maxWidth
             val tickColor = p.text.copy(alpha = 0.35f)
+            val trackColor = lerp(p.line, p.muted, 0.12f)
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -357,7 +202,7 @@ private fun QuotaBarRow(
                 val corner = CornerRadius(barHeight / 2f, barHeight / 2f)
                 // Track
                 drawRoundRect(
-                    color = p.stroke,
+                    color = trackColor,
                     topLeft = Offset(0f, barTop),
                     size = Size(size.width, barHeight),
                     cornerRadius = corner,
@@ -391,14 +236,14 @@ private fun QuotaBarRow(
                 val neckAndNeck = kotlin.math.abs(fillFraction - pacing.markerFraction) < 0.06f
                 Text(
                     text = "🐢",
-                    fontSize = 12.sp,
+                    fontSize = 13.fsp,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .offset(x = tortoiseX, y = 0.dp),
                 )
                 Text(
                     text = "🐇",
-                    fontSize = 12.sp,
+                    fontSize = 13.fsp,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .offset(x = rabbitX, y = if (neckAndNeck) (-2).dp else 0.dp),
@@ -409,14 +254,14 @@ private fun QuotaBarRow(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     pacing.raceLabel,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelMedium,
                     color = paceColor,
                     modifier = Modifier.weight(1f),
                 )
                 if (!pacing.etaHint.isNullOrBlank()) {
                     Text(
                         pacing.etaHint,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = if (pacing.etaHint.startsWith("预计撑")) p.amber else p.muted,
                     )
                 }

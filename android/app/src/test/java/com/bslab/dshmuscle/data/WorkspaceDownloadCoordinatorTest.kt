@@ -1,10 +1,12 @@
 package com.bslab.dshmuscle.data
 
 import com.bslab.dshmuscle.FileDownload
+import com.bslab.dshmuscle.PocketFailure
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -74,6 +76,169 @@ class WorkspaceDownloadCoordinatorTest {
             assertEquals(1, commandsFetched)
             assertTrue(result is WorkspaceDownloadCoordinator.LanDirectAttempt.Fallback)
             assertEquals("未检测到电脑端直连插件", (result as WorkspaceDownloadCoordinator.LanDirectAttempt.Fallback).reason)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pathMatcherHandlesUnixWindowsAndUncPaths() {
+        assertTrue(WorkspacePathMatcher.pathContains("/Users/alice/proj", "/Users/alice/proj/img/a.png"))
+        assertTrue(WorkspacePathMatcher.pathContains("/Users/alice/proj/", "/Users/alice/proj/a.png"))
+        assertFalse(WorkspacePathMatcher.pathContains("/Users/alice/proj", "/Users/alice/proj2/a.png"))
+        assertFalse(WorkspacePathMatcher.pathContains("/Users/alice/proj", "/Users/alice/proj/../secret.png"))
+
+        // Windows drive paths: case-insensitive, mixed separators, file:///C:/ form, drive root
+        assertTrue(WorkspacePathMatcher.pathContains("""C:\Users\Alice\Proj""", """c:/users/alice/proj/out/1.png"""))
+        assertTrue(WorkspacePathMatcher.pathContains("""C:\Users\Alice\Proj\""", """/C:/Users/Alice/Proj/1.png"""))
+        assertTrue(WorkspacePathMatcher.pathContains("""D:\""", """d:\pics\1.png"""))
+        assertFalse(WorkspacePathMatcher.pathContains("""C:\Users\Alice\Proj""", """D:\Users\Alice\Proj\1.png"""))
+        assertFalse(WorkspacePathMatcher.pathContains("""C:\work""", """C:\work2\1.png"""))
+        assertFalse(WorkspacePathMatcher.pathContains("""C:\work""", """C:\work\..\other\1.png"""))
+
+        // UNC paths
+        assertTrue(WorkspacePathMatcher.pathContains("""\\nas\share\proj""", """//NAS/Share/proj/img/1.png"""))
+        assertFalse(WorkspacePathMatcher.pathContains("""\\nas\share\proj""", """\\nas\share\proj2\1.png"""))
+
+        // Parent directory extraction
+        assertEquals("/Users/alice/pics", WorkspacePathMatcher.parentDirectory("/Users/alice/pics/1.png"))
+        assertEquals("""D:\work\pics""", WorkspacePathMatcher.parentDirectory("""D:\work\pics\1.png"""))
+        assertEquals("""C:\""", WorkspacePathMatcher.parentDirectory("""C:\1.png"""))
+        assertEquals("/", WorkspacePathMatcher.parentDirectory("/1.png"))
+        assertEquals("", WorkspacePathMatcher.parentDirectory("1.png"))
+
+        // Download path normalization strips file:// and leading / before Windows drive
+        assertEquals(
+            "C:/Users/alice/my pic.png",
+            WorkspacePathMatcher.normalizeDownloadPath("file:///C:/Users/alice/my%20pic.png#p1") {
+                ChatImageRefs.percentDecode(it) ?: it
+            },
+        )
+        assertEquals(
+            "/Users/alice/a.png",
+            WorkspacePathMatcher.normalizeDownloadPath("file://localhost/Users/alice/a.png") { it },
+        )
+    }
+
+    @Test
+    fun deniedDownloadRoutesToCoveringSessionAndPreservesSpecificReasonInLocalization() = runBlocking {
+        val dir = Files.createTempDirectory("dsh_dl_denied_test").toFile()
+        try {
+            val payload = byteArrayOf(1, 2, 3, 4)
+            val resumeStore = WorkspaceResumeStore(File(dir, "resume"))
+            val calls = mutableListOf<String>()
+
+            // 1) Cross-workspace routing works for ACP_WORKSPACE_PATH_DENIED and Windows paths
+            val routedCoord = WorkspaceDownloadCoordinator(
+                resumeStore = resumeStore,
+                transientErrorCodes = emptySet(),
+                hasHostOps = { false },
+                fetchCommands = { emptyList() },
+                onHostOpsDiscovered = { _, _ -> },
+                executeCommand = { _, _ -> null },
+                readWorkspaceBytes = { sid, _, offset, _ ->
+                    calls += sid
+                    if (sid == "s1") {
+                        throw PocketFailure("ACP_WORKSPACE_PATH_DENIED", "The requested workspace path is outside the ACP workspace.")
+                    }
+                    WorkspaceBytesChunk(payload, eof = true, totalBytes = payload.size.toLong(), version = "v1", offset = offset)
+                },
+                findCoveringSession = { path, exclude ->
+                    if (exclude == "s1" && WorkspacePathMatcher.pathContains("""D:\media""", path)) "s2" else null
+                },
+                isLanRpcActive = { false },
+                commitAtomically = { tmp, dest -> tmp.copyTo(dest, overwrite = true); tmp.delete(); true },
+            )
+            val dest1 = File(dir, "ok.png")
+            routedCoord.downloadToDestination(
+                hostId = "h1",
+                sessionId = "s1",
+                cleanPath = """D:\media\pics\1.png""",
+                fileName = "1.png",
+                tmpFile = File(dir, "ok.part"),
+                destFile = dest1,
+                cacheBaseDir = dir,
+                startedAtMs = 1000L,
+                isCurrent = { true },
+                onProgress = {},
+            )
+            assertEquals(listOf("s1", "s2"), calls)
+            assertTrue(dest1.exists())
+
+            // 2) No covering session -> specific folder hint survives TextLocalization.localizeThrowable
+            val deniedCoord = WorkspaceDownloadCoordinator(
+                resumeStore = resumeStore,
+                transientErrorCodes = emptySet(),
+                hasHostOps = { false },
+                fetchCommands = { emptyList() },
+                onHostOpsDiscovered = { _, _ -> },
+                executeCommand = { _, _ -> null },
+                readWorkspaceBytes = { _, _, _, _ ->
+                    throw PocketFailure("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the workspace.")
+                },
+                findCoveringSession = { _, _ -> null },
+                isLanRpcActive = { false },
+                commitAtomically = { _, _ -> true },
+            )
+            try {
+                deniedCoord.downloadToDestination(
+                    hostId = "h1",
+                    sessionId = "s1",
+                    cleanPath = """D:\media\pics\1.png""",
+                    fileName = "1.png",
+                    tmpFile = File(dir, "fail.part"),
+                    destFile = File(dir, "fail.png"),
+                    cacheBaseDir = dir,
+                    startedAtMs = 1000L,
+                    isCurrent = { true },
+                    onProgress = {},
+                )
+                fail("expected PocketFailure")
+            } catch (e: PocketFailure) {
+                val localized = TextLocalization.localizeThrowable(e)
+                assertTrue("Expected parent directory hint, got: $localized", """D:\media\pics""" in localized)
+                assertTrue("Expected workspace guidance, got: $localized", "添加为工作区" in localized)
+            }
+
+            // 3) Symlink denial is NOT mislabeled as "add workspace"
+            val symlinkCoord = WorkspaceDownloadCoordinator(
+                resumeStore = resumeStore,
+                transientErrorCodes = emptySet(),
+                hasHostOps = { false },
+                fetchCommands = { emptyList() },
+                onHostOpsDiscovered = { _, _ -> },
+                executeCommand = { _, _ -> null },
+                readWorkspaceBytes = { _, _, _, _ ->
+                    throw PocketFailure("WORKSPACE_PATH_DENIED", "Symbolic links are not supported.")
+                },
+                findCoveringSession = { _, _ -> null },
+                isLanRpcActive = { false },
+                commitAtomically = { _, _ -> true },
+            )
+            try {
+                symlinkCoord.downloadToDestination(
+                    hostId = "h1",
+                    sessionId = "s1",
+                    cleanPath = "/Users/alice/link/1.png",
+                    fileName = "1.png",
+                    tmpFile = File(dir, "sym.part"),
+                    destFile = File(dir, "sym.png"),
+                    cacheBaseDir = dir,
+                    startedAtMs = 1000L,
+                    isCurrent = { true },
+                    onProgress = {},
+                )
+                fail("expected PocketFailure")
+            } catch (e: PocketFailure) {
+                val localized = TextLocalization.localizeThrowable(e)
+                assertTrue("Expected symlink message, got: $localized", "软链接" in localized)
+            }
+
+            // 4) Protected path translation
+            val protectedLocalized = TextLocalization.localizeThrowable(
+                PocketFailure("CODEX_WORKSPACE_PATH_DENIED", "The requested workspace path is protected."),
+            )
+            assertTrue("Expected protected message, got: $protectedLocalized", "受保护目录" in protectedLocalized)
         } finally {
             dir.deleteRecursively()
         }

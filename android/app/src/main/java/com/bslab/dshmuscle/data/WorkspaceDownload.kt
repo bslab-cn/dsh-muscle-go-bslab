@@ -129,10 +129,10 @@ object DownloadRouteFormatter {
         }
         return buildString {
             when (route) {
-                DownloadRoute.LanHttp -> append("⚡ 局域网直连 · ")
-                DownloadRoute.LanRpc -> append("⚡ 局域网通道 · ")
+                DownloadRoute.LanHttp -> append("局域网直连 · ")
+                DownloadRoute.LanRpc -> append("局域网通道 · ")
                 DownloadRoute.Relay -> {
-                    append("☁ 公网中继")
+                    append("公网中转")
                     val reason = fallbackReason?.trim().orEmpty()
                     if (reason.isNotEmpty()) {
                         append("（")
@@ -142,7 +142,7 @@ object DownloadRouteFormatter {
                     append(" · ")
                 }
                 DownloadRoute.Probing -> Unit
-                null -> if (lanDirect) append("⚡ 局域网直连 · ")
+                null -> if (lanDirect) append("局域网直连 · ")
             }
             if (reusedBytes > 0L) {
                 append("已续传 ")

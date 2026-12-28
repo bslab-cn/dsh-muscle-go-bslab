@@ -29,15 +29,15 @@ class Haptics(private val view: View, private val enabled: Boolean) {
     /** Crisp detent for tabs, switches, chips, and fold/expand toggles. */
     fun tick() = vibrate(
         durationMs = 12L,
-        amplitude = 140,
+        amplitude = 190,
         predefined = if (Build.VERSION.SDK_INT >= 29) VibrationEffect.EFFECT_CLICK else -1,
         fallbackConst = HapticFeedbackConstants.CONTEXT_CLICK,
     )
 
     /** Solid tactile click for primary actions like send, sync, and start session. */
     fun click() = vibrate(
-        durationMs = 20L,
-        amplitude = 215,
+        durationMs = 18L,
+        amplitude = 255,
         predefined = if (Build.VERSION.SDK_INT >= 29) VibrationEffect.EFFECT_HEAVY_CLICK else -1,
         fallbackConst = HapticFeedbackConstants.CONTEXT_CLICK,
     )

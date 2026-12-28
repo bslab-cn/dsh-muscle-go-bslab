@@ -1,35 +1,39 @@
 package com.bslab.dshmuscle.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +50,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -58,6 +63,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bslab.dshmuscle.data.ChatFileLink
@@ -68,10 +74,16 @@ import com.bslab.dshmuscle.data.isImagePath
 import com.bslab.dshmuscle.data.isVideoPath
 import kotlinx.coroutines.withTimeoutOrNull
 
-private enum class TableAlign { Start, Center, End }
+internal enum class TableAlign { Start, Center, End }
 
-private sealed interface Block {
+internal sealed interface Block {
     data class Prose(val text: String) : Block
+    data class Heading(val level: Int, val text: String) : Block
+
+    /** [marker] is null for a plain bullet, otherwise the number or tick drawn in its place. */
+    data class Item(val depth: Int, val marker: String?, val text: String) : Block
+    data class Quote(val text: String) : Block
+    data object Rule : Block
     data class Code(val lang: String, val text: String) : Block
     data class Table(
         val headers: List<String>,
@@ -162,38 +174,202 @@ private fun blocks(src: String): List<Block> {
     return out
 }
 
-/** Splits prose blocks on blank lines or ATX headings so completed prefixes keep stable identity. */
-private fun splitProseParagraphs(raw: List<Block>, maxLinesPerChunk: Int = Int.MAX_VALUE): List<Block> {
+private val HEADING_LINE = Regex("""^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$""")
+private val RULE_LINE = Regex("""^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$""")
+private val QUOTE_LINE = Regex("""^\s{0,3}>\s?""")
+private val BULLET_LINE = Regex("""^(\s*)[-*+•]\s+(.*)$""")
+private val ORDERED_LINE = Regex("""^(\s*)(\d{1,3})(?:[.)]\s+|、\s*)(.*)$""")
+private val TICK_PREFIX = Regex("""^\[([ xX])]\s+""")
+private val OPTION_PREFIX = Regex("""^\[(\d{1,2}|[A-Za-z])]\s+""")
+
+/**
+ * Breaks plain text blocks into headings, list items, quotes and paragraphs. Completed blocks keep
+ * their position while a reply is still growing, so only the tail is laid out again.
+ */
+internal fun splitProse(raw: List<Block>, maxLinesPerChunk: Int = Int.MAX_VALUE): List<Block> {
     val out = ArrayList<Block>(raw.size * 2)
     for (block in raw) {
         if (block !is Block.Prose) {
             out += block
             continue
         }
-        val buf = StringBuilder()
-        var lineCount = 0
+        val para = StringBuilder()
+        var paraLines = 0
+        val quote = StringBuilder()
+        var item: Block.Item? = null
+
+        fun flush() {
+            para.toString().trim('\n').takeIf { it.isNotBlank() }?.let { out += Block.Prose(it) }
+            para.clear()
+            paraLines = 0
+            quote.toString().trim('\n').takeIf { it.isNotBlank() }?.let { out += Block.Quote(it) }
+            quote.clear()
+            item?.let { out += it }
+            item = null
+        }
+
         for (line in block.text.lines()) {
-            val isHeading = HEADING_REGEX.containsMatchIn(line)
-            if (buf.isNotEmpty() && (line.isBlank() || (isHeading && lineCount >= 1) || lineCount >= maxLinesPerChunk)) {
-                val piece = buf.toString().trim('\n')
-                if (piece.isNotBlank()) out += Block.Prose(piece)
-                buf.clear()
-                lineCount = 0
-            }
-            if (line.isNotBlank() || buf.isNotEmpty()) {
-                buf.appendLine(line)
-                lineCount++
+            val heading = HEADING_LINE.matchEntire(line)
+            val quoted = QUOTE_LINE.find(line)
+            val bullet = BULLET_LINE.matchEntire(line)
+            val ordered = if (bullet == null) ORDERED_LINE.matchEntire(line) else null
+            val open = item
+            when {
+                line.isBlank() -> flush()
+                heading != null -> {
+                    flush()
+                    out += Block.Heading(heading.groupValues[1].length, heading.groupValues[2])
+                }
+                RULE_LINE.matches(line) -> {
+                    flush()
+                    out += Block.Rule
+                }
+                quoted != null -> {
+                    if (quote.isEmpty()) flush()
+                    quote.appendLine(line.substring(quoted.range.last + 1))
+                }
+                bullet != null -> {
+                    flush()
+                    var text = bullet.groupValues[2]
+                    var marker: String? = null
+                    TICK_PREFIX.find(text)?.let {
+                        marker = if (it.groupValues[1].isBlank()) "☐" else "☑"
+                        text = text.substring(it.range.last + 1)
+                    } ?: OPTION_PREFIX.find(text)?.let {
+                        marker = it.groupValues[1]
+                        text = text.substring(it.range.last + 1)
+                    }
+                    item = Block.Item(listDepth(bullet.groupValues[1]), marker, text)
+                }
+                ordered != null -> {
+                    flush()
+                    item = Block.Item(listDepth(ordered.groupValues[1]), ordered.groupValues[2] + ".", ordered.groupValues[3])
+                }
+                open != null && line.startsWith("  ") -> item = open.copy(text = open.text + "\n" + line.trim())
+                else -> {
+                    if (open != null || quote.isNotEmpty() || paraLines >= maxLinesPerChunk) flush()
+                    para.appendLine(line)
+                    paraLines++
+                }
             }
         }
-        val tail = buf.toString().trim('\n')
-        if (tail.isNotBlank()) out += Block.Prose(tail)
+        flush()
     }
     return out
 }
 
+private fun listDepth(indent: String): Int = (indent.sumOf { if (it == '\t') 4 else 1 } / 2).coerceIn(0, 4)
+
 /** Splits large prose blocks by blank lines / headings so LazyColumn only measures visible chunks. */
-private fun chunkBlocksForLazy(src: String): List<Block> =
-    splitProseParagraphs(blocks(src), maxLinesPerChunk = 18)
+private fun chunkBlocksForLazy(src: String): List<Block> = splitProse(blocks(src), maxLinesPerChunk = 18)
+
+/** Parses a complete reply; exposed for tests. */
+internal fun parseMarkdownBlocks(src: String): List<Block> = splitProse(blocks(src))
+
+private fun gapBefore(prev: Block?, block: Block, compact: Boolean): Dp = when {
+    prev == null -> 0.dp
+    block is Block.Item && prev is Block.Item -> if (compact) 4.dp else 6.dp
+    block is Block.Heading -> if (compact) 12.dp else 20.dp
+    prev is Block.Heading -> 8.dp
+    compact -> 8.dp
+    else -> 12.dp
+}
+
+/** Files already shown as their own card, so a reply does not list them a second time. */
+val LocalDeliveredPaths = compositionLocalOf<Set<String>> { emptySet() }
+
+@Composable
+private fun MarkdownBlock(
+    block: Block,
+    color: Color,
+    compact: Boolean,
+    onCopied: () -> Unit,
+    onOpenFile: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    val p = LocalPalette.current
+    val base = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
+    when (block) {
+        is Block.Prose -> ClickableInlineText(block.text, color, base, onOpenFile, onOpenUrl, Modifier.fillMaxWidth())
+        is Block.Heading -> ClickableInlineText(
+            text = block.text,
+            color = color,
+            style = base.copy(
+                fontSize = when {
+                    compact -> 15.5.fsp
+                    block.level <= 1 -> 20.fsp
+                    block.level == 2 -> 18.5.fsp
+                    else -> 17.fsp
+                },
+                lineHeight = when {
+                    compact -> 22.fsp
+                    block.level <= 2 -> 28.fsp
+                    else -> 25.fsp
+                },
+                fontWeight = FontWeight.SemiBold,
+            ),
+            onOpenFile = onOpenFile,
+            onOpenUrl = onOpenUrl,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        is Block.Item -> Row(Modifier.fillMaxWidth().padding(start = (block.depth * 16).dp)) {
+            val lineHeight = with(LocalDensity.current) { base.lineHeight.toDp() }
+            val marker = block.marker
+            if (marker == null) {
+                Box(Modifier.width(18.dp).height(lineHeight), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.padding(start = 3.dp).size(if (block.depth == 0) 5.dp else 4.dp).clip(CircleShape).background(p.muted))
+                }
+            } else {
+                Text(marker, style = base, color = p.text2, maxLines = 1, modifier = Modifier.alignByBaseline().widthIn(min = 22.dp).padding(end = 6.dp))
+            }
+            ClickableInlineText(block.text, color, base, onOpenFile, onOpenUrl, (if (marker == null) Modifier else Modifier.alignByBaseline()).weight(1f))
+        }
+        is Block.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+            Box(Modifier.width(3.dp).fillMaxHeight().clip(CircleShape).background(p.accent.copy(alpha = 0.35f)))
+            ClickableInlineText(block.text, p.text2, base, onOpenFile, onOpenUrl, Modifier.weight(1f).padding(start = 12.dp))
+        }
+        Block.Rule -> Hairline(Modifier.padding(vertical = 4.dp))
+        is Block.Table -> MarkdownTable(
+            headers = block.headers,
+            aligns = block.aligns,
+            rows = block.rows,
+            textColor = color,
+            onOpenFile = onOpenFile,
+            onOpenUrl = onOpenUrl,
+        )
+        is Block.Code -> CodeBlock(block, onCopied)
+    }
+}
+
+@Composable
+private fun CodeBlock(block: Block.Code, onCopied: () -> Unit) {
+    val p = LocalPalette.current
+    val clipboard = LocalClipboardManager.current
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.code).padding(start = 14.dp, end = 4.dp, bottom = 13.dp)) {
+        DisableSelection {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    block.lang.ifEmpty { "代码" },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.muted,
+                    modifier = Modifier.weight(1f),
+                )
+                IconBtn(
+                    Icons.copy,
+                    "复制代码",
+                    {
+                        clipboard.setText(AnnotatedString(block.text))
+                        onCopied()
+                    },
+                    tint = p.muted,
+                    size = 38.dp,
+                    iconSize = 16.dp,
+                )
+            }
+        }
+        Box(Modifier.padding(end = 10.dp)) { StylusHighlightableCodeText(text = block.text, lang = block.lang) }
+    }
+}
 
 /**
  * Lazy-scrolling Markdown renderer for full-document readers (.md files).
@@ -209,8 +385,6 @@ fun LazyMarkdown(
     onOpenFile: (String) -> Unit = {},
     footer: (@Composable () -> Unit)? = null,
 ) {
-    val p = LocalPalette.current
-    val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
     val openUrl: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
     val parsed = remember(text) { chunkBlocksForLazy(text) }
@@ -218,61 +392,10 @@ fun LazyMarkdown(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        itemsIndexed(parsed, key = { idx, _ -> idx }) { _, block ->
-            when (block) {
-                is Block.Prose -> {
-                    ClickableInlineText(
-                        text = block.text,
-                        color = color,
-                        style = MaterialTheme.typography.bodyLarge,
-                        onOpenFile = onOpenFile,
-                        onOpenUrl = openUrl,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                is Block.Table -> MarkdownTable(
-                    headers = block.headers,
-                    aligns = block.aligns,
-                    rows = block.rows,
-                    textColor = color,
-                    onOpenFile = onOpenFile,
-                    onOpenUrl = openUrl,
-                )
-                is Block.Code -> Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.code).padding(12.dp),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            block.lang.ifEmpty { "代码" },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.muted,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Row(
-                            Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable {
-                                    clipboard.setText(AnnotatedString(block.text))
-                                    onCopied()
-                                }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.copy, "复制代码", tint = p.muted, modifier = Modifier.size(13.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("复制", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                        }
-                    }
-                    StylusHighlightableCodeText(
-                        text = block.text,
-                        lang = block.lang,
-                    )
-                }
+        itemsIndexed(parsed, key = { idx, _ -> idx }) { idx, block ->
+            Box(Modifier.fillMaxWidth().padding(top = gapBefore(parsed.getOrNull(idx - 1), block, compact = false))) {
+                MarkdownBlock(block, color, compact = false, onCopied = onCopied, onOpenFile = onOpenFile, onOpenUrl = openUrl)
             }
         }
         if (footer != null) {
@@ -282,10 +405,8 @@ fun LazyMarkdown(
 }
 
 private val FILE_LINK_REGEX = Regex("""!?\[([^\]]+)]\((?:<([^>]+)>|([^)\s]+))\)""")
-private val HEADING_REGEX = Regex("^#{1,6}\\s+")
-private val BULLET_REGEX = Regex("^(\\s*)[-*+]\\s+")
 
-/** Enough Markdown for agent replies: fenced code, headings, lists, **bold**, `code`, tappable file links. */
+/** Enough Markdown for agent replies: fenced code, headings, lists, quotes, tables, **bold**, `code`, tappable file links. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Markdown(
@@ -295,10 +416,10 @@ fun Markdown(
     onOpenFile: (String) -> Unit = {},
     imagePreviews: Boolean = false,
     attachmentSourceText: String = text,
+    /** Smaller text for secondary places such as command results and question details. */
+    compact: Boolean = false,
     selectionWrapper: @Composable (@Composable () -> Unit) -> Unit = { it() },
 ) {
-    val p = LocalPalette.current
-    val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
     val openUrl: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
     val imageSource = LocalChatImages.current
@@ -310,70 +431,21 @@ fun Markdown(
         if (htmlCards) ChatHtmlRefs.stripEmbeds(text, linkRemaining = imagePreviews) else text
     }
     val body = remember(shownText, shownImages) { if (shownImages.isEmpty()) shownText else ChatImageRefs.removePreviewedLinks(shownText, shownImages) }
-    val parsed = remember(body) { splitProseParagraphs(blocks(body)) }
-    val fileLinks = remember(shownText, attachmentSourceText, shownImages) {
-        mergeAndSortFileLinks(shownText, attachmentSourceText, shownImages)
+    val parsed = remember(body) { parseMarkdownBlocks(body) }
+    val delivered = LocalDeliveredPaths.current
+    val fileLinks = remember(shownText, attachmentSourceText, shownImages, delivered) {
+        mergeAndSortFileLinks(shownText, attachmentSourceText, shownImages).filter { it.path !in delivered }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)) {
         if (parsed.isNotEmpty()) selectionWrapper {
             // 正文内联链接：在选区宿主内读取守卫，长按选字或已有选区时不触发打开；普通短按照常打开。
             val linkGuard = LocalReplyLinkGuard.current
             val inlineOpenUrl: (String) -> Unit = { url -> if (linkGuard?.blocked() != true) openUrl(url) }
             val inlineOpenFile: (String) -> Unit = { path -> if (linkGuard?.blocked() != true) onOpenFile(path) }
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                for (block in parsed) when (block) {
-                    is Block.Prose -> {
-                        ClickableInlineText(
-                            text = block.text,
-                            color = color,
-                            style = MaterialTheme.typography.bodyLarge,
-                            onOpenFile = inlineOpenFile,
-                            onOpenUrl = inlineOpenUrl,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    is Block.Table -> MarkdownTable(
-                        headers = block.headers,
-                        aligns = block.aligns,
-                        rows = block.rows,
-                        textColor = color,
-                        onOpenFile = inlineOpenFile,
-                        onOpenUrl = inlineOpenUrl,
-                    )
-                    is Block.Code -> Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.code).padding(12.dp),
-                    ) {
-                        DisableSelection {
-                            Row(
-                                Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    block.lang.ifEmpty { "代码" },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = p.muted,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Row(
-                                    Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            clipboard.setText(AnnotatedString(block.text))
-                                            onCopied()
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(Icons.copy, "复制代码", tint = p.muted, modifier = Modifier.size(13.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("复制", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                                }
-                            }
-                        }
-                        StylusHighlightableCodeText(
-                            text = block.text,
-                            lang = block.lang,
-                        )
+            Column(Modifier.fillMaxWidth()) {
+                parsed.forEachIndexed { idx, block ->
+                    Box(Modifier.fillMaxWidth().padding(top = gapBefore(parsed.getOrNull(idx - 1), block, compact))) {
+                        MarkdownBlock(block, color, compact, onCopied, inlineOpenFile, inlineOpenUrl)
                     }
                 }
             }
@@ -381,42 +453,59 @@ fun Markdown(
 
         if (imageRefs.isNotEmpty()) ChatImageGrid(imageRefs)
 
-        if (fileLinks.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                fileLinks.forEach { link ->
-                    val lower = link.path.lowercase()
-                    val isVideo = isVideoPath(lower)
-                    val isAudio = isAudioPath(lower)
-                    val actionText = when {
-                        isImagePath(lower) -> "查看"
-                        lower.endsWith(".apk") -> "下载安装"
-                        isVideo || isAudio -> "播放"
-                        else -> "打开"
-                    }
-                    val icon = when {
-                        isImagePath(lower) -> Icons.image
-                        isVideo -> Icons.video
-                        else -> Icons.file
-                    }
-                    Row(
-                        Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(p.cardHigh)
-                            .border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                            .clickable { onOpenFile(ChatImageRefs.openTarget(link.path)) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(icon, null, tint = p.accent, modifier = Modifier.size(15.dp))
-                        Text(link.label, style = MaterialTheme.typography.labelMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(actionText, style = MaterialTheme.typography.labelMedium, color = p.accent)
-                    }
+        if (fileLinks.isNotEmpty()) FileLinkChips(fileLinks, onOpenFile)
+    }
+}
+
+private const val MAX_FILE_CHIPS = 6
+
+/** Files mentioned in a reply, as quiet one-tap chips. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FileLinkChips(links: List<ChatFileLink>, onOpenFile: (String) -> Unit) {
+    val p = LocalPalette.current
+    val haptics = LocalHaptics.current
+    var all by remember(links.size) { mutableStateOf(false) }
+    val shown = if (all || links.size <= MAX_FILE_CHIPS + 1) links else links.take(MAX_FILE_CHIPS)
+    DisableSelection {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            shown.forEach { link ->
+                val lower = link.path.lowercase()
+                Row(
+                    Modifier
+                        .heightIn(min = 38.dp)
+                        .clip(Radius.small)
+                        .background(p.cardHigh)
+                        .clickable { haptics?.tick(); onOpenFile(ChatImageRefs.openTarget(link.path)) }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        if (isVideoPath(lower) || isAudioPath(lower)) Icons.play else fileIcon(link.path),
+                        when {
+                            lower.endsWith(".apk") -> "下载安装"
+                            isVideoPath(lower) || isAudioPath(lower) -> "播放"
+                            isImagePath(lower) -> "查看图片"
+                            else -> "打开文件"
+                        },
+                        tint = p.accent,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        link.label,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 250.dp),
+                    )
                 }
             }
+            if (shown.size < links.size) TextAction("还有 ${links.size - shown.size} 个文件", { all = true })
         }
     }
 }
@@ -444,27 +533,13 @@ private fun computeTableColumnWidths(headers: List<String>, rows: List<List<Stri
     }
 }
 
-@Composable
-private fun RememberedInlineText(
-    text: String,
-    color: Color,
-    style: TextStyle,
-    onOpenFile: (String) -> Unit,
-    onOpenUrl: (String) -> Unit,
-    modifier: Modifier = Modifier,
-    textAlign: TextAlign? = null,
-) {
-    ClickableInlineText(
-        text = text,
-        color = color,
-        style = style,
-        onOpenFile = onOpenFile,
-        onOpenUrl = onOpenUrl,
-        modifier = modifier,
-        textAlign = textAlign,
-    )
-}
+private val NUMERIC_CELL = Regex("""^[¥$€£+\-−]?\s*\d[\d,. ]*\s*(?:%|元|万|亿|k|m|kb|mb|gb|ms|s|x|倍)?$""", RegexOption.IGNORE_CASE)
+private val TOTAL_CELL = Regex("""^(?:\*\*)?\s*(?:合计|总计|小计|总额|total|sum).*$""", RegexOption.IGNORE_CASE)
 
+/**
+ * Tables that fit are drawn as plain ruled rows. Wider ones default to one block per row so nothing
+ * has to be dragged sideways on a phone, with a switch to the scrolling grid.
+ */
 @Composable
 private fun MarkdownTable(
     headers: List<String>,
@@ -476,162 +551,103 @@ private fun MarkdownTable(
 ) {
     val p = LocalPalette.current
     val cols = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
-    // 竖屏手机默认采用「逐行卡片」布局，彻底免去左右拉扯；支持一键切回网格对比。
-    var cardMode by remember(headers, rows.size) { mutableStateOf(true) }
-
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        DisableSelection {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    "共 ${rows.size} 项",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = p.muted,
-                )
-                Text(
-                    if (cardMode) "切为表格" else "切为卡片",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = p.accent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(p.accent.copy(alpha = 0.12f))
-                        .clickable { cardMode = !cardMode }
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                )
+    val factor = LocalFontFactor.current
+    val widths = remember(headers, rows, cols) { computeTableColumnWidths(headers, rows, cols) }
+    val textAligns = remember(headers, aligns, rows, cols) {
+        List(cols) { c ->
+            val cells = rows.mapNotNull { it.getOrNull(c)?.trim()?.trim('*')?.takeIf(String::isNotEmpty) }
+            when (aligns.getOrNull(c)) {
+                TableAlign.Center -> TextAlign.Center
+                TableAlign.End -> TextAlign.End
+                else -> if (c > 0 && cells.isNotEmpty() && cells.all { NUMERIC_CELL.matches(it) }) TextAlign.End else TextAlign.Start
             }
         }
+    }
 
-        if (cardMode) {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                rows.forEach { row ->
-                    val firstCell = row.getOrElse(0) { "" }
-                    val firstHeader = headers.getOrElse(0) { "" }.trim()
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(p.cardHigh.copy(alpha = 0.72f))
-                            .border(0.75.dp, p.stroke, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        // 首列作为卡片醒目标题
-                        if (firstCell.isNotBlank()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                if (firstHeader.isNotBlank() && cols > 1) {
-                                    Text(
-                                        firstHeader,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = p.muted,
-                                    )
-                                }
-                                RememberedInlineText(
-                                    text = firstCell,
-                                    color = textColor,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    onOpenFile = onOpenFile,
-                                    onOpenUrl = onOpenUrl,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
-                        if (cols > 1) {
-                            HorizontalDivider(thickness = 0.5.dp, color = p.stroke.copy(alpha = 0.75f))
-                            for (c in 1 until cols) {
-                                val cellText = row.getOrElse(c) { "" }
-                                if (cellText.isBlank()) continue
-                                val label = headers.getOrElse(c) { "" }.trim()
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    if (label.isNotBlank()) {
-                                        Text(
-                                            label,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = p.muted,
-                                        )
-                                    }
-                                    RememberedInlineText(
-                                        text = cellText,
-                                        color = textColor,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        onOpenFile = onOpenFile,
-                                        onOpenUrl = onOpenUrl,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            val colWidths = remember(headers, rows, cols) { computeTableColumnWidths(headers, rows, cols) }
-            val scrollState = rememberScrollState()
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .border(1.dp, p.stroke, RoundedCornerShape(10.dp))
-                    .horizontalScroll(scrollState),
-            ) {
-                Row(Modifier.background(p.cardHigh).height(IntrinsicSize.Min)) {
-                    for (c in 0 until cols) {
-                        if (c > 0) VerticalDivider(thickness = 0.5.dp, color = p.stroke, modifier = Modifier.fillMaxHeight())
-                        val align = when (aligns.getOrNull(c)) {
-                            TableAlign.Center -> TextAlign.Center
-                            TableAlign.End -> TextAlign.End
-                            else -> TextAlign.Start
-                        }
-                        RememberedInlineText(
-                            text = headers.getOrElse(c) { "" },
-                            color = textColor,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            textAlign = align,
-                            onOpenFile = onOpenFile,
-                            onOpenUrl = onOpenUrl,
-                            modifier = Modifier
-                                .width(colWidths[c])
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+    @Composable
+    fun grid(modifier: Modifier, cell: @Composable RowScope.(Int, @Composable (Modifier) -> Unit) -> Unit) {
+        Column(modifier) {
+            if (headers.any { it.isNotBlank() }) {
+                Row(Modifier.padding(bottom = 6.dp)) {
+                    for (c in 0 until cols) cell(c) { m ->
+                        ClickableInlineText(
+                            headers.getOrElse(c) { "" }, p.muted, MaterialTheme.typography.labelMedium, onOpenFile, onOpenUrl, m,
+                            textAlign = textAligns[c],
                         )
                     }
                 }
-                rows.forEachIndexed { rIdx, row ->
-                    HorizontalDivider(thickness = 0.5.dp, color = p.stroke)
-                    Row(
-                        Modifier
-                            .background(if (rIdx % 2 == 1) p.cardHigh.copy(alpha = 0.42f) else Color.Transparent)
-                            .height(IntrinsicSize.Min),
-                    ) {
-                        for (c in 0 until cols) {
-                            if (c > 0) VerticalDivider(thickness = 0.5.dp, color = p.stroke.copy(alpha = 0.7f), modifier = Modifier.fillMaxHeight())
-                            val align = when (aligns.getOrNull(c)) {
-                                TableAlign.Center -> TextAlign.Center
-                                TableAlign.End -> TextAlign.End
-                                else -> TextAlign.Start
-                            }
-                            RememberedInlineText(
-                                text = row.getOrElse(c) { "" },
-                                color = textColor,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = align,
-                                onOpenFile = onOpenFile,
-                                onOpenUrl = onOpenUrl,
-                                modifier = Modifier
-                                    .width(colWidths[c])
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                            )
-                        }
+            }
+            rows.forEach { row ->
+                val total = TOTAL_CELL.matches(row.getOrElse(0) { "" }.trim())
+                Box(Modifier.fillMaxWidth().height(1.dp).background(p.stroke))
+                Row(Modifier.padding(vertical = 9.dp)) {
+                    for (c in 0 until cols) cell(c) { m ->
+                        ClickableInlineText(
+                            row.getOrElse(c) { "" },
+                            if (c == 0 && cols == 2 && !total) p.text2 else textColor,
+                            MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (total) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            onOpenFile, onOpenUrl, m,
+                            textAlign = textAligns[c],
+                        )
                     }
                 }
             }
-            if (scrollState.maxValue > 0 && scrollState.value < scrollState.maxValue) {
-                Text(
-                    "← 左右滑动查看完整表格 →",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = p.muted.copy(alpha = 0.75f),
-                    modifier = Modifier.align(Alignment.End).padding(end = 4.dp),
+            Box(Modifier.fillMaxWidth().height(1.dp).background(p.stroke))
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val room = maxWidth
+        val total = widths.fold(0f) { acc, d -> acc + d.value * factor }
+        if (total <= room.value + 8f) {
+            grid(Modifier.fillMaxWidth()) { c, content ->
+                content(Modifier.alignByBaseline().width(room * (widths[c].value * factor / total)).padding(end = if (c < cols - 1) 10.dp else 0.dp))
+            }
+            return@BoxWithConstraints
+        }
+        var cardMode by remember(headers, rows.size) { mutableStateOf(true) }
+        Column(Modifier.fillMaxWidth()) {
+            if (cardMode) {
+                rows.forEachIndexed { index, row ->
+                    if (index > 0) Hairline()
+                    Column(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        val first = row.getOrElse(0) { "" }
+                        if (first.isNotBlank()) {
+                            ClickableInlineText(
+                                first, textColor, MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                onOpenFile, onOpenUrl, Modifier.fillMaxWidth(),
+                            )
+                        }
+                        for (c in 1 until cols) {
+                            val value = row.getOrElse(c) { "" }
+                            if (value.isBlank()) continue
+                            Row(Modifier.fillMaxWidth()) {
+                                Text(
+                                    headers.getOrElse(c) { "" }.trim(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    lineHeight = 21.5.fsp,
+                                    color = p.muted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.alignByBaseline().width(78.dp).padding(end = 8.dp),
+                                )
+                                ClickableInlineText(value, textColor, MaterialTheme.typography.bodyMedium, onOpenFile, onOpenUrl, Modifier.alignByBaseline().weight(1f))
+                            }
+                        }
+                    }
+                }
+            } else {
+                grid(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) { c, content ->
+                    content(Modifier.alignByBaseline().width((widths[c].value * factor).dp).padding(end = 12.dp))
+                }
+            }
+            DisableSelection {
+                TextAction(
+                    if (cardMode) "看完整表格" else "逐行看",
+                    { cardMode = !cardMode },
+                    Modifier.padding(top = 2.dp),
                 )
             }
         }
@@ -688,8 +704,9 @@ private fun ClickableInlineText(
     val latestGuard by rememberUpdatedState(linkGuard)
     val latestOpenFile by rememberUpdatedState(onOpenFile)
     val latestOpenUrl by rememberUpdatedState(onOpenUrl)
-    val built = remember(text, p.code, p.accent) {
-        buildInlineAnnotatedString(text, p.code, p.accent)
+    val factor = LocalFontFactor.current
+    val built = remember(text, p, factor, style.fontSize) {
+        buildInlineAnnotatedString(text, p.cardHigh, p.accent, codeColor = p.text, codeSize = (style.fontSize.value * 0.9f).sp, headingSize = (style.fontSize.value * 1.06f).sp)
     }
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     var highlightRange by remember { mutableStateOf<IntRange?>(null) }
@@ -769,8 +786,8 @@ private fun StylusHighlightableCodeText(
     Text(
         text = text,
         fontFamily = Mono,
-        fontSize = 13.sp,
-        lineHeight = 19.sp,
+        fontSize = 13.fsp,
+        lineHeight = 20.fsp,
         color = p.text,
         softWrap = false,
         onTextLayout = { layoutResult = it },
@@ -797,6 +814,9 @@ internal fun buildInlineAnnotatedString(
     src: String,
     codeBg: Color,
     accent: Color,
+    codeColor: Color = accent,
+    codeSize: TextUnit = 14.sp,
+    headingSize: TextUnit = 17.sp,
 ): BuiltInlineText {
     val parsedLines = MarkdownInlineParser.parseLines(src)
     var sawLink = false
@@ -817,8 +837,8 @@ internal fun buildInlineAnnotatedString(
                     val codeStyle = SpanStyle(
                         fontFamily = Mono,
                         background = codeBg,
-                        color = accent,
-                        fontSize = 14.sp,
+                        color = if (insideLink) accent else codeColor,
+                        fontSize = codeSize,
                         fontWeight = if (token.bold) FontWeight.SemiBold else null,
                         textDecoration = if (insideLink) TextDecoration.Underline else null,
                     )
@@ -860,7 +880,7 @@ internal fun buildInlineAnnotatedString(
         parsedLines.forEachIndexed { index, line ->
             if (index > 0) append('\n')
             if (line.bulletPrefix != null) append(line.bulletPrefix)
-            val headingStyle = if (line.isHeading) SpanStyle(fontWeight = FontWeight.SemiBold, fontSize = 17.sp) else null
+            val headingStyle = if (line.isHeading) SpanStyle(fontWeight = FontWeight.SemiBold, fontSize = headingSize) else null
             if (headingStyle != null) pushStyle(headingStyle)
             appendTokens(line.tokens, insideLink = false)
             if (headingStyle != null) pop()

@@ -608,7 +608,7 @@ class WorkspaceDownloadTest {
             total = 2L * 1024L * 1024L,
             bytesPerSec = 20L * 1024L * 1024L,
         )
-        assertTrue(lanHttpLine.startsWith("⚡ 局域网直连 · "))
+        assertTrue(lanHttpLine.startsWith("局域网直连 · "))
 
         val lanRpcLine = DownloadRouteFormatter.formatStatsLine(
             route = DownloadRoute.LanRpc,
@@ -619,7 +619,7 @@ class WorkspaceDownloadTest {
             total = 1024L * 1024L,
             bytesPerSec = 8L * 1024L * 1024L,
         )
-        assertTrue(lanRpcLine.startsWith("⚡ 局域网通道 · "))
+        assertTrue(lanRpcLine.startsWith("局域网通道 · "))
 
         val relayLine = DownloadRouteFormatter.formatStatsLine(
             route = DownloadRoute.Relay,
@@ -630,7 +630,7 @@ class WorkspaceDownloadTest {
             total = 10L * 1024L * 1024L,
             bytesPerSec = 573L * 1024L,
         )
-        assertTrue(relayLine.startsWith("☁ 公网中继（未检测到电脑端直连插件） · "))
+        assertTrue(relayLine.startsWith("公网中转（未检测到电脑端直连插件） · "))
 
         // App updater downloads (route == null, lanDirect == false) keep a clean stats line without relay labels.
         val updaterLine = DownloadRouteFormatter.formatStatsLine(
@@ -642,7 +642,7 @@ class WorkspaceDownloadTest {
             total = 6L * 1024L * 1024L,
             bytesPerSec = 2L * 1024L * 1024L,
         )
-        assertFalse(updaterLine.contains("公网中继"))
+        assertFalse(updaterLine.contains("公网中转"))
         assertFalse(updaterLine.contains("局域网"))
     }
 }

@@ -1,15 +1,14 @@
 package com.bslab.dshmuscle.ui
 
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,10 +16,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -34,7 +31,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -44,7 +40,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bslab.dshmuscle.data.StylusQuoteBasket
@@ -220,7 +215,7 @@ fun Modifier.drawStylusHighlight(
     }
 }
 
-/** Floating capsule mounted above the chat composer showing queued stylus highlights. */
+/** Passages marked with the pen, waiting above the input box; they go along with the next message. */
 @Composable
 fun StylusQuoteBasketBar(
     items: List<StylusQuoteItem>,
@@ -234,164 +229,54 @@ fun StylusQuoteBasketBar(
     val haptics = LocalHaptics.current
     var expanded by remember { mutableStateOf(false) }
 
-    AnimatedVisibility(
-        visible = items.isNotEmpty(),
-        enter = fadeIn(),
-        exit = fadeOut(),
-        modifier = modifier,
-    ) {
+    AnimatedVisibility(visible = items.isNotEmpty(), enter = fadeIn(), exit = fadeOut(), modifier = modifier) {
         if (items.isEmpty()) return@AnimatedVisibility
-        val latest = items.last()
         Column(
-            modifier = Modifier
+            Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 3.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xFF2B240D).copy(alpha = 0.92f))
-                .border(1.dp, Color(0xAAFFD60A), RoundedCornerShape(14.dp))
-                .animateContentSize()
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 12.dp)
+                .padding(bottom = 8.dp)
+                .panel(RoundedCornerShape(20.dp), p.cardHigh)
+                .animateContentSize(),
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    "🖊️ 已划选 ${items.size} 处重点",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFFFFE566),
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                Text(
-                    StylusQuoteBasket.summarySnippet(latest, 18),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.78f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(
-                    if (expanded) Icons.collapse else Icons.expand,
-                    contentDescription = if (expanded) "收起" else "展开",
-                    tint = Color(0xFFFFE566),
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                Modifier.fillMaxWidth().clickable { haptics?.tick(); expanded = !expanded }.heightIn(min = 50.dp).padding(start = 14.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "直接按遥控口播或点发送自动合并",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.55f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                BasketPill("撤销", Color.White.copy(alpha = 0.9f), Color.White.copy(alpha = 0.14f)) {
-                    haptics?.tick()
-                    onUndo()
+                Icon(Icons.highlight, null, tint = p.amber, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("划了 ${items.size} 处，发送时会带上", style = MaterialTheme.typography.titleSmall, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (!expanded) {
+                        Text(StylusQuoteBasket.summarySnippet(items.last(), 24), style = MaterialTheme.typography.labelMedium, color = p.text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
-                BasketPill("清空", Color(0xFFFF8A80), Color(0x33FF5252)) {
-                    haptics?.tick()
-                    expanded = false
-                    onClear()
-                }
-                BasketPill("填入草稿", Color(0xFF1A1606), Color(0xFFFFD60A)) {
-                    haptics?.click()
-                    expanded = false
-                    onStageToComposer()
-                }
+                TextAction("放进输入框", { expanded = false; onStageToComposer() })
+                Icon(if (expanded) Icons.collapse else Icons.expand, if (expanded) "收起" else "展开", tint = p.muted, modifier = Modifier.padding(end = 10.dp).size(16.dp))
             }
             if (expanded) {
-                HorizontalDivider(color = Color(0x44FFD60A))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 180.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
+                Column(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
                     items.forEachIndexed { idx, item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                StylusQuoteBasket.circledIndex(idx),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color(0xFFFFD60A),
-                                fontWeight = FontWeight.Bold,
-                            )
+                        Hairline(start = 14.dp)
+                        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${idx + 1}", style = MaterialTheme.typography.labelLarge, color = p.amber, modifier = Modifier.width(22.dp))
                             Column(Modifier.weight(1f)) {
+                                Text(StylusQuoteBasket.summarySnippet(item, 60), style = MaterialTheme.typography.bodySmall, color = p.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 if (!item.sourceLabel.isNullOrBlank()) {
-                                    Text(
-                                        item.sourceLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = p.accent,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Text(item.sourceLabel, style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                Text(
-                                    StylusQuoteBasket.summarySnippet(item, 60),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.9f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
                             }
-                            Text(
-                                "✕",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White.copy(alpha = 0.65f),
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        haptics?.tick()
-                                        onRemove(item.id)
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
+                            IconBtn(Icons.close, "去掉第 ${idx + 1} 处", { onRemove(item.id) }, tint = p.muted, size = 38.dp, iconSize = 15.dp)
                         }
                     }
+                }
+                Hairline()
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)) {
+                    TextAction("撤销上一处", onUndo, color = p.text2)
+                    Spacer(Modifier.weight(1f))
+                    TextAction("全部去掉", { expanded = false; onClear() }, color = p.danger)
                 }
             }
         }
     }
-}
-
-@Composable
-private fun BasketPill(
-    label: String,
-    textColor: Color,
-    bg: Color,
-    onClick: () -> Unit,
-) {
-    Text(
-        label,
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.Medium,
-        color = textColor,
-        maxLines = 1,
-        softWrap = false,
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-    )
 }

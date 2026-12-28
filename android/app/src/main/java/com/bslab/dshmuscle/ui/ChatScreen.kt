@@ -8,19 +8,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -36,18 +33,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -65,12 +55,14 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -80,225 +72,56 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlin.math.abs
 import com.bslab.dshmuscle.AppViewModel
 import com.bslab.dshmuscle.Link
-import com.bslab.dshmuscle.DownloadPostAction
 import com.bslab.dshmuscle.RemoteUiEvent
 import com.bslab.dshmuscle.UiState
-import androidx.compose.foundation.lazy.LazyListState
+import com.bslab.dshmuscle.data.ApprovalCopy
 import com.bslab.dshmuscle.data.AutoResumeItem
-import com.bslab.dshmuscle.data.ChatHtmlRefs
-import com.bslab.dshmuscle.data.ChatHtmlStores
-import com.bslab.dshmuscle.data.ChatImageRef
 import com.bslab.dshmuscle.data.ChatImageRefs
 import com.bslab.dshmuscle.data.ChatItem
 import com.bslab.dshmuscle.data.ChoiceCardKey
 import com.bslab.dshmuscle.data.ChoiceCardStore
+import com.bslab.dshmuscle.data.DrivingBriefEngine
 import com.bslab.dshmuscle.data.FailedSendStore
-import com.bslab.dshmuscle.data.OfflineOutboxStore
-import com.bslab.dshmuscle.data.OutboxEntry
 import com.bslab.dshmuscle.data.HostRequest
 import com.bslab.dshmuscle.data.NumberedChoicesParser
+import com.bslab.dshmuscle.data.OfflineOutboxStore
+import com.bslab.dshmuscle.data.OutboxEntry
 import com.bslab.dshmuscle.data.QueuedPromptItem
+import com.bslab.dshmuscle.data.SessionChangesSummary
+import com.bslab.dshmuscle.data.TextLocalization
 import com.bslab.dshmuscle.data.TransportRoute
 import com.bslab.dshmuscle.data.TransportRouteResolver
-import com.bslab.dshmuscle.data.SessionChangesSummary
 import com.bslab.dshmuscle.data.extractSessionChanges
 import com.bslab.dshmuscle.data.formatChoicePayload
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
-private enum class ChatSheet { None, Model, Permission, Rename, Archive, Question, Changes, Subagents, Artifacts }
+private enum class ChatSheet { None, More, Model, Permission, Rename, Archive, Question, Changes, Subagents, Artifacts }
 
-private sealed interface DisplayRow {
-    val key: String
-    data class Single(val item: ChatItem) : DisplayRow {
-        override val key: String get() = item.key
-    }
-    data class ToolGroup(
-        val tools: List<ChatItem.Tool>,
-        val pendingTool: String? = null,
-        val isActiveTail: Boolean = false,
-    ) : DisplayRow {
-        override val key: String get() = "tg-" + (tools.firstOrNull()?.key ?: pendingTool.orEmpty())
-    }
-    data class ReasoningGroup(
-        val firstKey: String,
-        val text: String,
-        val live: Boolean,
-        val streamStartedAtMs: Long = 0L,
-        val streamFirstTokenAtMs: Long? = null,
-        val streamEstTokens: Int = 0,
-    ) : DisplayRow {
-        override val key: String get() = "rg-$firstKey"
-    }
-    data class ImageGroup(val firstKey: String, val refs: List<ChatImageRef>) : DisplayRow {
-        override val key: String get() = "ig-$firstKey"
-    }
-}
+private const val LOAD_MORE_KEY = "load-more"
 
-private fun groupRows(
-    rows: List<ChatItem>,
-    turnRunning: Boolean,
-    conciseMode: Boolean = false,
-    hiddenDeliverables: Set<String> = emptySet(),
-): List<DisplayRow> {
-    if (conciseMode) {
-        val out = mutableListOf<DisplayRow>()
-        val images = mutableListOf<ChatImageRef>()
-        var imagesKey = ""
-        fun flushImages() {
-            if (images.isNotEmpty()) {
-                images.chunked(ChatImageRefs.MAX_REFS).forEachIndexed { i, part ->
-                    out += DisplayRow.ImageGroup(if (i == 0) imagesKey else "$imagesKey#$i", part)
-                }
-                images.clear()
-            }
-        }
-        fun single(row: ChatItem) {
-            flushImages()
-            out += DisplayRow.Single(row)
-        }
-        for (row in rows) {
-            if (row is ChatItem.Deliverable) {
-                if (row.key in hiddenDeliverables) continue
-                val ref = ChatImageRefs.imageDeliverableRef(row)
-                if (ref != null) {
-                    if (images.isEmpty()) imagesKey = row.key
-                    images += ref
-                    continue
-                }
-            }
-            when (row) {
-                is ChatItem.User -> single(row)
-                is ChatItem.Deliverable -> single(row)
-                is ChatItem.Command -> single(row)
-                is ChatItem.Outcome -> if (row.error) single(row)
-                is ChatItem.Assistant -> if (row.text.isNotBlank() || row.interrupted) single(row)
-                is ChatItem.Draft -> if (row.text.isNotBlank()) single(row)
-                is ChatItem.Tool -> Unit
-            }
-        }
-        flushImages()
-        return out
+/** Vertical rhythm: a new question opens a wide gap, work and its result sit close together. */
+private fun gapAbove(prev: DisplayRow?, row: DisplayRow): Dp {
+    fun isUser(r: DisplayRow?) = r is DisplayRow.Single && r.item is ChatItem.User
+    return when {
+        prev == null -> 0.dp
+        isUser(row) -> if (isUser(prev)) 10.dp else 26.dp
+        isUser(prev) -> 16.dp
+        prev is DisplayRow.Process -> 6.dp
+        row is DisplayRow.Process -> 12.dp
+        else -> 12.dp
     }
-    val out = mutableListOf<DisplayRow>()
-    val toolBuf = mutableListOf<ChatItem.Tool>()
-    var pendingTool: String? = null
-    var reasonKey: String? = null
-    val reasonBuf = mutableListOf<String>()
-    var reasonLive = false
-    var reasonStartedAtMs = 0L
-    var reasonFirstTokenAtMs: Long? = null
-    var reasonEstTokens = 0
-
-    fun flushTools() {
-        if (toolBuf.isNotEmpty() || pendingTool != null) {
-            out += DisplayRow.ToolGroup(toolBuf.toList(), pendingTool = pendingTool)
-            toolBuf.clear()
-            pendingTool = null
-        }
-    }
-
-    fun flushReason() {
-        if (reasonBuf.isNotEmpty()) {
-            out += DisplayRow.ReasoningGroup(
-                firstKey = reasonKey ?: "r",
-                text = reasonBuf.joinToString("\n\n"),
-                live = reasonLive,
-                streamStartedAtMs = reasonStartedAtMs,
-                streamFirstTokenAtMs = reasonFirstTokenAtMs,
-                streamEstTokens = reasonEstTokens,
-            )
-            reasonKey = null
-            reasonBuf.clear()
-            reasonLive = false
-            reasonStartedAtMs = 0L
-            reasonFirstTokenAtMs = null
-            reasonEstTokens = 0
-        }
-    }
-
-    val images = mutableListOf<ChatImageRef>()
-    var imagesKey = ""
-
-    fun flushImages() {
-        if (images.isNotEmpty()) {
-            images.chunked(ChatImageRefs.MAX_REFS).forEachIndexed { i, part ->
-                out += DisplayRow.ImageGroup(if (i == 0) imagesKey else "$imagesKey#$i", part)
-            }
-            images.clear()
-        }
-    }
-
-    for (row in rows) {
-        if (row is ChatItem.Deliverable) {
-            if (row.key in hiddenDeliverables) continue
-            val ref = ChatImageRefs.imageDeliverableRef(row)
-            if (ref != null) {
-                flushTools()
-                flushReason()
-                if (images.isEmpty()) imagesKey = row.key
-                images += ref
-                continue
-            }
-        }
-        flushImages()
-        when {
-            row is ChatItem.Tool -> {
-                flushReason()
-                toolBuf += row
-            }
-            row is ChatItem.Draft && row.text.isBlank() && row.reasoning.isBlank() -> {
-                // Tool-call preparation or empty stream gap: absorb into current tool box instead of spawning a separate bubble.
-                if (row.tool != null) {
-                    flushReason()
-                    pendingTool = row.tool
-                } else if (toolBuf.isNotEmpty()) {
-                    // Keep the active tool box continuous across brief inter-step gaps.
-                } else {
-                    flushReason()
-                    out += DisplayRow.Single(row)
-                }
-            }
-            row is ChatItem.Assistant && row.text.isBlank() && row.reasoning.isNotBlank() && !row.interrupted -> {
-                flushTools()
-                if (reasonKey == null) reasonKey = row.key
-                reasonBuf += row.reasoning
-            }
-            row is ChatItem.Draft && row.text.isBlank() && row.reasoning.isNotBlank() -> {
-                flushTools()
-                if (reasonKey == null) reasonKey = row.key
-                reasonBuf += row.reasoning
-                reasonLive = true
-                reasonStartedAtMs = row.startedAtMs
-                reasonFirstTokenAtMs = row.firstTokenAtMs
-                reasonEstTokens = row.estimatedOutputTokens
-            }
-            else -> {
-                flushTools()
-                flushReason()
-                out += DisplayRow.Single(row)
-            }
-        }
-    }
-    flushImages()
-    flushTools()
-    flushReason()
-
-    if (turnRunning && out.isNotEmpty()) {
-        val last = out.last()
-        if (last is DisplayRow.ToolGroup) {
-            out[out.lastIndex] = last.copy(isActiveTail = true)
-        }
-    }
-    return out
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -314,10 +137,10 @@ fun ChatScreen(
     val haptics = LocalHaptics.current
     val chat = state.chat ?: return
     val proj = chat.projections
-    val commandCenterCount = rememberCommandCenterSnapshot(state).pendingActionCount
+    TurnDoneBuzz(vm)
+    val waiting = rememberCommandCenterSnapshot(state)
     val scope = rememberCoroutineScope()
     var sheet by remember { mutableStateOf(ChatSheet.None) }
-    var menu by remember { mutableStateOf(false) }
     val exportStatus by vm.conversationExportStatus.collectAsStateWithLifecycle()
     var pendingExportSnapshot by remember { mutableStateOf<com.bslab.dshmuscle.data.ConversationExportSnapshot?>(null) }
     val exportMarkdownLauncher = rememberLauncherForActivityResult(
@@ -336,51 +159,56 @@ fun ChatScreen(
     val question = requests.filterIsInstance<HostRequest.Ask>().firstOrNull()
     val model = proj.nextModel ?: state.catalog?.default
     LaunchedEffect(question) { if (question == null && sheet == ChatSheet.Question) sheet = ChatSheet.None }
-
-    val list = rememberLazyListState()
-    val atBottom by remember { derivedStateOf { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let { it >= list.layoutInfo.totalItemsCount - 2 } ?: true } }
-    val lastText = (chat.rows.lastOrNull() as? ChatItem.Draft)?.let { it.text.length + it.reasoning.length } ?: 0
+    val density = LocalDensity.current
+    val list = rememberSaveable(chat.sessionId, saver = LazyListState.Saver) { LazyListState() }
+    val follow = rememberSaveable(chat.sessionId, saver = TailFollow.Saver) { TailFollow() }
+    val snapPx = with(density) { 72.dp.roundToPx() }
     val currentHostId = state.host?.deviceId.orEmpty()
     var holdKey by remember(currentHostId, chat.sessionId) { mutableStateOf<String?>(null) }
     var heldRow by remember(currentHostId, chat.sessionId) { mutableStateOf<DisplayRow.Single?>(null) }
     var heldPrevKey by remember(currentHostId, chat.sessionId) { mutableStateOf<String?>(null) }
     val selectionHold = holdKey != null
     val selectionHoldNow by rememberUpdatedState(selectionHold)
-    // 选字期间不跟到底部；释放时也不强制跳底（不把 selectionHold 当 key）。
-    LaunchedEffect(chat.rows.size, lastText / 32, chat.running) {
-        val count = list.layoutInfo.totalItemsCount
-        if (count > 0 && atBottom && !selectionHoldNow) list.scrollToItem(count - 1, 100_000)
-    }
-    LaunchedEffect(chat.sessionId, chat.loading) {
-        if (!chat.loading) {
-            val count = list.layoutInfo.totalItemsCount
-            if (count > 0) list.scrollToItem(count - 1, 100_000)
-        }
-    }
 
-    val density = LocalDensity.current
     val imeInsets = WindowInsets.ime
     val imeVisible by remember(density, imeInsets) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
     val imeVisibleNow by rememberUpdatedState(imeVisible)
     val focusManager = LocalFocusManager.current
     BackHandler(enabled = selectionHold) { focusManager.clearFocus() }
     var composerCollapsed by remember(chat.sessionId) { mutableStateOf(false) }
-    val scrollCollapse = remember(chat.sessionId, focusManager) {
+
+    // Scrolling back pauses following; settling at the end resumes it and brings the input box back.
+    LaunchedEffect(list, follow) {
+        snapshotFlow { list.isScrollInProgress }.drop(1).filter { !it }.collect {
+            follow.onSettled(list.distanceToEnd(), snapPx)
+            if (follow.following) composerCollapsed = false
+        }
+    }
+    // Every layout pass — new text, a choice card, a picture that finished loading, the keyboard —
+    // ends at the newest line while following. 选字期间不跟；释放时也不强制跳底。
+    LaunchedEffect(list, follow) {
+        snapshotFlow { list.layoutInfo }.collect {
+            if (follow.following && !selectionHoldNow && !list.isScrollInProgress && list.distanceToEnd() != 0) list.jumpToEnd()
+        }
+    }
+
+    val collapsePx = with(density) { 56.dp.toPx() }
+    val scrollWatch = remember(chat.sessionId, focusManager) {
         object : NestedScrollConnection {
+            private var travelled = 0f
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (selectionHoldNow) return Offset.Zero
-                if (source == NestedScrollSource.UserInput && abs(available.y) > 12f) {
-                    if (!composerCollapsed) composerCollapsed = true
+                if (selectionHoldNow || source != NestedScrollSource.UserInput || available.y == 0f) return Offset.Zero
+                if ((available.y > 0f) != (travelled > 0f)) travelled = 0f
+                travelled += available.y
+                follow.onUserDrag(available.y, list.canScrollBackward)
+                if (abs(travelled) > collapsePx) {
                     if (imeVisibleNow) focusManager.clearFocus()
+                    // Only reading back makes room; moving towards the end never hides the input box.
+                    if (travelled > 0f && !follow.following) composerCollapsed = true
                 }
                 return Offset.Zero
             }
         }
-    }
-    val linkColor = when (state.link) {
-        Link.Online -> p.mint
-        Link.Connecting, Link.Reconnecting -> p.amber
-        Link.Offline -> p.danger
     }
     // Settled rows only: streaming tokens change the tail draft, never the heavy image analysis.
     val tailDraft = chat.rows.lastOrNull() as? ChatItem.Draft
@@ -388,8 +216,9 @@ fun ChatScreen(
     val preparedRows = remember(settledRows) { ChatImageRefs.withToolImages(settledRows) }
     val hiddenDeliverables = remember(preparedRows) { ChatImageRefs.hiddenDeliverableKeys(preparedRows) }
     val displayRows = remember(preparedRows, tailDraft, chat.running, state.conciseMode, hiddenDeliverables) {
-        groupRows(if (tailDraft != null) preparedRows + tailDraft else preparedRows, chat.running, state.conciseMode, hiddenDeliverables)
+        buildTimeline(if (tailDraft != null) preparedRows + tailDraft else preparedRows, chat.running, state.conciseMode, hiddenDeliverables)
     }
+    val deliveredPaths = remember(preparedRows) { preparedRows.filterIsInstance<ChatItem.Deliverable>().mapTo(HashSet<String>()) { it.path } }
     val shownRows = remember(displayRows, heldRow, heldPrevKey) {
         val held = heldRow
         if (held == null) {
@@ -434,7 +263,7 @@ fun ChatScreen(
         } else {
             val lastRow = settledRows.lastOrNull() as? ChatItem.Assistant
             lastRow?.let { row ->
-                val visibleText = com.bslab.dshmuscle.data.DrivingBriefEngine.stripVoiceBriefMarkup(row.text)
+                val visibleText = DrivingBriefEngine.stripVoiceBriefMarkup(row.text)
                 val doc = NumberedChoicesParser.parse(visibleText)
                 if (doc.hasChoices) {
                     val key = ChoiceCardKey(
@@ -488,6 +317,7 @@ fun ChatScreen(
                 is RemoteUiEvent.ScrollChat -> {
                     val vp = list.layoutInfo.viewportSize.height
                     val distance = (if (vp > 0) vp else 720) * 0.65f * ev.direction
+                    if (ev.direction < 0) follow.onUserDrag(1f, list.canScrollBackward)
                     list.animateScrollBy(distance)
                 }
                 RemoteUiEvent.ExpandComposerForDraft -> {
@@ -510,10 +340,7 @@ fun ChatScreen(
                     val group = info.second.groups.firstOrNull { it.id == ev.groupId } ?: return@collect
                     choiceStore.selectSingle(ev.cardKey, group, ev.marker)
                     choiceStoreRev++
-                    if (ev.scrollToCard) {
-                        val total = list.layoutInfo.totalItemsCount
-                        if (total > 0) list.animateScrollToItem(total - 1)
-                    }
+                    if (ev.scrollToCard) list.glideToEnd()
                 }
                 is RemoteUiEvent.SubmitChoiceCard -> {
                     val info = latestActiveChoiceInfo ?: return@collect
@@ -555,117 +382,73 @@ fun ChatScreen(
         }
     }
 
-    val glass = LocalGlassStyle.current
     val clipboard = LocalClipboardManager.current
     fun copyCurrentSessionId() {
         if (chat.sessionId.isBlank()) {
-            vm.notifyCopied("此会话没有可复制的 ID")
+            vm.notifyCopied("这个会话还没有编号")
         } else {
             val message = try {
                 clipboard.setText(AnnotatedString(chat.sessionId))
                 haptics?.tick()
-                "已复制 Session ID"
+                "已复制会话编号"
             } catch (_: RuntimeException) {
                 "复制失败，请重试"
             }
             vm.notifyCopied(message)
         }
     }
-    Column(Modifier.fillMaxSize().imePadding()) {
-        // Ultra-compact single-row top bar: maximizes vertical space on bar phones.
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .let { if (glass.active) it.background(p.ink.copy(alpha = glass.barAlpha)) else it }
-                .statusBarsPadding()
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { haptics?.tick(); onOpenDrawer() }, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.menu, if (sidebarPinned) "收起或展开侧栏" else "打开侧栏", tint = p.text, modifier = Modifier.size(21.dp))
-            }
-            Column(
-                Modifier
-                    .weight(1f)
-                    .combinedClickable(
-                        onClick = { vm.retryLink() },
-                        onLongClick = { copyCurrentSessionId() },
-                    ),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Dot(linkColor, pulse = state.link == Link.Connecting || state.link == Link.Reconnecting, size = 7)
-                    Text(chat.title, style = MaterialTheme.typography.titleMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                val route = TransportRouteResolver.resolve(state.link, state.negotiatedTransport)
-                val routeColor = when (route) {
-                    TransportRoute.LanDirect, TransportRoute.P2pDirect -> p.mint
-                    TransportRoute.CloudRelay -> p.accent
-                    TransportRoute.Connecting, TransportRoute.Reconnecting -> p.amber
-                    TransportRoute.Offline -> p.muted
-                }
-                Text(
-                    TransportRouteResolver.label(route),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = routeColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            CommandCenterButton(commandCenterCount) { vm.openCommandCenter() }
-            IconButton(onClick = { haptics?.tick(); vm.enterDrivingMode() }, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    Icons.driving,
-                    "开车语音简报模式",
-                    tint = if (state.drivingMode || (state.conciseMode && state.autoVoiceBriefEnabled)) p.mint else p.text,
-                    modifier = Modifier.size(19.dp),
-                )
-            }
-            if (state.hostCapabilities.hasFreefallScreen) {
-                IconButton(onClick = { vm.openRemoteScreen() }, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.screen, "电脑副屏", tint = p.accent, modifier = Modifier.size(19.dp))
-                }
-            }
-            IconButton(onClick = { vm.openWorkspaceFiles() }, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.folderOpen, "工作区文件", tint = p.text, modifier = Modifier.size(19.dp))
-            }
-            Box {
-                IconButton(onClick = { menu = true }, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.more, "更多", tint = p.text, modifier = Modifier.size(19.dp))
-                }
-                val menuAgentCount = proj.subagents.size + (proj.agentTeam?.teammates?.size ?: 0)
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = p.cardHigh) {
-                    MenuRow(Icons.driving, "开车语音简报模式") { menu = false; vm.enterDrivingMode() }
-                    MenuRow(Icons.copy, "复制 Session ID") { menu = false; copyCurrentSessionId() }
-                    MenuRow(Icons.file, "本会话产出物（${sessionArtifacts.size}）") { menu = false; sheet = ChatSheet.Artifacts }
-                    MenuRow(Icons.edit, "本会话改动总览（${changesSummary.totalCount}）") { menu = false; sheet = ChatSheet.Changes }
-                    MenuRow(Icons.bolt, "子智能体 / 团队协作（$menuAgentCount）") { menu = false; sheet = ChatSheet.Subagents }
-                    MenuRow(Icons.model, "模型额度与用量") { menu = false; vm.openQuotas() }
-                    MenuRow(Icons.terminal, "远程终端") { menu = false; vm.openTerminal() }
-                    MenuRow(Icons.bolt, "电脑联动（任务 / MCP）") { menu = false; vm.openLinkageHub() }
-                    MenuRow(Icons.folderOpen, "浏览工作区文件") { menu = false; vm.openWorkspaceFiles() }
-                    MenuRow(Icons.shield, "权限 / Plan / 沙箱模式") { menu = false; sheet = ChatSheet.Permission }
-                    MenuRow(Icons.compress, "压缩上下文") { menu = false; vm.compact() }
-                    MenuRow(Icons.file, if (exportStatus != null) "正在导出 Markdown…" else "导出对话为 Markdown") {
-                        menu = false
-                        if (exportStatus != null) return@MenuRow
-                        val snapshot = vm.prepareConversationMarkdownExport() ?: return@MenuRow
-                        pendingExportSnapshot = snapshot
-                        runCatching {
-                            exportMarkdownLauncher.launch(snapshot.suggestedFileName)
-                        }.onFailure {
-                            pendingExportSnapshot = null
-                            vm.showError("无法打开系统保存位置选择器")
-                        }
-                    }
-                    MenuRow(Icons.bolt, "连接与保活诊断") { menu = false; vm.openDiagnostics() }
-                    MenuRow(Icons.edit, "重命名") { menu = false; sheet = ChatSheet.Rename }
-                    MenuRow(Icons.fork, "从这里分叉") { menu = false; vm.fork(chat.sessionId) }
-                    MenuRow(Icons.archive, "归档会话") { menu = false; sheet = ChatSheet.Archive }
-                }
-            }
-        }
 
-        // Auto-hide secondary control strip while the keyboard is open so the chat area stays roomy.
+    fun quoteIntoComposer(quoted: String) {
+        if (quoted.isEmpty()) return
+        composerCollapsed = false
+        vm.insertIntoComposer(quoted)
+    }
+
+    fun exportMarkdown() {
+        if (exportStatus != null) return
+        val snapshot = vm.prepareConversationMarkdownExport() ?: return
+        pendingExportSnapshot = snapshot
+        runCatching { exportMarkdownLauncher.launch(snapshot.suggestedFileName) }.onFailure {
+            pendingExportSnapshot = null
+            vm.showError("无法打开系统保存位置选择器")
+        }
+    }
+
+    // Older messages are inserted above; remember what was on screen so the view does not jump.
+    var anchor by remember(chat.sessionId) { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
+    LaunchedEffect(shownRows.size) {
+        if (anchor.isEmpty()) return@LaunchedEffect
+        val offset = if (chat.hasMore) 1 else 0
+        anchor.firstNotNullOfOrNull { (k, off) ->
+            shownRows.indexOfFirst { it.key == k }.takeIf { it >= 0 }?.let { it to off }
+        }?.let { (index, off) -> list.scrollToItem(index + offset, -off) }
+        anchor = emptyList()
+    }
+
+    val place = listOf(state.host?.name.orEmpty(), chat.title).filter { it.isNotBlank() }.joinToString(" · ")
+    var postponed by rememberSaveable(chat.sessionId) { mutableStateOf<String?>(null) }
+    val request: HostRequest? = approval ?: question
+    // Never slide an approval under fingers that are typing; a slim bar announces it instead.
+    val showRequest = request != null && postponed != request.eventId && !imeVisible
+    val latestReplyKey = remember(shownRows, chat.running) {
+        if (chat.running) null
+        else shownRows.lastOrNull { it is DisplayRow.Single && it.item is ChatItem.Assistant }?.key
+    }
+
+    Column(Modifier.fillMaxSize().imePadding()) {
+        ChatTopBar(
+            state = state,
+            title = chat.title,
+            sidebarPinned = sidebarPinned,
+            badge = waiting.badgeText,
+            onMenu = onOpenDrawer,
+            onRetry = vm::retryLink,
+            onCopyId = ::copyCurrentSessionId,
+            onOpenWaiting = { if (request != null && !showRequest) { focusManager.clearFocus(); postponed = null } else vm.openCommandCenter() },
+            onScreen = vm::openRemoteScreen,
+            onMore = { sheet = ChatSheet.More },
+        )
+
         RemoteControlHud(
             hud = remoteHud,
             onStopAndSend = { vm.stopRemoteRecordingAndSend() },
@@ -673,688 +456,413 @@ fun ChatScreen(
             onSendStagedDraft = { vm.requestSendStagedDraft() },
             onClearStagedDraft = { vm.requestClearStagedDraft() },
         )
-        exportStatus?.let { statusText ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 3.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(p.accent.copy(alpha = 0.12f))
-                    .border(1.dp, p.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CircularProgressIndicator(Modifier.size(14.dp), color = p.accent, strokeWidth = 2.dp)
-                Text(
-                    statusText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = p.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "取消",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = p.muted,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier
-                        .clickable { vm.cancelConversationExport() }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-            }
-        }
-        if (!imeVisible) {
-            proj.context?.let { c ->
-                LinearProgressIndicator(
-                    progress = { c.fraction },
-                    color = if (c.fraction > 0.8f) p.amber else p.accent,
-                    trackColor = p.stroke,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp).height(2.dp),
-                )
-            }
-            if (proj.todos.isNotEmpty()) TodoPanel(proj.todos)
-            if (pendingAutoResume.isNotEmpty()) {
-                AutoResumeBanner(
-                    items = pendingAutoResume,
-                    onResumeAll = { vm.resumeAutoSessions(pendingAutoResume.map { it.sessionId }) },
-                    onResumeOne = { id -> vm.resumeAutoSessions(listOf(id)) },
-                    onDismissAll = { vm.dismissAutoResume(pendingAutoResume.map { it.sessionId }) },
-                )
-            }
-            chat.goal?.let { g ->
-                GoalStrip(goal = g, onAction = vm::goalAction, modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp))
-            }
-        }
-
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-        Box(
-            Modifier
-                .constrainMaxWidth(layout.chatMaxWidthDp)
-                .fillMaxWidth()
-                .fillMaxHeight(),
-        ) {
-            if (chat.loading) {
-                CircularProgressIndicator(Modifier.align(Alignment.Center).size(26.dp), color = p.accent, strokeWidth = 2.dp)
-            } else if (chat.rows.isEmpty()) {
-                val effectivePerm = proj.effectivePermission
-                val sandboxLabel = when (effectivePerm) {
-                    "read-only" -> "只读沙箱"
-                    "danger-full-access" -> "完全访问"
-                    "workspace-write" -> "工作区可写"
-                    null -> "默认权限"
-                    else -> state.permissionPresets.firstOrNull { it.value == effectivePerm }?.let {
-                        com.bslab.dshmuscle.data.TextLocalization.localizePermissionPreset(it.value, it.name, it.description).first
-                    } ?: effectivePerm
-                }
-                val modeLabel = if (proj.planMode) "Plan 先规划" else "标准模式"
-                val greeting = remember {
-                    when (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) {
-                        in 5..10 -> "早上好"
-                        in 11..13 -> "中午好"
-                        in 14..18 -> "下午好"
-                        else -> "晚上好"
-                    }
-                }
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(greeting, style = MaterialTheme.typography.headlineMedium, color = p.text)
-                    Text("今天想做点什么？", style = MaterialTheme.typography.bodyMedium, color = p.muted)
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+        CenteredMaxWidth(layout.chatMaxWidthDp) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                exportStatus?.let { statusText ->
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(Radius.medium).background(p.cardHigh).padding(start = 14.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        WelcomeSelectChip(
-                            icon = Icons.model,
-                            label = modelLabel(state.catalog, model),
-                            accent = false,
-                            onClick = { sheet = ChatSheet.Model },
-                        )
-                        WelcomeSelectChip(
-                            icon = Icons.edit,
-                            label = modeLabel,
-                            accent = proj.planMode,
-                            onClick = { vm.togglePlanMode() },
-                        )
-                        WelcomeSelectChip(
-                            icon = Icons.shield,
-                            label = sandboxLabel,
-                            accent = effectivePerm == "danger-full-access",
-                            onClick = { sheet = ChatSheet.Permission },
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    val quickPrompts = listOf(
-                        "看看工作区" to "先帮我看看当前工作区有哪些文件和近期改动",
-                        "梳理待办" to "帮我梳理一下当前项目接下来最值得优先做的 3 件事",
-                        "写个小脚本" to "帮我写一个小脚本解决下面这个重复操作：",
-                        "总结进展" to "总结一下这个项目最近的提交记录和当前进展",
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        quickPrompts.chunked(2).forEach { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                pair.forEach { (label, promptText) ->
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(p.card.copy(alpha = if (glass.active) 0.72f else 0.92f))
-                                            .border(1.dp, p.stroke, RoundedCornerShape(14.dp))
-                                            .clickable {
-                                                haptics?.tick()
-                                                composerCollapsed = false
-                                                vm.insertIntoComposer(promptText)
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            label,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = p.text,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        CircularProgressIndicator(Modifier.size(15.dp), color = p.accent, strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(statusText, style = MaterialTheme.typography.bodyMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        TextAction("取消", { vm.cancelConversationExport() }, color = p.text2)
                     }
                 }
-            } else {
-            CompositionLocalProvider(LocalChatImages provides imageSource) {
-            LazyColumn(
-                state = list,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
-                modifier = Modifier.fillMaxSize().nestedScroll(scrollCollapse)
-                    .pointerInput(selectionHold, focusManager) {
-                        if (!selectionHold) return@pointerInput
-                        // 仅响应没有被子控件消费的短按，保留列表滚动和选区手柄拖动。
-                        awaitEachGesture {
-                            val down = awaitFirstDown()
-                            val up = waitForUpOrCancellation()
-                            if (up != null && up.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
-                                focusManager.clearFocus()
-                            }
-                        }
-                    },
-            ) {
-                if (chat.hasMore) {
-                    item(key = "load-more") {
-                        Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-                            Row(
-                                Modifier
-                                    .clip(CircleShape)
-                                    .background(p.cardHigh)
-                                    .border(1.dp, p.stroke, CircleShape)
-                                    .clickable(enabled = !chat.loadingMore) { vm.loadEarlier() }
-                                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (chat.loadingMore) {
-                                    CircularProgressIndicator(Modifier.size(13.dp), color = p.accent, strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.history, null, tint = p.accent, modifier = Modifier.size(15.dp))
-                                }
-                                Text(
-                                    if (chat.loadingMore) "加载中…" else "加载更早消息",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = p.accent,
-                                )
-                            }
-                        }
-                    }
-                }
-                items(shownRows, key = { it.key }) { entry ->
-                    when (entry) {
-                        is DisplayRow.ToolGroup -> ToolGroupCard(
-                            tools = entry.tools,
-                            pendingTool = entry.pendingTool,
-                            isActiveTail = entry.isActiveTail,
+                if (!imeVisible && !layout.isCompactHeight) {
+                    if (proj.todos.isNotEmpty()) TodoPanel(proj.todos)
+                    if (pendingAutoResume.isNotEmpty()) {
+                        AutoResumeBanner(
+                            items = pendingAutoResume,
+                            onResumeAll = { vm.resumeAutoSessions(pendingAutoResume.map { it.sessionId }) },
+                            onResumeOne = { id -> vm.resumeAutoSessions(listOf(id)) },
+                            onDismissAll = { vm.dismissAutoResume(pendingAutoResume.map { it.sessionId }) },
                         )
-                        is DisplayRow.ReasoningGroup -> ReasoningBox(
-                            text = entry.text,
-                            live = entry.live,
-                            keyHint = entry.firstKey,
-                            streamStartedAtMs = entry.streamStartedAtMs,
-                            streamFirstTokenAtMs = entry.streamFirstTokenAtMs,
-                            streamEstTokens = entry.streamEstTokens,
-                            onCopied = { vm.notifyCopied() },
-                            onQuote = { raw -> quoteTargetText = raw },
-                            onQuoteSelection = { selected ->
-                                val q = formatSelectionQuote(selected)
-                                if (q.isNotEmpty()) {
-                                    composerCollapsed = false
-                                    vm.insertIntoComposer(q)
-                                }
-                            },
-                            onTranslateReasoning = vm::translateReasoning,
-                        )
-                        is DisplayRow.ImageGroup -> ChatImageBubble(refs = entry.refs)
-                        is DisplayRow.Single -> {
-                            val fullAssistantVisibleText = (entry.item as? ChatItem.Assistant)?.let {
-                                com.bslab.dshmuscle.data.DrivingBriefEngine.stripVoiceBriefMarkup(it.text)
-                            }
-                            val choiceDoc = if (
-                                entry.item is ChatItem.Assistant &&
-                                lastAssistantChoiceInfo?.first?.messageKey == entry.item.key
-                            ) {
-                                lastAssistantChoiceInfo.second
-                            } else {
-                                null
-                            }
-                            val renderItem = if (choiceDoc != null && entry.item is ChatItem.Assistant) {
-                                entry.item.copy(text = choiceDoc.bodyMarkdown)
-                            } else {
-                                entry.item
-                            }
-                            val skipEmptyChoiceBubble = choiceDoc != null &&
-                                renderItem is ChatItem.Assistant &&
-                                renderItem.text.isBlank() &&
-                                renderItem.reasoning.isBlank() &&
-                                !renderItem.interrupted
-                            if (!skipEmptyChoiceBubble) key(currentHostId, chat.sessionId) {
-                                ChatRow(
-                                    item = renderItem,
-                                    conciseMode = state.conciseMode,
-                                    speakingKey = state.speakingKey,
-                                    fullQuoteText = fullAssistantVisibleText,
-                                    onCopied = { vm.notifyCopied() },
-                                    onQuote = { raw ->
-                                        if (renderItem is ChatItem.Assistant) {
-                                            quoteTargetText = fullAssistantVisibleText?.ifBlank { raw } ?: raw
-                                        } else {
-                                            vm.insertIntoComposer(raw)
-                                        }
-                                    },
-                                    onQuoteSelection = { selected ->
-                                        val quoted = formatSelectionQuote(selected)
-                                        if (quoted.isNotEmpty()) {
-                                            composerCollapsed = false
-                                            vm.insertIntoComposer(quoted)
-                                        }
-                                    },
-                                    onSelectionHold = { holding ->
-                                        if (holding) {
-                                            holdKey = entry.key
-                                            if (renderItem is ChatItem.Draft) {
-                                                heldRow = entry
-                                                heldPrevKey = shownRows.getOrNull(shownRows.indexOfFirst { it.key == entry.key } - 1)?.key
-                                            } else {
-                                                heldRow = null
-                                            }
-                                        } else if (holdKey == entry.key) {
-                                            holdKey = null
-                                            heldRow = null
-                                        }
-                                    },
-                                    onOpenFile = { path -> vm.downloadAndOpen(path) },
-                                    onToggleSpeak = vm::toggleSpeak,
-                                    onExportCard = { body -> vm.exportReplyCard(body, (p.ink.red + p.ink.green + p.ink.blue) < 1.5f) },
-                                    onTranslateReasoning = vm::translateReasoning,
-                                )
-                            }
-                        }
                     }
-                }
-                lastAssistantChoiceInfo?.let { (cardKey, doc) ->
-                    val fullChoiceReplyText = (settledRows.lastOrNull() as? ChatItem.Assistant)?.let {
-                        com.bslab.dshmuscle.data.DrivingBriefEngine.stripVoiceBriefMarkup(it.text)
-                    }
-                    val quoteFullReplyAction: (() -> Unit)? = fullChoiceReplyText
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { full -> { quoteTargetText = full } }
-                    val quoteChoiceSelection: (String) -> Unit = { quoted ->
-                        if (quoted.isNotEmpty()) {
-                            composerCollapsed = false
-                            vm.insertIntoComposer(quoted)
-                        }
-                    }
-                    if (doc.isSingleQuickGroup) {
-                        val quickChoices = doc.groups[0].options.map { opt ->
-                            QuickChoice(opt.marker, opt.label, opt.recommended, opt.sendText)
-                        }
-                        item(key = "quick-choices-${cardKey.messageKey}") {
-                            val cardState = remember(cardKey, choiceStoreRev) { choiceStore.stateFor(cardKey) }
-                            QuickChoiceCards(
-                                choices = quickChoices,
-                                enabled = state.link == Link.Online,
-                                busy = cardState.submitting || cardState.submitted,
-                                remoteFocusedMarker = if (
-                                    remoteHud.focus.choiceFocusActive &&
-                                    remoteHud.focus.focusedChoiceCardKey == cardKey
-                                ) {
-                                    remoteHud.focus.focusedOptionMarker
-                                } else {
-                                    null
-                                },
-                                onPick = { c ->
-                                    val attempt = choiceStore.beginQuickSubmit(cardKey) ?: return@QuickChoiceCards
-                                    choiceStoreRev++
-                                    haptics?.click()
-                                    composerCollapsed = false
-                                    vm.sendChoiceText(currentHostId, chat.sessionId, c.sendText) { ok ->
-                                        if (choiceStore.finishSubmit(cardKey, attempt, ok)) {
-                                            choiceStoreRev++
-                                        }
-                                    }
-                                },
-                                onQuoteSelection = quoteChoiceSelection,
-                                onQuoteFullReply = quoteFullReplyAction,
-                                onCopied = { vm.notifyCopied() },
-                            )
-                        }
-                    } else {
-                        item(key = "multi-choices-${cardKey.messageKey}") {
-                            val cardState = remember(cardKey, choiceStoreRev) { choiceStore.stateFor(cardKey) }
-                            NumberedChoiceCard(
-                                groups = doc.groups,
-                                state = cardState,
-                                online = state.link == Link.Online,
-                                remoteFocusedGroupId = if (
-                                    remoteHud.focus.choiceFocusActive &&
-                                    remoteHud.focus.focusedChoiceCardKey == cardKey
-                                ) {
-                                    remoteHud.focus.focusedGroupId
-                                } else {
-                                    null
-                                },
-                                remoteFocusedMarker = if (
-                                    remoteHud.focus.choiceFocusActive &&
-                                    remoteHud.focus.focusedChoiceCardKey == cardKey
-                                ) {
-                                    remoteHud.focus.focusedOptionMarker
-                                } else {
-                                    null
-                                },
-                                onToggle = { group, marker ->
-                                    choiceStore.toggle(cardKey, group, marker)
-                                    choiceStoreRev++
-                                },
-                                onFillComposer = {
-                                    val payload = formatChoicePayload(doc.groups, choiceStore.stateFor(cardKey).selections)
-                                    if (payload.isNotBlank()) {
-                                        composerCollapsed = false
-                                        vm.insertIntoComposer(payload)
-                                    }
-                                },
-                                onSubmit = {
-                                    val latest = choiceStore.stateFor(cardKey)
-                                    val payload = formatChoicePayload(doc.groups, latest.selections)
-                                    if (payload.isBlank()) return@NumberedChoiceCard
-                                    val attempt = choiceStore.beginSubmit(cardKey, doc.groups) ?: return@NumberedChoiceCard
-                                    choiceStoreRev++
-                                    composerCollapsed = false
-                                    vm.sendChoiceText(currentHostId, chat.sessionId, payload) { ok ->
-                                        if (choiceStore.finishSubmit(cardKey, attempt, ok)) {
-                                            choiceStoreRev++
-                                        }
-                                    }
-                                },
-                                onQuoteSelection = quoteChoiceSelection,
-                                onQuoteFullReply = quoteFullReplyAction,
-                                onCopied = { vm.notifyCopied() },
-                            )
-                        }
-                    }
-                }
-                val lastDisplay = displayRows.lastOrNull()
-                val alreadyActive = if (state.conciseMode) {
-                    lastDisplay is DisplayRow.Single && lastDisplay.item is ChatItem.Draft
-                } else {
-                    (lastDisplay is DisplayRow.ToolGroup && lastDisplay.isActiveTail) ||
-                        (lastDisplay is DisplayRow.ReasoningGroup && lastDisplay.live) ||
-                        chat.rows.lastOrNull() is ChatItem.Draft
-                }
-                if (chat.running && !alreadyActive) item(key = "thinking") { Thinking() }
-            }
-            }
-            }
-
-            // Floating scroll-to-bottom button when scrolled up reading history
-            androidx.compose.animation.AnimatedVisibility(
-                visible = !atBottom && chat.rows.isNotEmpty(),
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-            ) {
-                IconButton(
-                    onClick = {
-                        scope.launch {
-                            val total = list.layoutInfo.totalItemsCount
-                            if (total > 0) list.animateScrollToItem(total - 1)
-                        }
-                    },
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(p.cardHigh)
-                        .border(1.dp, p.accent.copy(alpha = 0.45f), CircleShape),
-                ) {
-                    Icon(Icons.down, "回到底部", tint = p.accent, modifier = Modifier.size(20.dp))
+                    chat.goal?.let { g -> GoalStrip(goal = g, onAction = vm::goalAction) }
                 }
             }
         }
+
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Box(Modifier.constrainMaxWidth(layout.chatMaxWidthDp).fillMaxWidth().fillMaxHeight()) {
+                if (chat.loading) {
+                    CircularProgressIndicator(Modifier.align(Alignment.Center).size(26.dp), color = p.accent, strokeWidth = 2.dp)
+                } else if (chat.rows.isEmpty()) {
+                    EmptyChat(Modifier.align(Alignment.Center)) { prompt ->
+                        composerCollapsed = false
+                        vm.insertIntoComposer(prompt)
+                    }
+                } else {
+                    CompositionLocalProvider(
+                        LocalChatImages provides imageSource,
+                        LocalDeliveredPaths provides deliveredPaths,
+                    ) {
+                        LazyColumn(
+                            state = list,
+                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 16.dp),
+                            modifier = Modifier.fillMaxSize().fadeEdges(bottom = 14.dp).nestedScroll(scrollWatch)
+                                .pointerInput(selectionHold, focusManager) {
+                                    if (!selectionHold) return@pointerInput
+                                    // 仅响应没有被子控件消费的短按，保留列表滚动和选区手柄拖动。
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown()
+                                        val up = waitForUpOrCancellation()
+                                        if (up != null && up.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
+                                            focusManager.clearFocus()
+                                        }
+                                    }
+                                },
+                        ) {
+                            if (chat.hasMore) {
+                                item(key = LOAD_MORE_KEY, contentType = LOAD_MORE_KEY) {
+                                    Box(Modifier.fillMaxWidth().padding(bottom = 14.dp), contentAlignment = Alignment.Center) {
+                                        if (chat.loadingMore) {
+                                            Box(Modifier.height(38.dp), contentAlignment = Alignment.Center) {
+                                                CircularProgressIndicator(Modifier.size(17.dp), color = p.accent, strokeWidth = 2.dp)
+                                            }
+                                        } else {
+                                            TextAction("看更早的消息", {
+                                                anchor = list.layoutInfo.visibleItemsInfo
+                                                    .filter { it.key != LOAD_MORE_KEY }
+                                                    .map { it.key.toString() to it.offset }
+                                                vm.loadEarlier()
+                                            }, icon = Icons.history)
+                                        }
+                                    }
+                                }
+                            }
+                            itemsIndexed(shownRows, key = { _, row -> row.key }, contentType = { _, row -> row::class }) { index, entry ->
+                                Box(Modifier.fillMaxWidth().padding(top = gapAbove(shownRows.getOrNull(index - 1), entry))) {
+                                    when (entry) {
+                                        is DisplayRow.Process -> ProcessRow(
+                                            row = entry,
+                                            onCopied = { vm.notifyCopied() },
+                                            onQuote = { raw -> quoteTargetText = raw },
+                                            onQuoteSelection = { selected -> quoteIntoComposer(formatSelectionQuote(selected)) },
+                                            onTranslate = vm::translateReasoning,
+                                            onToggle = { open ->
+                                                if (open) follow.pause() else scope.launch {
+                                                    withFrameNanos { }
+                                                    follow.onSettled(list.distanceToEnd(), snapPx)
+                                                }
+                                            },
+                                        )
+                                        is DisplayRow.ImageGroup -> ChatImageBubble(refs = entry.refs)
+                                        is DisplayRow.Single -> {
+                                            val fullAssistantVisibleText = (entry.item as? ChatItem.Assistant)?.let {
+                                                DrivingBriefEngine.stripVoiceBriefMarkup(it.text)
+                                            }
+                                            val choiceDoc = if (
+                                                entry.item is ChatItem.Assistant &&
+                                                lastAssistantChoiceInfo?.first?.messageKey == entry.item.key
+                                            ) {
+                                                lastAssistantChoiceInfo.second
+                                            } else {
+                                                null
+                                            }
+                                            val renderItem = if (choiceDoc != null && entry.item is ChatItem.Assistant) {
+                                                entry.item.copy(text = choiceDoc.bodyMarkdown)
+                                            } else {
+                                                entry.item
+                                            }
+                                            val skipEmptyChoiceBubble = choiceDoc != null &&
+                                                renderItem is ChatItem.Assistant &&
+                                                renderItem.text.isBlank() &&
+                                                !renderItem.interrupted
+                                            if (!skipEmptyChoiceBubble) key(currentHostId, chat.sessionId) {
+                                                ChatRow(
+                                                    item = renderItem,
+                                                    conciseMode = state.conciseMode,
+                                                    speakingKey = state.speakingKey,
+                                                    fullQuoteText = fullAssistantVisibleText,
+                                                    latestReply = entry.key == latestReplyKey && choiceDoc == null,
+                                                    onCopied = { vm.notifyCopied() },
+                                                    onQuote = { raw ->
+                                                        if (renderItem is ChatItem.Assistant) {
+                                                            quoteTargetText = fullAssistantVisibleText?.ifBlank { raw } ?: raw
+                                                        } else {
+                                                            quoteIntoComposer(raw)
+                                                        }
+                                                    },
+                                                    onQuoteSelection = { selected -> quoteIntoComposer(formatSelectionQuote(selected)) },
+                                                    onSelectionHold = { holding ->
+                                                        if (holding) {
+                                                            holdKey = entry.key
+                                                            if (renderItem is ChatItem.Draft) {
+                                                                heldRow = entry
+                                                                heldPrevKey = shownRows.getOrNull(shownRows.indexOfFirst { it.key == entry.key } - 1)?.key
+                                                            } else {
+                                                                heldRow = null
+                                                            }
+                                                        } else if (holdKey == entry.key) {
+                                                            holdKey = null
+                                                            heldRow = null
+                                                        }
+                                                    },
+                                                    onOpenFile = { path -> vm.downloadAndOpen(path) },
+                                                    onToggleSpeak = vm::toggleSpeak,
+                                                    onExportCard = { body -> vm.exportReplyCard(body, p.isDark) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            lastAssistantChoiceInfo?.let { (cardKey, doc) ->
+                                val fullChoiceReplyText = (settledRows.lastOrNull() as? ChatItem.Assistant)?.let {
+                                    DrivingBriefEngine.stripVoiceBriefMarkup(it.text)
+                                }
+                                val quoteFullReplyAction: (() -> Unit)? = fullChoiceReplyText
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?.let { full -> { quoteTargetText = full } }
+                                val remoteOnCard = remoteHud.connected && remoteHud.focus.choiceFocusActive && remoteHud.focus.focusedChoiceCardKey == cardKey
+                                if (doc.isSingleQuickGroup) {
+                                    val quickChoices = doc.groups[0].options.map { opt ->
+                                        QuickChoice(opt.marker, opt.label, opt.recommended, opt.sendText)
+                                    }
+                                    item(key = "quick-choices-${cardKey.messageKey}") {
+                                        val cardState = remember(cardKey, choiceStoreRev) { choiceStore.stateFor(cardKey) }
+                                        Box(Modifier.padding(top = 14.dp)) {
+                                            QuickChoiceCards(
+                                                choices = quickChoices,
+                                                enabled = state.link == Link.Online,
+                                                busy = cardState.submitting || cardState.submitted,
+                                                remoteFocusedMarker = if (remoteOnCard) remoteHud.focus.focusedOptionMarker else null,
+                                                onPick = { c ->
+                                                    val attempt = choiceStore.beginQuickSubmit(cardKey) ?: return@QuickChoiceCards
+                                                    choiceStoreRev++
+                                                    haptics?.click()
+                                                    composerCollapsed = false
+                                                    vm.sendChoiceText(currentHostId, chat.sessionId, c.sendText) { ok ->
+                                                        if (choiceStore.finishSubmit(cardKey, attempt, ok)) {
+                                                            choiceStoreRev++
+                                                        }
+                                                    }
+                                                },
+                                                onQuoteSelection = ::quoteIntoComposer,
+                                                onQuoteFullReply = quoteFullReplyAction,
+                                                onCopied = { vm.notifyCopied() },
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    item(key = "multi-choices-${cardKey.messageKey}") {
+                                        val cardState = remember(cardKey, choiceStoreRev) { choiceStore.stateFor(cardKey) }
+                                        Box(Modifier.padding(top = 14.dp)) {
+                                            NumberedChoiceCard(
+                                                groups = doc.groups,
+                                                state = cardState,
+                                                online = state.link == Link.Online,
+                                                remoteFocusedGroupId = if (remoteOnCard) remoteHud.focus.focusedGroupId else null,
+                                                remoteFocusedMarker = if (remoteOnCard) remoteHud.focus.focusedOptionMarker else null,
+                                                onToggle = { group, marker ->
+                                                    choiceStore.toggle(cardKey, group, marker)
+                                                    choiceStoreRev++
+                                                },
+                                                onFillComposer = {
+                                                    val payload = formatChoicePayload(doc.groups, choiceStore.stateFor(cardKey).selections)
+                                                    if (payload.isNotBlank()) quoteIntoComposer(payload)
+                                                },
+                                                onSubmit = {
+                                                    val latest = choiceStore.stateFor(cardKey)
+                                                    val payload = formatChoicePayload(doc.groups, latest.selections)
+                                                    if (payload.isBlank()) return@NumberedChoiceCard
+                                                    val attempt = choiceStore.beginSubmit(cardKey, doc.groups) ?: return@NumberedChoiceCard
+                                                    choiceStoreRev++
+                                                    composerCollapsed = false
+                                                    vm.sendChoiceText(currentHostId, chat.sessionId, payload) { ok ->
+                                                        if (choiceStore.finishSubmit(cardKey, attempt, ok)) {
+                                                            choiceStoreRev++
+                                                        }
+                                                    }
+                                                },
+                                                onQuoteSelection = ::quoteIntoComposer,
+                                                onQuoteFullReply = quoteFullReplyAction,
+                                                onCopied = { vm.notifyCopied() },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (chat.running && !timelineShowsActivity(displayRows)) {
+                                item(key = "thinking") { Box(Modifier.padding(top = 16.dp)) { Thinking() } }
+                            }
+                        }
+                    }
+                }
+
+                val awayFromEnd by remember(list) {
+                    derivedStateOf { list.canScrollForward && (list.distanceToEnd()?.let { it > snapPx } ?: true) }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = awayFromEnd && !chat.loading && chat.rows.isNotEmpty(),
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp),
+                ) {
+                    Box(
+                        Modifier.size(44.dp).floating(CircleShape).clickable {
+                            haptics?.tick()
+                            follow.resume()
+                            composerCollapsed = false
+                            scope.launch { list.glideToEnd() }
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) { androidx.compose.material3.Icon(Icons.down, "回到底部", tint = p.accent, modifier = Modifier.size(21.dp)) }
+                }
+            }
         }
 
         CenteredMaxWidth(layout.chatMaxWidthDp) {
             Column(Modifier.fillMaxWidth()) {
-        approval?.let { req ->
-            val token = state.approvalTokens[req.eventId]
-            androidx.compose.runtime.key(token?.stableKey() ?: req.eventId) {
-                ApprovalCard(
-                    req = req,
-                    busy = req.eventId in state.inFlightApprovalIds,
-                    remoteFocusedOption = if (
-                        remoteHud.focus.approvalFocusActive &&
-                        remoteHud.focus.approvalApprovalId == req.eventId
-                    ) {
-                        remoteHud.focus.approvalOption
-                    } else {
-                        null
-                    },
-                ) { allow, always ->
-                    if (allow) haptics?.confirm() else haptics?.reject()
-                    vm.answerApproval(req, allow, always, expectedToken = token)
+                if (request != null && !showRequest) {
+                    NoticeBar(
+                        title = if (approval != null) ApprovalCopy.headline(approval.tool) else "电脑在问你",
+                        body = if (approval != null) approval.reason.replace('\n', ' ') else question?.questions?.firstOrNull()?.question,
+                        tone = Tone.Wait,
+                        modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp),
+                        onClick = { focusManager.clearFocus(); postponed = null },
+                    ) { TextAction("查看", { focusManager.clearFocus(); postponed = null }, color = p.amber) }
                 }
-            }
-            Spacer(Modifier.height(6.dp))
-        }
-        question?.let { q ->
-            InlineQuestionCard(
-                req = q,
-                onSubmit = { a -> vm.answerQuestion(q, a) },
-                onOpenFull = { sheet = ChatSheet.Question },
-                onDecline = { vm.declineQuestion(q) },
-                onQuoteSelection = { quoted ->
-                    if (quoted.isNotEmpty()) {
-                        composerCollapsed = false
-                        vm.insertIntoComposer(quoted)
-                    }
-                },
-                onOpenFullQuote = { raw -> quoteTargetText = raw },
-                onCopied = { vm.notifyCopied() },
-            )
-            Spacer(Modifier.height(6.dp))
-        }
-
-        if (proj.queued.isNotEmpty()) {
-            QueuedPromptsPanel(
-                items = proj.queued,
-                onSteer = vm::steerQueued,
-                onEdit = { editingQueued = it },
-                onRemove = vm::removeQueued,
-            )
-            Spacer(Modifier.height(4.dp))
-        }
-
-        OutboxBar(
-            entries = OfflineOutboxStore.forSession(state.outbox, state.host?.deviceId, chat.sessionId),
-            onCancel = vm::cancelOutboxEntry,
-        )
-
-        StylusQuoteBasketBar(
-            items = state.stylusQuotes,
-            onUndo = { vm.undoStylusQuote() },
-            onRemove = vm::removeStylusQuote,
-            onClear = vm::clearStylusQuotes,
-            onStageToComposer = {
-                composerCollapsed = false
-                vm.stageStylusQuotesToComposer()
-            },
-        )
-
-        if (!imeVisible && chat.rows.isNotEmpty()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Pill(Icons.model, modelLabel(state.catalog, model)) { sheet = ChatSheet.Model }
-                if (proj.planMode) {
-                    Text(
-                        "Plan · 开",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.accent,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(p.accent.copy(alpha = 0.18f))
-                            .border(
-                                width = 1.dp,
-                                color = p.accent.copy(alpha = 0.55f),
-                                shape = CircleShape,
-                            )
-                            .clickable { vm.togglePlanMode() }
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                if (proj.queued.isNotEmpty()) {
+                    QueuedPromptsPanel(
+                        items = proj.queued,
+                        onSteer = vm::steerQueued,
+                        onEdit = { editingQueued = it },
+                        onRemove = vm::removeQueued,
                     )
                 }
-                val effectivePerm = proj.effectivePermission
-                val permDisplay = when (effectivePerm) {
-                    "read-only" -> "只读沙箱"
-                    "danger-full-access" -> "完全访问"
-                    "workspace-write" -> "工作区"
-                    null -> null
-                    else -> state.permissionPresets.firstOrNull { it.value == effectivePerm }?.let {
-                        com.bslab.dshmuscle.data.TextLocalization.localizePermissionPreset(it.value, it.name, it.description).first
-                    } ?: effectivePerm
-                }
-                if (!permDisplay.isNullOrBlank()) {
-                    Pill(Icons.shield, permDisplay) { sheet = ChatSheet.Permission }
-                }
-                if (!changesSummary.isEmpty) {
-                    Text(
-                        "改动 ${changesSummary.totalCount}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.mint,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(p.mint.copy(alpha = 0.14f))
-                            .clickable { sheet = ChatSheet.Changes }
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
-                    )
-                }
-                val agentCount = proj.subagents.size + (proj.agentTeam?.teammates?.size ?: 0)
-                if (agentCount > 0 || (proj.agentTeam != null && !proj.agentTeam.isEmpty)) {
-                    Text(
-                        if (agentCount > 0) "子代理 $agentCount" else "团队协作",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.accent,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(p.accent.copy(alpha = 0.15f))
-                            .clickable { sheet = ChatSheet.Subagents }
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
-                    )
-                }
-                proj.context?.let { ctx ->
-                    val pct = (ctx.fraction * 100).toInt()
-                    val ctxColor = if (ctx.fraction > 0.8f) p.amber else p.muted
-                    Text(
-                        "上下文$pct%",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ctxColor,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(p.cardHigh)
-                            .clickable { vm.openQuotas() }
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
-                    )
-                }
-                val quotaRemain = state.quotaRemainPercent
-                val quotaColor = when {
-                    quotaRemain == null -> p.accent
-                    quotaRemain <= 15 -> p.danger
-                    quotaRemain <= 35 -> p.amber
-                    else -> p.mint
-                }
-                Text(
-                    quotaRemain?.let { "额度$it%" } ?: "剩余额度",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = quotaColor,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(quotaColor.copy(alpha = 0.14f))
-                        .clickable { vm.openQuotas() }
-                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                OutboxBar(
+                    entries = OfflineOutboxStore.forSession(state.outbox, state.host?.deviceId, chat.sessionId),
+                    onCancel = vm::cancelOutboxEntry,
                 )
-                if (chat.sessionId in state.autoApproveSessions) {
-                    Text(
-                        "自动允许 ×",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.amber,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(p.amber.copy(alpha = 0.15f))
-                            .clickable { vm.disableAutoApprove(chat.sessionId) }
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                StylusQuoteBasketBar(
+                    items = state.stylusQuotes,
+                    onUndo = { vm.undoStylusQuote() },
+                    onRemove = vm::removeStylusQuote,
+                    onClear = vm::clearStylusQuotes,
+                    onStageToComposer = {
+                        composerCollapsed = false
+                        vm.stageStylusQuotesToComposer()
+                    },
+                )
+                if (showRequest) {
+                    if (approval != null) {
+                        val token = state.approvalTokens[approval.eventId]
+                        key(token?.stableKey() ?: approval.eventId) {
+                            ApprovalPanel(
+                                req = approval,
+                                place = place,
+                                busy = approval.eventId in state.inFlightApprovalIds,
+                                waitingMore = requests.size - 1,
+                                remoteFocusedOption = if (
+                                    remoteHud.connected &&
+                                    remoteHud.focus.approvalFocusActive &&
+                                    remoteHud.focus.approvalApprovalId == approval.eventId
+                                ) {
+                                    remoteHud.focus.approvalOption
+                                } else {
+                                    null
+                                },
+                                onLater = { postponed = approval.eventId },
+                            ) { allow, always ->
+                                if (allow) haptics?.confirm() else haptics?.reject()
+                                vm.answerApproval(approval, allow, always, expectedToken = token)
+                            }
+                        }
+                    } else if (question != null) {
+                        key(question.eventId) {
+                            QuestionPanel(
+                                req = question,
+                                place = place,
+                                online = state.link == Link.Online,
+                                onSubmit = { a -> vm.answerQuestion(question, a) },
+                                onWriteOwn = { sheet = ChatSheet.Question },
+                                onDecline = { vm.declineQuestion(question) },
+                                onLater = { postponed = question.eventId },
+                                onQuoteSelection = ::quoteIntoComposer,
+                                onOpenFullQuote = { raw -> quoteTargetText = raw },
+                                onCopied = { vm.notifyCopied() },
+                                onOpenFile = { path -> vm.downloadAndOpen(path) },
+                            )
+                        }
+                    }
+                }
+
+                val initialDraft = remember(chat.sessionId) { vm.getDraft(chat.sessionId) }
+                val composerActions = remember(vm, chat.sessionId) {
+                    ComposerActions(
+                        onDraftChange = { t -> vm.saveDraft(chat.sessionId, t) },
+                        onConsumeInsert = vm::consumeInsert,
+                        onConsumeImage = vm::consumeCapturedImage,
+                        onQueryFileRefs = vm::queryFileReferences,
+                        onClearFileRefs = vm::clearFileReferences,
+                        onAttachFile = vm::stageAttachmentFile,
+                        onRemoveStagedFile = vm::removeStagedFile,
+                        onExpand = { composerCollapsed = false },
+                        onVoiceRecorded = vm::transcribeVoice,
+                        onAttachVoice = vm::stageVoiceWav,
+                        onHostDisplayAction = vm::triggerHostDisplay,
+                        onOpenHostOps = vm::openHostOps,
+                        onRegenGhost = { text -> vm.regenGhostSuggestion(chat.sessionId, text) },
+                        onDismissGhost = vm::dismissGhostSuggestion,
+                        onConsumeFailedSend = vm::consumeFailedSend,
+                        onInputFocusChanged = vm::setComposerInputFocused,
+                        onSubmit = { text, images, steer, cursor ->
+                            vm.send(text, images, steer, cursor).also { sent -> if (sent) follow.resume() }
+                        },
+                        onStop = vm::stop,
+                        onError = { msg -> vm.showError(msg) },
                     )
                 }
-            }
-        }
-
-        val initialDraft = remember(chat.sessionId) { vm.getDraft(chat.sessionId) }
-        val composerActions = remember(vm, chat.sessionId) {
-            ComposerActions(
-                onDraftChange = { t -> vm.saveDraft(chat.sessionId, t) },
-                onConsumeInsert = vm::consumeInsert,
-                onConsumeImage = vm::consumeCapturedImage,
-                onQueryFileRefs = vm::queryFileReferences,
-                onClearFileRefs = vm::clearFileReferences,
-                onAttachFile = vm::stageAttachmentFile,
-                onRemoveStagedFile = vm::removeStagedFile,
-                onExpand = { composerCollapsed = false },
-                onVoiceRecorded = vm::transcribeVoice,
-                onAttachVoice = vm::stageVoiceWav,
-                onHostDisplayAction = vm::triggerHostDisplay,
-                onOpenHostOps = vm::openHostOps,
-                onRegenGhost = { text -> vm.regenGhostSuggestion(chat.sessionId, text) },
-                onDismissGhost = vm::dismissGhostSuggestion,
-                onConsumeFailedSend = vm::consumeFailedSend,
-                onInputFocusChanged = vm::setComposerInputFocused,
-                onSubmit = vm::send,
-                onStop = vm::stop,
-                onError = { msg -> vm.showError(msg) },
-            )
-        }
-        Composer(
-            props = ComposerProps(
-                sessionId = chat.sessionId,
-                initialDraft = initialDraft,
-                pendingInsert = state.pendingInsert,
-                pendingImage = state.pendingCapturedImage,
-                running = chat.running,
-                enabled = state.link == Link.Online,
-                offlineQueueEnabled = state.link != Link.Online && state.host != null,
-                commands = chat.commands,
-                fileRefs = chat.fileRefs,
-                stagedFiles = state.stagedFiles,
-                uploadingFile = state.uploadingFile,
-                collapsed = composerCollapsed,
-                transcribingVoice = state.transcribingVoice,
-                showHostControls = state.hostCapabilities.hasHostOps,
-                ghostSuggestion = state.activeGhostSuggestion(chat.sessionId),
-                ghostRegenerating = state.ghostRegenerating,
-                failedSend = state.failedSends[FailedSendStore.key(state.host?.deviceId, chat.sessionId)],
-            ),
-            actions = composerActions,
-            remoteCommands = remoteComposerCommands,
-        )
+                Composer(
+                    props = ComposerProps(
+                        sessionId = chat.sessionId,
+                        initialDraft = initialDraft,
+                        pendingInsert = state.pendingInsert,
+                        pendingImage = state.pendingCapturedImage,
+                        running = chat.running,
+                        enabled = state.link == Link.Online,
+                        offlineQueueEnabled = state.link != Link.Online && state.host != null,
+                        commands = chat.commands,
+                        fileRefs = chat.fileRefs,
+                        stagedFiles = state.stagedFiles,
+                        uploadingFile = state.uploadingFile,
+                        collapsed = composerCollapsed,
+                        transcribingVoice = state.transcribingVoice,
+                        showHostControls = state.hostCapabilities.hasHostOps,
+                        ghostSuggestion = state.activeGhostSuggestion(chat.sessionId),
+                        ghostRegenerating = state.ghostRegenerating,
+                        failedSend = state.failedSends[FailedSendStore.key(state.host?.deviceId, chat.sessionId)],
+                        hidden = showRequest,
+                        images = remember(chat.sessionId) { vm.composerImages(chat.sessionId) },
+                    ),
+                    actions = composerActions,
+                    remoteCommands = remoteComposerCommands,
+                    model = modelLabel(state.catalog, model).let { name ->
+                        ComposerPick(name, "模型：$name，点按更换") { sheet = ChatSheet.Model }
+                    },
+                    access = permissionChipLabel(state)?.let { name ->
+                        ComposerAccess(name, "权限：$name，点按更改", warn = proj.effectivePermission == "danger-full-access") {
+                            sheet = ChatSheet.Permission
+                        }
+                    },
+                    quota = { QuotaRing(state.quotaRemainPercent, { vm.openQuotas() }) },
+                    status = buildList {
+                        if (proj.planMode) add(ComposerStatus("先规划", "先规划已开，点按关闭", p.accent, close = true) { vm.togglePlanMode() })
+                        if (chat.sessionId in state.autoApproveSessions) {
+                            add(ComposerStatus("自动允许", "本会话自动允许已开，点按关闭", p.amber, close = true) { vm.disableAutoApprove(chat.sessionId) })
+                        }
+                        contextWarningPercent(proj.context?.fraction)?.let { used ->
+                            add(
+                                ComposerStatus("上下文 $used%", "上下文已用 $used%，点按看用量", if (used > 92) p.danger else p.amber, close = false) {
+                                    vm.openQuotas()
+                                },
+                            )
+                        }
+                    },
+                )
             }
         }
     }
@@ -1385,6 +893,27 @@ fun ChatScreen(
     }
 
     when (sheet) {
+        ChatSheet.More -> ChatMoreSheet(
+            changes = changesSummary.totalCount,
+            artifacts = sessionArtifacts.size,
+            agents = proj.subagents.size + (proj.agentTeam?.teammates?.size ?: 0),
+            exporting = exportStatus != null,
+            onDismiss = { sheet = ChatSheet.None },
+            onFiles = { sheet = ChatSheet.None; vm.openWorkspaceFiles() },
+            onDriving = { sheet = ChatSheet.None; vm.enterDrivingMode() },
+            onTerminal = { sheet = ChatSheet.None; vm.openTerminal() },
+            onLinkage = { sheet = ChatSheet.None; vm.openLinkageHub() },
+            onChanges = { sheet = ChatSheet.Changes },
+            onArtifacts = { sheet = ChatSheet.Artifacts },
+            onAgents = { sheet = ChatSheet.Subagents },
+            onCompact = { sheet = ChatSheet.None; vm.compact() },
+            onExport = { sheet = ChatSheet.None; exportMarkdown() },
+            onCopyId = { sheet = ChatSheet.None; copyCurrentSessionId() },
+            onDiagnostics = { sheet = ChatSheet.None; vm.openDiagnostics() },
+            onRename = { sheet = ChatSheet.Rename },
+            onFork = { sheet = ChatSheet.None; vm.fork(chat.sessionId) },
+            onArchive = { sheet = ChatSheet.Archive },
+        )
         ChatSheet.Model -> ModelSheet(state.catalog, model, vm::selectModel) { sheet = ChatSheet.None }
         ChatSheet.Permission -> PermissionSheet(
             presets = state.permissionPresets,
@@ -1416,7 +945,7 @@ fun ChatScreen(
             onDismiss = { sheet = ChatSheet.None },
         )
         ChatSheet.Rename -> RenameDialog(chat.title, { vm.rename(chat.sessionId, it) }) { sheet = ChatSheet.None }
-        ChatSheet.Archive -> ConfirmDialog("归档会话", "归档「${chat.title}」？", "归档", danger = true, onConfirm = { vm.archive(chat.sessionId) }) { sheet = ChatSheet.None }
+        ChatSheet.Archive -> ConfirmDialog("归档这个会话？", "「${chat.title}」会从列表里收起，随时可以在侧栏「已归档」里恢复。", "归档", onConfirm = { vm.archive(chat.sessionId) }) { sheet = ChatSheet.None }
         ChatSheet.Question -> question?.let {
             QuestionSheet(it, { a -> vm.answerQuestion(it, a) }, { vm.declineQuestion(it) }) { sheet = ChatSheet.None }
         }
@@ -1440,13 +969,15 @@ fun ChatScreen(
         AlertDialog(
             onDismissRequest = { editingQueued = null },
             containerColor = p.card,
-            title = { Text("编辑排队消息", color = p.text) },
+            shape = Radius.large,
+            title = { Text("编辑排队消息", style = MaterialTheme.typography.titleLarge, color = p.text) },
             text = {
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 5,
+                    shape = Radius.small,
                 )
             },
             confirmButton = {
@@ -1469,6 +1000,176 @@ fun ChatScreen(
     }
 }
 
+/** Short permission name for the composer row. */
+private fun permissionChipLabel(state: UiState): String? {
+    val effective = state.chat?.projections?.effectivePermission ?: return null
+    return when (effective) {
+        "read-only" -> "只读"
+        "danger-full-access" -> "完全访问"
+        "workspace-write" -> "工作区"
+        else -> state.permissionPresets.firstOrNull { it.value == effective }
+            ?.let { TextLocalization.localizePermissionPreset(it.value, it.name, it.description).first }
+            ?: effective
+    }.takeIf { it.isNotBlank() }
+}
+
+/** Three fixed entries; the waiting badge only exists while something waits. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatTopBar(
+    state: UiState,
+    title: String,
+    sidebarPinned: Boolean,
+    badge: String,
+    onMenu: () -> Unit,
+    onRetry: () -> Unit,
+    onCopyId: () -> Unit,
+    onOpenWaiting: () -> Unit,
+    onScreen: () -> Unit,
+    onMore: () -> Unit,
+) {
+    val p = LocalPalette.current
+    val glass = LocalGlassStyle.current
+    val haptics = LocalHaptics.current
+    val compact = LocalWindowLayout.current.isCompactHeight
+    val host = state.host?.name ?: "电脑"
+    val (subtitle, dot) = when (TransportRouteResolver.resolve(state.link, state.negotiatedTransport)) {
+        TransportRoute.LanDirect -> "$host · 局域网直连" to p.mint
+        TransportRoute.P2pDirect -> "$host · 点对点直连" to p.mint
+        TransportRoute.CloudRelay -> host to p.mint
+        TransportRoute.Connecting -> "正在连接 $host" to p.amber
+        TransportRoute.Reconnecting -> "正在重连 $host" to p.amber
+        TransportRoute.Offline -> "已断开，点这里重连" to p.danger
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .let { if (glass.active) it.background(p.ink.copy(alpha = glass.barAlpha)) else it }
+            .statusBarsPadding()
+            .heightIn(min = if (compact) 46.dp else 58.dp)
+            .padding(horizontal = 8.dp, vertical = if (compact) 0.dp else 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconBtn(Icons.menu, if (sidebarPinned) "收起或展开侧栏" else "打开侧栏", onMenu, size = 46.dp, iconSize = 23.dp)
+        Column(
+            Modifier
+                .weight(1f)
+                .clip(Radius.small)
+                .combinedClickable(onClick = onRetry, onLongClick = { haptics?.click(); onCopyId() })
+                .padding(start = 4.dp, end = 6.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontSize = 17.fsp, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!compact || state.link != Link.Online) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Dot(dot, pulse = state.link == Link.Connecting || state.link == Link.Reconnecting, size = 7)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (state.link == Link.Offline) p.danger else p.text2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (badge.isNotEmpty()) {
+            Text(
+                badge,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                color = p.amber,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(p.amberSoft)
+                    .clickable { haptics?.tick(); onOpenWaiting() }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+            Spacer(Modifier.width(2.dp))
+        }
+        if (state.hostCapabilities.hasFreefallScreen) IconBtn(Icons.screen, "电脑副屏", onScreen, size = 46.dp, iconSize = 23.dp)
+        IconBtn(Icons.more, "更多", onMore, size = 42.dp, iconSize = 21.dp)
+    }
+}
+
+/** Everything about this conversation that is not needed all the time, sorted by how often it is used. */
+@Composable
+private fun ChatMoreSheet(
+    changes: Int,
+    artifacts: Int,
+    agents: Int,
+    exporting: Boolean,
+    onDismiss: () -> Unit,
+    onFiles: () -> Unit,
+    onDriving: () -> Unit,
+    onTerminal: () -> Unit,
+    onLinkage: () -> Unit,
+    onChanges: () -> Unit,
+    onArtifacts: () -> Unit,
+    onAgents: () -> Unit,
+    onCompact: () -> Unit,
+    onExport: () -> Unit,
+    onCopyId: () -> Unit,
+    onDiagnostics: () -> Unit,
+    onRename: () -> Unit,
+    onFork: () -> Unit,
+    onArchive: () -> Unit,
+) {
+    val p = LocalPalette.current
+    fun count(n: Int) = if (n > 0) n.toString() else null
+    Sheet(onDismiss) {
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionTile(Icons.folderOpen, "文件", Modifier.weight(1f), onClick = onFiles)
+                ActionTile(Icons.driving, "开车模式", Modifier.weight(1f), onClick = onDriving)
+                ActionTile(Icons.terminal, "终端", Modifier.weight(1f), onClick = onTerminal)
+                ActionTile(Icons.bolt, "联动", Modifier.weight(1f), onClick = onLinkage)
+            }
+            RowGroup(color = p.cardHigh, inset = 52.dp) {
+                row { ListRow("改动总览", icon = Icons.compare, value = count(changes), minHeight = 50.dp, onClick = onChanges) }
+                row { ListRow("产出文件", icon = Icons.archive, value = count(artifacts), minHeight = 50.dp, onClick = onArtifacts) }
+                row { ListRow("子代理与团队", icon = Icons.users, value = count(agents), minHeight = 50.dp, onClick = onAgents) }
+            }
+            RowGroup(color = p.cardHigh, inset = 52.dp) {
+                row { ListRow("压缩上下文", icon = Icons.compress, minHeight = 50.dp, onClick = onCompact) }
+                row { ListRow("导出为 Markdown", icon = Icons.download, value = if (exporting) "导出中" else null, minHeight = 50.dp, enabled = !exporting, onClick = onExport) }
+                row { ListRow("连接诊断", icon = Icons.gauge, minHeight = 50.dp, onClick = onDiagnostics) }
+                row { ListRow("复制会话编号", icon = Icons.copy, minHeight = 50.dp, onClick = onCopyId) }
+            }
+            RowGroup(color = p.cardHigh, inset = 52.dp) {
+                row { ListRow("重命名", icon = Icons.edit, minHeight = 50.dp, onClick = onRename) }
+                row { ListRow("从这里分叉", icon = Icons.fork, minHeight = 50.dp, onClick = onFork) }
+                row { ListRow("归档", icon = Icons.archive, minHeight = 50.dp, onClick = onArchive) }
+            }
+        }
+    }
+}
+
+private val STARTERS = listOf(
+    "看看这个项目" to "先帮我看看当前工作区有哪些文件和近期改动",
+    "梳理待办" to "帮我梳理一下当前项目接下来最值得优先做的 3 件事",
+    "总结进展" to "总结一下这个项目最近的提交记录和当前进展",
+    "写个小脚本" to "帮我写一个小脚本解决下面这个重复操作：",
+)
+
+@Composable
+private fun EmptyChat(modifier: Modifier = Modifier, onPick: (String) -> Unit) {
+    val p = LocalPalette.current
+    Column(modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (!LocalWindowLayout.current.isCompactHeight) {
+            Text("想让电脑做什么？", style = MaterialTheme.typography.headlineSmall, color = p.text)
+            Spacer(Modifier.height(18.dp))
+        }
+        STARTERS.chunked(2).forEach { pair ->
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pair.forEach { (label, prompt) -> SoftButton(label, { onPick(prompt) }, Modifier.weight(1f), height = 48.dp) }
+            }
+        }
+    }
+}
+
 @Composable
 private fun AutoResumeBanner(
     items: List<AutoResumeItem>,
@@ -1478,70 +1179,34 @@ private fun AutoResumeBanner(
 ) {
     val p = LocalPalette.current
     var expanded by remember { mutableStateOf(false) }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 3.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(p.amber.copy(alpha = 0.12f))
-            .border(1.dp, p.amber.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
+    Column(Modifier.fillMaxWidth().clip(Radius.medium).background(p.cardHigh)) {
         Row(
-            Modifier.fillMaxWidth().clickable { expanded = !expanded },
+            Modifier.fillMaxWidth().clickable { expanded = !expanded }.heightIn(min = 48.dp).padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                "电脑重启恢复 · ${items.size} 个会话待续跑",
-                style = MaterialTheme.typography.labelMedium,
+                "电脑重启过，${items.size} 个会话可以接着跑",
+                style = MaterialTheme.typography.bodyMedium,
                 color = p.text,
                 modifier = Modifier.weight(1f),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                "全部续跑",
-                style = MaterialTheme.typography.labelMedium,
-                color = p.accent,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(p.accent.copy(alpha = 0.16f))
-                    .clickable(onClick = onResumeAll)
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-            )
-            Text(
-                "忽略",
-                style = MaterialTheme.typography.labelMedium,
-                color = p.muted,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(onClick = onDismissAll)
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-            )
+            TextAction("忽略", onDismissAll, color = p.text2)
+            TextAction("全部继续", onResumeAll)
         }
         if (expanded) {
             items.forEach { item ->
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         item.title?.takeIf { it.isNotBlank() } ?: item.sessionId.take(10),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = p.muted,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.text2,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        "续跑",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = p.accent,
-                        modifier = Modifier.clickable { onResumeOne(item.sessionId) }.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
+                    TextAction("继续", { onResumeOne(item.sessionId) })
                 }
             }
         }
@@ -1557,171 +1222,57 @@ private fun QueuedPromptsPanel(
 ) {
     val p = LocalPalette.current
     Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(p.card)
-            .border(1.dp, p.stroke, RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp).panel(Radius.medium, p.cardHigh)
+            .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
     ) {
-        Text(
-            "待执行队列（${items.size}）",
-            style = MaterialTheme.typography.labelSmall,
-            color = p.muted,
-        )
+        Text("排队中，电脑忙完就处理", style = MaterialTheme.typography.labelMedium, color = p.text2)
         items.forEach { item ->
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val isSteer = item.target == "next-step"
-                Text(
-                    if (isSteer) "插话" else "排队",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isSteer) p.amber else p.accent,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background((if (isSteer) p.amber else p.accent).copy(alpha = 0.14f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
+            val isSteer = item.target == "next-step"
+            Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (isSteer) {
+                    Tag("插话", Tone.Soft)
+                    Spacer(Modifier.width(8.dp))
+                }
                 Text(
                     item.text,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = p.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 if (item.id.isNotBlank()) {
-                    if (!isSteer) {
-                        Text(
-                            "插话",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = p.amber,
-                            modifier = Modifier.clickable { onSteer(item.id) }.padding(horizontal = 4.dp, vertical = 2.dp),
-                        )
-                    }
-                    Text(
-                        "编辑",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = p.accent,
-                        modifier = Modifier.clickable { onEdit(item) }.padding(horizontal = 4.dp, vertical = 2.dp),
-                    )
-                    Text(
-                        "删除",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = p.danger,
-                        modifier = Modifier.clickable { onRemove(item.id) }.padding(horizontal = 4.dp, vertical = 2.dp),
-                    )
+                    if (!isSteer) IconBtn(Icons.enter, "改为插话，马上生效", { onSteer(item.id) }, tint = p.text2, size = 38.dp, iconSize = 17.dp)
+                    IconBtn(Icons.edit, "编辑", { onEdit(item) }, tint = p.text2, size = 38.dp, iconSize = 16.dp)
+                    IconBtn(Icons.close, "取消这条", { onRemove(item.id) }, tint = p.text2, size = 38.dp, iconSize = 17.dp)
                 }
             }
         }
     }
 }
 
-@Composable
-private fun Pill(icon: ImageVector, text: String, onClick: () -> Unit) {
-    val p = LocalPalette.current
-    Row(
-        Modifier.clip(CircleShape).background(p.cardHigh).clickable(onClick = onClick).padding(horizontal = 7.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, tint = p.accent, modifier = Modifier.size(12.dp))
-        Spacer(Modifier.width(3.dp))
-        Text(text, style = MaterialTheme.typography.labelMedium, color = p.text, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-fun MenuRow(icon: ImageVector, text: String, onClick: () -> Unit) {
-    val p = LocalPalette.current
-    DropdownMenuItem(
-        text = { Text(text, color = p.text) },
-        leadingIcon = { Icon(icon, null, tint = p.muted) },
-        onClick = onClick,
-    )
-}
-
-/** Shows messages held back by the weak-network reservoir for this thread, each withdrawable. */
+/** Messages held back while offline; each can still be withdrawn. */
 @Composable
 private fun OutboxBar(entries: List<OutboxEntry>, onCancel: (String) -> Unit) {
     if (entries.isEmpty()) return
     val p = LocalPalette.current
-    val haptics = LocalHaptics.current
-    val shape = RoundedCornerShape(14.dp)
     Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp)
-            .clip(shape)
-            .background(p.amber.copy(alpha = 0.12f))
-            .border(1.dp, p.amber.copy(alpha = 0.4f), shape)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp).clip(Radius.medium).background(p.amberSoft)
+            .padding(start = 14.dp, end = 4.dp, top = 9.dp, bottom = 3.dp),
     ) {
-        Text(
-            "弱网蓄水池：已暂存 ${entries.size} 条，恢复网络自动发送",
-            style = MaterialTheme.typography.bodySmall,
-            color = p.text,
-        )
+        Text("已暂存 ${entries.size} 条，连上电脑后自动发送", style = MaterialTheme.typography.bodySmall, color = p.amber)
         entries.forEach { entry ->
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     OfflineOutboxStore.preview(entry),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = p.muted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = p.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Text(
-                    "撤回",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = p.accent,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { haptics?.tick(); onCancel(entry.id) }
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                )
+                TextAction("撤回", { onCancel(entry.id) })
             }
         }
-    }
-}
-
-@Composable
-private fun WelcomeSelectChip(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    accent: Boolean,
-    onClick: () -> Unit,
-) {
-    val p = LocalPalette.current
-    Row(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(if (accent) p.accent.copy(alpha = 0.14f) else p.cardHigh.copy(alpha = 0.85f))
-            .border(
-                width = 1.dp,
-                color = if (accent) p.accent.copy(alpha = 0.45f) else p.stroke,
-                shape = CircleShape,
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Icon(icon, null, tint = if (accent) p.accent else p.muted, modifier = Modifier.size(14.dp))
-        Text(
-            "$label ▾",
-            style = MaterialTheme.typography.labelMedium,
-            color = if (accent) p.accent else p.text,
-            maxLines = 1,
-            softWrap = false,
-        )
     }
 }

@@ -283,7 +283,7 @@ object NotificationPrivacyPolicy {
         )
         NotificationAlertKind.APPROVAL -> RedactedNotificationText(
             title = "需要确认",
-            body = "有一项操作等待处理，解锁后可同意一次、拒绝、修改或查看详情",
+            body = "有一项操作等待处理，解锁后可拒绝、允许一次、修改或查看详情",
         )
         NotificationAlertKind.QUESTION -> RedactedNotificationText(
             title = "收到新提问",

@@ -205,12 +205,18 @@ class PhoneVoiceOverlayService : Service() {
             visibility = if (pill.expanded) View.VISIBLE else View.GONE
         }
         stopView?.visibility = if (pill.showEmergencyStop) View.VISIBLE else View.GONE
-        iconView?.text = when (ui.voiceOrbPhase) {
-            VoiceOrbPhase.RECORDING, VoiceOrbPhase.CANCEL_READY -> "●"
-            VoiceOrbPhase.TRANSCRIBING -> "…"
-            VoiceOrbPhase.DISPATCHED, VoiceOrbPhase.RESULT -> "✓"
-            VoiceOrbPhase.ERROR -> "!"
-            VoiceOrbPhase.IDLE -> if (ui.status == PhoneControlStatus.RUNNING) "AI" else "🎙"
+        iconView?.apply {
+            val label = when (ui.voiceOrbPhase) {
+                VoiceOrbPhase.RECORDING, VoiceOrbPhase.CANCEL_READY -> "●"
+                VoiceOrbPhase.TRANSCRIBING -> "…"
+                VoiceOrbPhase.DISPATCHED, VoiceOrbPhase.RESULT -> "✓"
+                VoiceOrbPhase.ERROR -> "!"
+                VoiceOrbPhase.IDLE -> if (ui.status == PhoneControlStatus.RUNNING) "AI" else null
+            }
+            if (label == null) showMic(this) else {
+                foreground = null
+                text = label
+            }
         }
         (r.background as? GradientDrawable)?.setColor(
             when (ui.voiceOrbPhase) {
@@ -224,6 +230,14 @@ class PhoneVoiceOverlayService : Service() {
         r.post { snapToSide(animate = false) }
     }
 
+    /** The line microphone of the app instead of an emoji, which every phone draws differently. */
+    private fun showMic(view: TextView) {
+        view.text = ""
+        if (view.foreground != null) return
+        view.foregroundGravity = Gravity.CENTER
+        view.foreground = getDrawable(R.drawable.ic_orb_mic)
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun addOrb() {
         val wm = windowManager ?: return
@@ -232,14 +246,14 @@ class PhoneVoiceOverlayService : Service() {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = size / 2f
             setColor(COLOR_GLASS)
-            setStroke(dp(1), Color.argb(70, 255, 255, 255))
+            setStroke(dp(1), Color.argb(46, 143, 205, 232))
         }
         val icon = TextView(this).apply {
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             typeface = Typeface.DEFAULT_BOLD
-            text = "🎙"
+            showMic(this)
             layoutParams = LinearLayout.LayoutParams(size, size)
         }
         val label = TextView(this).apply {
@@ -466,11 +480,12 @@ class PhoneVoiceOverlayService : Service() {
         private const val ORB_DP = 52
         private const val MARGIN_DP = 8
         private const val CANCEL_DP = 72
-        private val COLOR_GLASS = Color.argb(200, 28, 28, 30)
-        private val COLOR_RECORDING = Color.argb(225, 30, 120, 220)
-        private val COLOR_CANCEL = Color.argb(230, 198, 40, 40)
-        private val COLOR_RESULT = Color.argb(235, 18, 92, 72)
-        private val COLOR_ERROR = Color.argb(225, 120, 70, 20)
-        private val COLOR_STOP = Color.rgb(220, 38, 38)
+        // Deep-sea palette of the app; slightly see-through because the orb floats over other apps.
+        private val COLOR_GLASS = Color.argb(222, 14, 38, 58)
+        private val COLOR_RECORDING = Color.argb(238, 21, 89, 127)
+        private val COLOR_CANCEL = Color.argb(238, 185, 45, 61)
+        private val COLOR_RESULT = Color.argb(238, 11, 113, 109)
+        private val COLOR_ERROR = Color.argb(238, 143, 85, 9)
+        private val COLOR_STOP = Color.rgb(185, 45, 61)
     }
 }

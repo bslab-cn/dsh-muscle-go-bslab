@@ -1,6 +1,5 @@
 package com.bslab.dshmuscle.phone
 
-import android.app.AlertDialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -8,32 +7,40 @@ import android.content.IntentFilter
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import com.bslab.dshmuscle.ui.PhoneConfirmPanel
+import com.bslab.dshmuscle.ui.SavedLookTheme
 
-/** 高危动作确认弹窗：允许本次 / 拒绝并急停（30 秒无操作由桥接层自动拒绝）。 */
+/**
+ * The AI wants to press something that moves money, deletes or changes permissions on this phone.
+ * No answer within 30 seconds counts as "no" (enforced by [PhoneControlBridge], not here), and
+ * neither a tap outside nor the back gesture is taken as an answer.
+ */
 class PhoneControlConfirmActivity : ComponentActivity() {
     private var closeReceiver: BroadcastReceiver? = null
-    private var dialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (!PhoneControlBridge.hasPendingConfirmation()) {
             finish()
             return
         }
-        dialog = AlertDialog.Builder(this)
-            .setTitle("AI 请求高危操作")
-            .setMessage(PhoneControlBridge.pendingConfirmReason + "\n\n30 秒内未确认将自动拒绝。")
-            .setCancelable(false)
-            .setPositiveButton("允许本次") { _, _ ->
-                PhoneControlBridge.resolveConfirmation(true)
-                finish()
+        setContent {
+            SavedLookTheme {
+                PhoneConfirmPanel(
+                    step = PhoneControlBridge.pendingConfirmStep,
+                    reason = PhoneControlBridge.pendingConfirmReason,
+                    deadline = PhoneControlBridge.pendingConfirmDeadline,
+                    onAnswer = { allow ->
+                        PhoneControlBridge.resolveConfirmation(allow)
+                        finish()
+                    },
+                )
             }
-            .setNegativeButton("拒绝并急停") { _, _ ->
-                PhoneControlBridge.resolveConfirmation(false)
-                finish()
-            }
-            .show()
+        }
         val r = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 finish()
@@ -49,9 +56,14 @@ class PhoneControlConfirmActivity : ComponentActivity() {
         }
     }
 
+    /** A second request can reuse this window; show the new one, never the old text. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        recreate()
+    }
+
     override fun onDestroy() {
         closeReceiver?.let { runCatching { unregisterReceiver(it) } }
-        dialog?.dismiss()
         super.onDestroy()
     }
 }

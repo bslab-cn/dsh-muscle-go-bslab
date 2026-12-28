@@ -11,6 +11,7 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -21,6 +22,7 @@ import com.bslab.dshmuscle.data.NotificationAction
 import com.bslab.dshmuscle.data.NotificationAlertKind
 import com.bslab.dshmuscle.data.QuickApprovalPolicy
 import com.bslab.dshmuscle.ui.QuickApprovalSheet
+import com.bslab.dshmuscle.ui.SavedLookTheme
 
 /**
  * Non-exported translucent host for quick approval cards and API 26-30 unlock-gated actions.
@@ -43,6 +45,7 @@ class NotificationConfirmActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         @Suppress("DEPRECATION")
@@ -69,6 +72,7 @@ class NotificationConfirmActivity : ComponentActivity() {
         setContent {
             val feed by NotificationActionBus.quickApprovalState.collectAsStateWithLifecycle()
             val reducedMotion = isReducedMotionEnabled()
+            SavedLookTheme {
             QuickApprovalSheet(
                 feed = feed,
                 initialTokenKey = initialTokenKey,
@@ -153,6 +157,7 @@ class NotificationConfirmActivity : ComponentActivity() {
                 },
                 onDismiss = { finish() },
             )
+            }
         }
     }
 
@@ -347,7 +352,7 @@ class NotificationConfirmActivity : ComponentActivity() {
                         kind = NotificationAlertKind.EXPIRED,
                     )
                 }
-                Toast.makeText(this, "通知栏已停用始终允许，请在应用内确认", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "「以后都允许」只能在应用内设置", Toast.LENGTH_SHORT).show()
                 finish()
                 true
             }
@@ -424,7 +429,7 @@ class NotificationConfirmActivity : ComponentActivity() {
             ApprovalDecisionResult.NOT_PENDING -> "该审批已过期或已处理"
             ApprovalDecisionResult.ALREADY_IN_FLIGHT -> "审批正在提交中，请稍候"
             ApprovalDecisionResult.LOCKED_KEYGUARD -> "尚未解锁，未执行操作"
-            ApprovalDecisionResult.ALWAYS_ALLOW_DISALLOWED -> "通知栏已停用始终允许"
+            ApprovalDecisionResult.ALWAYS_ALLOW_DISALLOWED -> "「以后都允许」只能在应用内设置"
             ApprovalDecisionResult.SESSION_MISMATCH,
             ApprovalDecisionResult.INVALID_TOKEN -> "审批校验未通过，请在应用内确认"
         }

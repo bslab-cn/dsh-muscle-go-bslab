@@ -9,6 +9,15 @@ data class CommandCenterApproval(
     val reason: String,
 )
 
+/** One question the computer asked and is still waiting on. */
+data class CommandCenterQuestion(
+    val request: HostRequest.Ask,
+    val sessionId: String,
+    val threadTitle: String,
+    val question: String,
+    val questionCount: Int,
+)
+
 /** A thread whose latest finished reply is waiting for a numbered choice. */
 data class CommandCenterChoice(
     val sessionId: String,
@@ -29,10 +38,33 @@ data class CommandCenterSnapshot(
     val approvals: List<CommandCenterApproval> = emptyList(),
     val choices: List<CommandCenterChoice> = emptyList(),
     val running: List<CommandCenterRunning> = emptyList(),
+    val questions: List<CommandCenterQuestion> = emptyList(),
 ) {
-    /** Badge number: things that wait for the person (approvals + choices). */
-    val pendingActionCount: Int get() = approvals.size + choices.size
-    val isEmpty: Boolean get() = approvals.isEmpty() && choices.isEmpty() && running.isEmpty()
+    /** Badge number: things that wait for the person (approvals + questions + choices). */
+    val pendingActionCount: Int get() = approvals.size + questions.size + choices.size
+    val isEmpty: Boolean get() = pendingActionCount == 0 && running.isEmpty()
+
+    /** Short badge text that says what kind of answer is expected; empty when nothing waits. */
+    val badgeText: String
+        get() = when {
+            pendingActionCount == 0 -> ""
+            questions.isEmpty() && choices.isEmpty() -> "$pendingActionCount 项待批"
+            approvals.isEmpty() -> "$pendingActionCount 项待答"
+            else -> "$pendingActionCount 项待办"
+        }
+
+    /** Full sentence for banners. */
+    val headline: String
+        get() = when {
+            pendingActionCount == 0 -> ""
+            questions.isEmpty() && choices.isEmpty() -> "$pendingActionCount 项等你批准"
+            approvals.isEmpty() -> "$pendingActionCount 项等你回答"
+            else -> "$pendingActionCount 项等你处理"
+        }
+
+    /** Titles of the waiting threads in priority order, without duplicates. */
+    val waitingTitles: List<String>
+        get() = (approvals.map { it.threadTitle } + questions.map { it.threadTitle } + choices.map { it.threadTitle }).distinct()
 }
 
 object CommandCenterModel {
@@ -41,7 +73,7 @@ object CommandCenterModel {
     private const val MAX_OPTION_CHARS = 40
 
     /**
-     * Folds the three kinds of cards together, in priority order: approvals, then choices
+     * Folds the cards together, in priority order: approvals, questions, then choices
      * (newest thread first), then running threads (newest first).
      *
      * @param latestReplies finished latest assistant reply text per session id; callers only
@@ -75,13 +107,22 @@ object CommandCenterModel {
                 reason = it.reason,
             )
         }
-        val approvalSessions = approvals.map { it.sessionId }.toSet()
+        val questions = requests.filterIsInstance<HostRequest.Ask>().filter { it.questions.isNotEmpty() }.map {
+            CommandCenterQuestion(
+                request = it,
+                sessionId = it.sessionId,
+                threadTitle = titleOf(it.sessionId),
+                question = clip(it.questions.first().question.trim(), MAX_QUESTION_CHARS),
+                questionCount = it.questions.size,
+            )
+        }
+        val requestSessions = (approvals.map { it.sessionId } + questions.map { it.sessionId }).toSet()
 
         fun updatedOf(id: String) = byId[id]?.updatedAt ?: 0L
 
         val choices = latestReplies.entries
             .asSequence()
-            .filter { (id, _) -> !isRunning(id) && id !in approvalSessions }
+            .filter { (id, _) -> !isRunning(id) && id !in requestSessions }
             .mapNotNull { (id, text) -> choiceOf(id, titleOf(id), text) }
             .sortedWith(compareByDescending<CommandCenterChoice> { if (it.sessionId == currentSessionId) Long.MAX_VALUE else updatedOf(it.sessionId) }
                 .thenBy { it.sessionId })
@@ -92,12 +133,14 @@ object CommandCenterModel {
         sessions.filter { it.running }.sortedByDescending { it.updatedAt }.forEach { runningIds += it.id }
         if (currentRunning && currentSessionId != null) runningIds += currentSessionId
         val running = runningIds
-            .filter { it !in approvalSessions && it !in choiceSessions }
+            .filter { it !in requestSessions && it !in choiceSessions }
             .map { id ->
                 CommandCenterRunning(id, titleOf(id), "运行中")
             }
-        return CommandCenterSnapshot(approvals, choices, running)
+        return CommandCenterSnapshot(approvals, choices, running, questions)
     }
+
+    private fun clip(text: String, max: Int): String = if (text.length > max) text.take(max) + "…" else text
 
     private fun choiceOf(sessionId: String, title: String, text: String): CommandCenterChoice? {
         if (text.isBlank()) return null
@@ -105,10 +148,9 @@ object CommandCenterModel {
         if (group.options.size < 2) return null
         val question = group.title.trim().ifEmpty {
             text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
-        }.let { if (it.length > MAX_QUESTION_CHARS) it.take(MAX_QUESTION_CHARS) + "…" else it }
+        }.let { clip(it, MAX_QUESTION_CHARS) }
         val options = group.options.take(MAX_OPTION_PREVIEW).map {
-            val label = if (it.label.length > MAX_OPTION_CHARS) it.label.take(MAX_OPTION_CHARS) + "…" else it.label
-            "[${it.marker}] $label"
+            "[${it.marker}] ${clip(it.label, MAX_OPTION_CHARS)}"
         }
         return CommandCenterChoice(sessionId, title, question, options, group.options.size)
     }

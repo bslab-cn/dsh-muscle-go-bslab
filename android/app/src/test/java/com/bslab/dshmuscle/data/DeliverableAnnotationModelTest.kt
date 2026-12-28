@@ -158,4 +158,20 @@ class DeliverableAnnotationModelTest {
         assertEquals(DeliverableKind.WebPage, DeliverableKind.fromPath("a/b/选集.html"))
         assertEquals(DeliverableKind.TextCode, DeliverableKind.fromPath("a/b/AppViewModel.kt"))
     }
+
+    @Test
+    fun `screen pictures name the screen instead of a source file`() {
+        val target = DeliverableAnnotTarget(DeliverableKind.Screen, "主屏")
+        val strokes = DeliverableAnnotationModel.addStroke(
+            emptyList(),
+            DeliverableAnnotTool.NumberedCircle,
+            0xFFFF3B30.toInt(),
+            listOf(NormPoint(0.1f, 0.1f), NormPoint(0.4f, 0.4f)),
+            nextId = 1L,
+        )
+        val asked = DeliverableAnnotationModel.buildPrompt(target, strokes, "这个报错怎么解决")
+        assertEquals("[电脑画面圈批] 屏幕: 主屏 | 标注序号: ①\n这个报错怎么解决", asked)
+        val silent = DeliverableAnnotationModel.buildPrompt(target, emptyList(), "  ")
+        assertEquals("[电脑画面圈批] 屏幕: 主屏\n${DeliverableAnnotationModel.DEFAULT_SCREEN_INSTRUCTION}", silent)
+    }
 }

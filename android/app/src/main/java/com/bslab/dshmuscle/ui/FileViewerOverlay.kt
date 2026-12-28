@@ -1,5 +1,11 @@
 package com.bslab.dshmuscle.ui
 
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -12,8 +18,6 @@ import android.webkit.WebView
 import android.widget.ImageView
 import android.widget.VideoView
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.lifecycle.Lifecycle
@@ -30,8 +34,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,15 +42,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -56,19 +55,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -91,6 +85,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/** One line at the bottom while a file travels from the computer to the phone. */
 @Composable
 fun DownloadProgressBanner(
     download: FileDownload,
@@ -98,86 +93,46 @@ fun DownloadProgressBanner(
     onCancel: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
-    val isLan = download.route == DownloadRoute.LanHttp ||
-        download.route == DownloadRoute.LanRpc ||
-        (download.route == null && download.lanDirect)
-    val isRelay = download.route == DownloadRoute.Relay
-    val borderColor = when {
-        isLan -> p.mint.copy(alpha = 0.55f)
-        isRelay -> p.amber.copy(alpha = 0.6f)
-        else -> p.accent.copy(alpha = 0.5f)
-    }
-    val progressColor = when {
-        isLan -> p.mint
-        isRelay -> p.amber
-        else -> p.accent
-    }
+    val relay = download.route == DownloadRoute.Relay
+    val total = download.total
     Column(
         modifier
+            .widthIn(max = 560.dp)
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(p.cardHigh)
-            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 12.dp)
+            .floating(RoundedCornerShape(20.dp))
+            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(fileIcon(download.name), null, tint = p.accent, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
+                Text(download.name, style = MaterialTheme.typography.titleSmall, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    "拉取 ${download.name}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = p.text,
-                    maxLines = 1,
+                    download.statusText ?: DownloadRouteFormatter.formatStatsLine(
+                        route = download.route,
+                        fallbackReason = download.fallbackReason,
+                        lanDirect = download.lanDirect,
+                        reusedBytes = download.reusedBytes,
+                        received = download.received,
+                        total = download.total,
+                        bytesPerSec = download.bytesPerSec,
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (relay) p.amber else p.text2,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val stats = download.statusText ?: DownloadRouteFormatter.formatStatsLine(
-                    route = download.route,
-                    fallbackReason = download.fallbackReason,
-                    lanDirect = download.lanDirect,
-                    reusedBytes = download.reusedBytes,
-                    received = download.received,
-                    total = download.total,
-                    bytesPerSec = download.bytesPerSec,
-                )
-                Text(
-                    stats,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = when {
-                        isLan || download.statusText != null -> p.mint
-                        isRelay -> p.amber
-                        else -> p.accent
-                    },
-                )
             }
-            if (onCancel != null) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "取消",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = p.danger,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(p.danger.copy(alpha = 0.14f))
-                        .clickable { onCancel() }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                )
-            }
+            if (onCancel != null) TextAction("取消", onCancel, color = p.text2)
         }
-        val total = download.total
+        val bar = Modifier.fillMaxWidth().padding(end = 8.dp).height(4.dp).clip(CircleShape)
         if (download.statusText == null && total != null && total > 0) {
-            LinearProgressIndicator(
-                progress = { (download.received.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
-                color = progressColor,
-                trackColor = p.stroke,
-                modifier = Modifier.fillMaxWidth().height(3.dp),
-            )
+            val done = (download.received.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            Box(bar.background(p.cardHigh)) { Box(Modifier.fillMaxWidth(done).height(4.dp).background(p.accent)) }
         } else {
-            LinearProgressIndicator(
-                color = progressColor,
-                trackColor = p.stroke,
-                modifier = Modifier.fillMaxWidth().height(3.dp),
-            )
+            LinearProgressIndicator(color = p.accent, trackColor = p.cardHigh, modifier = bar)
         }
     }
 }
@@ -192,7 +147,6 @@ fun ImagePreviewOverlay(
     onShare: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val p = LocalPalette.current
     val path = preview.file.absolutePath
     val isSvg = path.lowercase().endsWith(".svg")
     var decodedDrawable by remember(path) { mutableStateOf<android.graphics.drawable.Drawable?>(null) }
@@ -200,11 +154,11 @@ fun ImagePreviewOverlay(
     var svgHtml by remember(path) { mutableStateOf<String?>(null) }
     var loading by remember(path) { mutableStateOf(true) }
     var decodeError by remember(path) { mutableStateOf<String?>(null) }
-    var scale by remember(path) { mutableFloatStateOf(1f) }
-    var offset by remember(path) { mutableStateOf(Offset.Zero) }
+    val zoom = remember(path) { ZoomState() }
     var annotBitmap by remember(path) { mutableStateOf<Bitmap?>(null) }
     val annotHost = LocalDeliverableAnnotHost.current
     val haptics = LocalHaptics.current
+    val sizeLabel = remember(path) { formatFileSize(runCatching { preview.file.length() }.getOrNull()) }
 
     fun openImageAnnotator() {
         val readyBmp = decodedBitmap ?: decodedDrawable?.let { d ->
@@ -222,7 +176,7 @@ fun ImagePreviewOverlay(
             haptics?.tick()
             annotBitmap = readyBmp
         } else {
-            annotHost.onToast("图片尚未加载完成，请稍后重试")
+            annotHost.onToast("图片还没加载完，请稍后再试")
         }
     }
 
@@ -240,7 +194,7 @@ fun ImagePreviewOverlay(
                 if (isSvg) {
                     val maxSvgBytes = 2L * 1024L * 1024L
                     if (preview.file.length() > maxSvgBytes) {
-                        throw IllegalStateException("SVG 文件过大，请用外部应用打开")
+                        throw IllegalStateException("这张 SVG 图太大，请用其他应用打开")
                     }
                     val raw = preview.file.readText(Charsets.UTF_8)
                     val safeSvg = raw.replace(Regex("(?is)<script\\b[^>]*>.*?</script>"), "")
@@ -260,7 +214,7 @@ fun ImagePreviewOverlay(
                               display: flex;
                               align-items: center;
                               justify-content: center;
-                              background-color: #11151d;
+                              background-color: transparent;
                               background-image:
                                 linear-gradient(45deg, rgba(255,255,255,0.06) 25%, transparent 25%),
                                 linear-gradient(-45deg, rgba(255,255,255,0.06) 25%, transparent 25%),
@@ -303,106 +257,57 @@ fun ImagePreviewOverlay(
                     while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxEdge) sample *= 2
                     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
                     val bmp = BitmapFactory.decodeFile(path, opts)
-                        ?: throw IllegalStateException("图片解码失败")
+                        ?: throw IllegalStateException("这张图片打不开，文件可能不完整")
                     decodedBitmap = bmp
                 }
             }.onFailure { err ->
-                decodeError = com.bslab.dshmuscle.data.TextLocalization.localizeThrowable(err, "图片解码失败")
+                decodeError = com.bslab.dshmuscle.data.TextLocalization.localizeLocalFailure(err, "这张图片打不开，文件可能不完整")
             }
         }
         loading = false
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Color(0xF0080A0F))
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            IconButton(onClick = onClose, modifier = Modifier.size(38.dp)) { Icon(Icons.close, "关闭", tint = Color.White) }
-            Text(
-                preview.name,
-                style = MaterialTheme.typography.titleMedium,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        PreviewShareBar(
-            onShareWeChat = onShareWeChat,
-            onShareQQ = onShareQQ,
-            onShare = onShare,
-            onOpenExternal = onOpenExternal,
-            leading = {
-                if (!isSvg) PreviewPill("🖊️ 批注", Color(0xFFE53935), ::openImageAnnotator)
-                if (!isSvg) PreviewPill("存相册", Color.White.copy(alpha = 0.16f), onSaveGallery)
-            },
+    LaunchedEffect(decodedDrawable, decodedBitmap) {
+        zoom.picture = IntSize(
+            decodedDrawable?.intrinsicWidth ?: decodedBitmap?.width ?: 0,
+            decodedDrawable?.intrinsicHeight ?: decodedBitmap?.height ?: 0,
         )
+    }
+
+    ViewerFrame(
+        title = preview.name,
+        subtitle = sizeLabel,
+        onClose = onClose,
+        actions = buildList {
+            if (!isSvg) {
+                add(ViewerAction(Icons.pen, "圈批", onClick = ::openImageAnnotator))
+                add(ViewerAction(Icons.saveImage, "存相册", onClick = onSaveGallery))
+            }
+            addAll(shareActions(onShareWeChat, onShareQQ, onShare, onOpenExternal))
+        },
+    ) {
         Box(
             Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
+                .clipToBounds()
                 .let { mod ->
-                    if (!isSvg) {
-                        mod.pointerInput(path, decodedBitmap, decodedDrawable) {
-                            awaitEachGesture {
-                                val ev = awaitPointerEvent(PointerEventPass.Initial)
-                                val c = ev.changes.firstOrNull() ?: return@awaitEachGesture
-                                if (c.type == PointerType.Stylus && c.pressed && ev.type == PointerEventType.Press) {
-                                    c.consume()
-                                    openImageAnnotator()
-                                }
+                    if (isSvg) mod else mod.pointerInput(path, decodedBitmap, decodedDrawable) {
+                        awaitEachGesture {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            val c = ev.changes.firstOrNull() ?: return@awaitEachGesture
+                            if (c.type == PointerType.Stylus && c.pressed && ev.type == PointerEventType.Press) {
+                                c.consume()
+                                openImageAnnotator()
                             }
                         }
-                    } else mod
-                }
-                .pointerInput(path) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            if (scale > 1.1f) {
-                                scale = 1f
-                                offset = Offset.Zero
-                            } else {
-                                scale = 2.5f
-                            }
-                        },
-                    )
-                }
-                .pointerInput(path) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                        scale = nextScale
-                        offset = if (nextScale <= 1.02f) Offset.Zero else offset + pan
                     }
                 }
-                .padding(8.dp),
+                .zoomGestures(zoom),
             contentAlignment = Alignment.Center,
         ) {
             when {
-                loading -> CircularProgressIndicator(Modifier.size(32.dp), color = p.accent, strokeWidth = 2.5.dp)
-                decodeError != null -> Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(decodeError.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = Color(0xFFFF8A80))
-                    Text(
-                        "使用外部应用打开",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(p.accent.copy(alpha = 0.18f))
-                            .clickable(onClick = onOpenExternal)
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    )
-                }
+                loading -> StageMessage("正在打开", busy = true)
+                decodeError != null -> StageMessage(decodeError.orEmpty(), failed = true, action = "用其他应用打开", onAction = onOpenExternal)
                 isSvg && svgHtml != null -> AndroidView(
                     factory = { ctx ->
                         WebView(ctx).apply {
@@ -423,12 +328,10 @@ fun ImagePreviewOverlay(
                             webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
                         }
                     },
-                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
+                    modifier = Modifier.fillMaxSize(),
                 )
                 else -> AndroidView(
-                    factory = { ctx ->
-                        ImageView(ctx).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-                    },
+                    factory = { ctx -> ImageView(ctx).apply { scaleType = ImageView.ScaleType.FIT_CENTER } },
                     update = { view ->
                         val d = decodedDrawable
                         val bmp = decodedBitmap
@@ -439,14 +342,7 @@ fun ImagePreviewOverlay(
                             view.setImageBitmap(bmp)
                         }
                     },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer(
-                            scaleX = scale,
-                            scaleY = scale,
-                            translationX = offset.x,
-                            translationY = offset.y,
-                        ),
+                    modifier = Modifier.fillMaxSize().zoomed(zoom),
                 )
             }
         }
@@ -487,8 +383,8 @@ fun OfficePdfPreviewOverlay(
 ) {
     val context = LocalContext.current
     val renderOffice by rememberUpdatedState(onRenderOfficePdf)
-    val load = rememberPdfLoad(path, "PDF 渲染失败") {
-        val render = renderOffice ?: throw PdfPreviewMessage("未连接文档预览服务")
+    val load = rememberPdfLoad(path, "预览打不开，可以用其他应用打开原文件") {
+        val render = renderOffice ?: throw PdfPreviewMessage("还没连上电脑，暂时看不了预览")
         val bytes = try {
             render(path)
         } catch (ce: CancellationException) {
@@ -496,7 +392,7 @@ fun OfficePdfPreviewOverlay(
         } catch (_: Throwable) {
             null
         }
-        if (bytes == null || bytes.isEmpty()) throw PdfPreviewMessage("无法生成 PDF 预览")
+        if (bytes == null || bytes.isEmpty()) throw PdfPreviewMessage("电脑没能生成预览，可以用其他应用打开原文件")
         // Keep ownership through the IO-to-main handoff, even if the preview is dismissed mid-open.
         withContext(NonCancellable) {
             val file = withContext(Dispatchers.IO) {
@@ -536,21 +432,22 @@ fun VideoPreviewOverlay(
     onShare: () -> Unit = {},
     onClose: () -> Unit,
 ) {
-    val p = LocalPalette.current
     val haptics = LocalHaptics.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var videoViewRef by remember(preview.file.absolutePath) { mutableStateOf<VideoView?>(null) }
-    var mediaPlayerRef by remember(preview.file.absolutePath) { mutableStateOf<MediaPlayer?>(null) }
-    var playing by remember(preview.file.absolutePath) { mutableStateOf(true) }
-    var muted by remember(preview.file.absolutePath) { mutableStateOf(false) }
-    var positionMs by remember(preview.file.absolutePath) { mutableIntStateOf(0) }
-    var durationMs by remember(preview.file.absolutePath) { mutableIntStateOf(0) }
-    var seeking by remember(preview.file.absolutePath) { mutableStateOf(false) }
-    var errorMsg by remember(preview.file.absolutePath) { mutableStateOf<String?>(null) }
-    var frozenAnnot by remember(preview.file.absolutePath) { mutableStateOf<Pair<Long, Bitmap>?>(null) }
-    var extractingFrame by remember(preview.file.absolutePath) { mutableStateOf(false) }
+    val path = preview.file.absolutePath
+    var videoViewRef by remember(path) { mutableStateOf<VideoView?>(null) }
+    var mediaPlayerRef by remember(path) { mutableStateOf<MediaPlayer?>(null) }
+    var playing by remember(path) { mutableStateOf(true) }
+    var muted by remember(path) { mutableStateOf(false) }
+    var positionMs by remember(path) { mutableIntStateOf(0) }
+    var durationMs by remember(path) { mutableIntStateOf(0) }
+    var seeking by remember(path) { mutableStateOf(false) }
+    var errorMsg by remember(path) { mutableStateOf<String?>(null) }
+    var frozenAnnot by remember(path) { mutableStateOf<Pair<Long, Bitmap>?>(null) }
+    var extractingFrame by remember(path) { mutableStateOf(false) }
     val annotHost = LocalDeliverableAnnotHost.current
     val scope = rememberCoroutineScope()
+    val sizeLabel = remember(path) { formatFileSize(runCatching { preview.file.length() }.getOrNull()) }
 
     fun freezeAndAnnotate() {
         if (extractingFrame) return
@@ -569,7 +466,7 @@ fun VideoPreviewOverlay(
             if (bmp != null) {
                 frozenAnnot = captureMs to bmp
             } else {
-                annotHost.onToast("提取视频帧失败，请稍后重试")
+                annotHost.onToast("这一帧没取到，请换个位置再试")
             }
         }
     }
@@ -604,56 +501,59 @@ fun VideoPreviewOverlay(
         }
     }
 
-    fun fmtMs(ms: Int): String {
-        val totalSec = (ms / 1000).coerceAtLeast(0)
-        val m = totalSec / 60
-        val s = totalSec % 60
-        return "%d:%02d".format(m, s)
+    fun togglePlay() {
+        val vv = videoViewRef ?: return
+        if (vv.isPlaying) {
+            vv.pause()
+            playing = false
+        } else {
+            vv.start()
+            playing = true
+        }
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Color(0xF506080C))
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { haptics?.tick(); onClose() }) {
-                Icon(Icons.close, "关闭", tint = Color.White)
+    ViewerFrame(
+        title = preview.name,
+        subtitle = sizeLabel,
+        onClose = onClose,
+        actions = buildList {
+            add(ViewerAction(Icons.pen, if (extractingFrame) "取图中" else "定格圈批", enabled = !extractingFrame && errorMsg == null, onClick = ::freezeAndAnnotate))
+            add(ViewerAction(Icons.saveImage, "存相册", onClick = onSaveGallery))
+            addAll(shareActions(onShareWeChat, onShareQQ, onShare, onOpenExternal))
+        },
+        controls = {
+            if (errorMsg == null) {
+                val p = LocalPalette.current
+                Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconBtn(if (playing) Icons.pause else Icons.play, if (playing) "暂停" else "播放", ::togglePlay, size = 46.dp, iconSize = 24.dp)
+                    MediaScrubber(
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        enabled = durationMs > 0,
+                        onSeeking = { seeking = true; positionMs = it },
+                        onSeek = { videoViewRef?.seekTo(positionMs); seeking = false },
+                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                    )
+                    IconBtn(
+                        if (muted) Icons.volumeOff else Icons.volumeUp,
+                        if (muted) "打开声音" else "静音",
+                        {
+                            muted = !muted
+                            val v = if (muted) 0f else 1f
+                            runCatching { mediaPlayerRef?.setVolume(v, v) }
+                        },
+                        tint = if (muted) p.muted else p.text,
+                        size = 46.dp,
+                    )
+                }
             }
-            Text(
-                preview.name,
-                style = MaterialTheme.typography.titleSmall,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        PreviewShareBar(
-            onShareWeChat = onShareWeChat?.let { f -> { haptics?.click(); f() } },
-            onShareQQ = onShareQQ?.let { f -> { haptics?.click(); f() } },
-            onShare = { haptics?.tick(); onShare() },
-            onOpenExternal = { haptics?.tick(); onOpenExternal() },
-            leading = {
-                PreviewPill(
-                    if (extractingFrame) "抽帧中…" else "🖊️ 定格批注",
-                    Color(0xFFE53935),
-                    ::freezeAndAnnotate,
-                )
-                PreviewPill("存相册", p.accent.copy(alpha = 0.16f), { haptics?.confirm(); onSaveGallery() }, p.accent)
-            },
-        )
-
+        },
+    ) {
+        val p = LocalPalette.current
         Box(
             Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .pointerInput(preview.file.absolutePath) {
+                .fillMaxSize()
+                .pointerInput(path) {
                     awaitEachGesture {
                         val ev = awaitPointerEvent(PointerEventPass.Initial)
                         val c = ev.changes.firstOrNull() ?: return@awaitEachGesture
@@ -663,35 +563,13 @@ fun VideoPreviewOverlay(
                         }
                     }
                 }
-                .clickable {
-                    val vv = videoViewRef ?: return@clickable
-                    haptics?.tick()
-                    if (vv.isPlaying) {
-                        vv.pause()
-                        playing = false
-                    } else {
-                        vv.start()
-                        playing = true
-                    }
-                },
+                .clickable(remember { MutableInteractionSource() }, null) { haptics?.tick(); togglePlay() },
             contentAlignment = Alignment.Center,
         ) {
             if (errorMsg != null) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(errorMsg.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = Color(0xFFFF8A80))
-                    Text(
-                        "使用外部播放器打开",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(p.accent.copy(alpha = 0.18f))
-                            .clickable { onOpenExternal() }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    )
-                }
+                StageMessage(errorMsg.orEmpty(), failed = true, action = "用其他播放器打开", onAction = onOpenExternal)
             } else {
-                key(preview.file.absolutePath) {
+                key(path) {
                     AndroidView(
                         factory = { ctx ->
                             VideoView(ctx).apply {
@@ -706,104 +584,22 @@ fun VideoPreviewOverlay(
                                     playing = true
                                 }
                                 setOnErrorListener { _, _, _ ->
-                                    errorMsg = "内置播放器暂不支持此视频编码"
+                                    errorMsg = "这个视频的格式暂时放不了"
                                     playing = false
                                     true
                                 }
                                 videoViewRef = this
                             }
                         },
-                        modifier = Modifier.fillMaxSize(),
+                        // The view shrinks itself to the picture; centre it instead of pinning it to a corner.
+                        modifier = Modifier.wrapContentSize(Alignment.Center),
                     )
                 }
                 if (!playing && durationMs > 0) {
-                    Text(
-                        "已暂停 · 轻点画面继续播放",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0xB3000000))
-                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(20.dp))
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
+                    Box(Modifier.size(72.dp).clip(CircleShape).background(p.ink.copy(alpha = 0.62f)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.play, null, tint = p.text, modifier = Modifier.padding(start = 3.dp).size(32.dp))
+                    }
                 }
-            }
-        }
-
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(Color(0xCC0D1119))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            val safeDuration = durationMs.coerceAtLeast(1)
-            Slider(
-                value = positionMs.coerceIn(0, safeDuration).toFloat(),
-                onValueChange = {
-                    seeking = true
-                    positionMs = it.toInt()
-                },
-                onValueChangeFinished = {
-                    videoViewRef?.seekTo(positionMs)
-                    seeking = false
-                },
-                valueRange = 0f..safeDuration.toFloat(),
-                colors = SliderDefaults.colors(
-                    thumbColor = p.accent,
-                    activeTrackColor = p.accent,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.22f),
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (playing) "暂停" else "播放",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(p.accent.copy(alpha = 0.25f))
-                            .clickable {
-                                val vv = videoViewRef ?: return@clickable
-                                haptics?.click()
-                                if (vv.isPlaying) {
-                                    vv.pause()
-                                    playing = false
-                                } else {
-                                    vv.start()
-                                    playing = true
-                                }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                    Text(
-                        if (muted) "已静音" else "声音开",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (muted) Color.White.copy(alpha = 0.6f) else p.mint,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.White.copy(alpha = 0.10f))
-                            .clickable {
-                                haptics?.tick()
-                                muted = !muted
-                                val v = if (muted) 0f else 1f
-                                runCatching { mediaPlayerRef?.setVolume(v, v) }
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
-                Text(
-                    "${fmtMs(positionMs)} / ${fmtMs(durationMs)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.75f),
-                )
             }
         }
     }
@@ -835,7 +631,6 @@ fun AudioPreviewOverlay(
     onShare: () -> Unit = {},
     onClose: () -> Unit,
 ) {
-    val p = LocalPalette.current
     val haptics = LocalHaptics.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -851,13 +646,7 @@ fun AudioPreviewOverlay(
     var durationMs by remember(path) { mutableIntStateOf(0) }
     var seeking by remember(path) { mutableStateOf(false) }
     var errorMsg by remember(path) { mutableStateOf<String?>(null) }
-
-    val extLabel = remember(preview.name) {
-        preview.name.substringAfterLast('.', "").uppercase().ifBlank { "AUDIO" }
-    }
-    val sizeLabel = remember(path) {
-        formatFileSize(runCatching { preview.file.length() }.getOrNull())
-    }
+    val sizeLabel = remember(path) { formatFileSize(runCatching { preview.file.length() }.getOrNull()) }
 
     fun applySpeed(mp: MediaPlayer, speed: Float, shouldKeepPlaying: Boolean) {
         runCatching {
@@ -911,14 +700,14 @@ fun AudioPreviewOverlay(
                 if (durationMs > 0) positionMs = durationMs
             }
             mp.setOnErrorListener { _, _, _ ->
-                errorMsg = "内置播放器暂不支持此音频编码"
+                errorMsg = "这段录音的格式暂时放不了"
                 prepared = false
                 playing = false
                 true
             }
             mp.prepareAsync()
         }.onFailure { err ->
-            errorMsg = com.bslab.dshmuscle.data.TextLocalization.localizeThrowable(err, "音频加载失败")
+            errorMsg = com.bslab.dshmuscle.data.TextLocalization.localizeLocalFailure(err, "这段录音打不开，文件可能不完整")
             prepared = false
             playing = false
         }
@@ -946,14 +735,6 @@ fun AudioPreviewOverlay(
         }
     }
 
-    fun fmtAudioMs(ms: Int): String {
-        val totalSec = (ms / 1000).coerceAtLeast(0)
-        val h = totalSec / 3600
-        val m = (totalSec % 3600) / 60
-        val s = totalSec % 60
-        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
-    }
-
     fun seekBy(deltaMs: Int) {
         val mp = mediaPlayerRef ?: return
         if (!prepared || durationMs <= 0) return
@@ -962,262 +743,88 @@ fun AudioPreviewOverlay(
         positionMs = next
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Color(0xF506080C))
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { haptics?.tick(); onClose() }) {
-                Icon(Icons.close, "关闭", tint = Color.White)
-            }
-            Text(
-                preview.name,
-                style = MaterialTheme.typography.titleSmall,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        PreviewShareBar(
-            onShareWeChat = onShareWeChat?.let { f -> { haptics?.click(); f() } },
-            onShareQQ = onShareQQ?.let { f -> { haptics?.click(); f() } },
-            onShare = { haptics?.tick(); onShare() },
-            onOpenExternal = { haptics?.tick(); onOpenExternal() },
-        )
-
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (errorMsg != null) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(errorMsg.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = Color(0xFFFF8A80))
-                    Text(
-                        "使用外部播放器打开",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(p.accent.copy(alpha = 0.18f))
-                            .clickable { onOpenExternal() }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    )
-                }
+    fun togglePlay() {
+        val mp = mediaPlayerRef ?: return
+        haptics?.click()
+        runCatching {
+            if (mp.isPlaying) {
+                mp.pause()
+                playing = false
             } else {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xFF101520))
-                        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
-                        .padding(horizontal = 20.dp, vertical = 26.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .size(84.dp)
-                            .clip(CircleShape)
-                            .background(p.accent.copy(alpha = if (playing) 0.24f else 0.14f))
-                            .border(1.5.dp, p.accent.copy(alpha = 0.65f), CircleShape)
-                            .clickable(enabled = prepared) {
-                                val mp = mediaPlayerRef ?: return@clickable
-                                haptics?.click()
-                                runCatching {
-                                    if (mp.isPlaying) {
-                                        mp.pause()
-                                        playing = false
-                                    } else {
-                                        if (durationMs > 0 && positionMs >= durationMs - 200) {
-                                            mp.seekTo(0)
-                                            positionMs = 0
-                                        }
-                                        applySpeed(mp, speeds[speedIdx], shouldKeepPlaying = true)
-                                        mp.start()
-                                        playing = true
-                                    }
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (!prepared) {
-                            CircularProgressIndicator(Modifier.size(28.dp), color = p.accent, strokeWidth = 2.5.dp)
-                        } else {
-                            Icon(
-                                if (playing) Icons.pause else Icons.play,
-                                contentDescription = if (playing) "暂停" else "播放",
-                                tint = Color.White,
-                                modifier = Modifier.size(38.dp),
-                            )
-                        }
-                    }
-
-                    Text(
-                        preview.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-
-                    Text(
-                        buildString {
-                            append(extLabel)
-                            if (sizeLabel.isNotEmpty()) {
-                                append(" · ")
-                                append(sizeLabel)
-                            }
-                            append(" · ")
-                            append(
-                                when {
-                                    !prepared -> "正在加载…"
-                                    playing -> "播放中"
-                                    durationMs > 0 && positionMs >= durationMs - 200 -> "已播完"
-                                    else -> "已暂停"
-                                },
-                            )
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.65f),
-                    )
+                if (durationMs > 0 && positionMs >= durationMs - 200) {
+                    mp.seekTo(0)
+                    positionMs = 0
                 }
+                applySpeed(mp, speeds[speedIdx], shouldKeepPlaying = true)
+                mp.start()
+                playing = true
             }
         }
+    }
 
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(Color(0xCC0D1119))
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val safeDuration = durationMs.coerceAtLeast(1)
-            Slider(
-                value = positionMs.coerceIn(0, safeDuration).toFloat(),
-                onValueChange = {
-                    if (prepared) {
-                        seeking = true
-                        positionMs = it.toInt()
-                    }
-                },
-                onValueChangeFinished = {
-                    if (prepared) {
-                        runCatching { mediaPlayerRef?.seekTo(positionMs) }
-                    }
-                    seeking = false
-                },
-                enabled = prepared && errorMsg == null,
-                valueRange = 0f..safeDuration.toFloat(),
-                colors = SliderDefaults.colors(
-                    thumbColor = p.accent,
-                    activeTrackColor = p.accent,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.22f),
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "-10s",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.White.copy(alpha = 0.10f))
-                            .clickable(enabled = prepared) { haptics?.tick(); seekBy(-10_000) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ViewerFrame(
+        title = preview.name,
+        subtitle = sizeLabel,
+        onClose = onClose,
+        actions = shareActions(onShareWeChat, onShareQQ, onShare, onOpenExternal),
+        controls = {
+            if (errorMsg == null) {
+                val p = LocalPalette.current
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    MediaScrubber(
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        enabled = prepared,
+                        onSeeking = { seeking = true; positionMs = it },
+                        onSeek = { runCatching { mediaPlayerRef?.seekTo(positionMs) }; seeking = false },
+                        modifier = Modifier.widthIn(max = 560.dp).padding(horizontal = 24.dp),
                     )
-                    Text(
-                        if (playing) "暂停" else "播放",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(p.accent.copy(alpha = 0.25f))
-                            .clickable(enabled = prepared) {
-                                val mp = mediaPlayerRef ?: return@clickable
-                                haptics?.click()
-                                runCatching {
-                                    if (mp.isPlaying) {
-                                        mp.pause()
-                                        playing = false
-                                    } else {
-                                        if (durationMs > 0 && positionMs >= durationMs - 200) {
-                                            mp.seekTo(0)
-                                            positionMs = 0
-                                        }
-                                        applySpeed(mp, speeds[speedIdx], shouldKeepPlaying = true)
-                                        mp.start()
-                                        playing = true
-                                    }
-                                }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                    Text(
-                        "+10s",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.White.copy(alpha = 0.10f))
-                            .clickable(enabled = prepared) { haptics?.tick(); seekBy(10_000) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                    val speedText = if (speeds[speedIdx] == 1.0f) "1.0x" else "${speeds[speedIdx]}x"
-                    Text(
-                        speedText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (speeds[speedIdx] == 1.0f) Color.White.copy(alpha = 0.8f) else p.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.White.copy(alpha = 0.10f))
-                            .clickable(enabled = prepared) {
+                    Row(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val speed = speeds[speedIdx]
+                        Box(
+                            Modifier.size(52.dp).clip(CircleShape).clickable(enabled = prepared) {
                                 haptics?.tick()
                                 speedIdx = (speedIdx + 1) % speeds.size
-                                val mp = mediaPlayerRef ?: return@clickable
-                                applySpeed(mp, speeds[speedIdx], shouldKeepPlaying = playing)
-                            }
-                            .padding(horizontal = 9.dp, vertical = 6.dp),
-                    )
-                    Text(
-                        if (muted) "静音" else "声音",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (muted) Color.White.copy(alpha = 0.6f) else p.mint,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.White.copy(alpha = 0.10f))
-                            .clickable(enabled = prepared) {
-                                haptics?.tick()
+                                mediaPlayerRef?.let { applySpeed(it, speeds[speedIdx], shouldKeepPlaying = playing) }
+                            }.semanticsLabel("播放速度 $speed 倍，点按切换"),
+                            contentAlignment = Alignment.Center,
+                        ) { Text(if (speed == 1f) "1x" else "${speed}x", style = MaterialTheme.typography.labelLarge, color = if (speed == 1f) p.text2 else p.accent) }
+                        IconBtn(Icons.rewind, "后退 10 秒", { seekBy(-10_000) }, size = 52.dp, iconSize = 24.dp, enabled = prepared)
+                        Box(
+                            Modifier.size(68.dp).clip(CircleShape).background(p.accent).clickable(enabled = prepared, onClick = ::togglePlay).semanticsLabel(if (playing) "暂停" else "播放"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (!prepared) CircularProgressIndicator(Modifier.size(24.dp), color = p.onAccent, strokeWidth = 2.5.dp)
+                            else Icon(if (playing) Icons.pause else Icons.play, null, tint = p.onAccent, modifier = Modifier.size(30.dp))
+                        }
+                        IconBtn(Icons.forward, "前进 10 秒", { seekBy(10_000) }, size = 52.dp, iconSize = 24.dp, enabled = prepared)
+                        IconBtn(
+                            if (muted) Icons.volumeOff else Icons.volumeUp,
+                            if (muted) "打开声音" else "静音",
+                            {
                                 muted = !muted
                                 val v = if (muted) 0f else 1f
                                 runCatching { mediaPlayerRef?.setVolume(v, v) }
-                            }
-                            .padding(horizontal = 9.dp, vertical = 6.dp),
-                    )
+                            },
+                            tint = if (muted) p.muted else p.text2,
+                            size = 52.dp,
+                            enabled = prepared,
+                        )
+                    }
                 }
-                Text(
-                    "${fmtAudioMs(positionMs)} / ${fmtAudioMs(durationMs)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.75f),
-                )
+            }
+        },
+    ) {
+        val p = LocalPalette.current
+        if (errorMsg != null) {
+            StageMessage(errorMsg.orEmpty(), failed = true, action = "用其他播放器打开", onAction = onOpenExternal)
+        } else {
+            BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val width = minOf(maxWidth * 0.72f, maxHeight * 1.5f, 320.dp)
+                if (playing) WaterRipple(color = p.accent, width = width)
+                Box(Modifier.size(width * 0.30f).clip(CircleShape).background(p.card), contentAlignment = Alignment.Center) {
+                    Icon(Icons.music, null, tint = p.accent, modifier = Modifier.size(width * 0.13f))
+                }
             }
         }
     }
@@ -1235,13 +842,13 @@ fun LocalPdfPreviewOverlay(
     val haptics = LocalHaptics.current
     val file = preview.file
     // The PDF is the user's own (cached) file: it is only read, never deleted.
-    val load = rememberPdfLoad(file.absolutePath, "PDF 渲染失败") {
+    val load = rememberPdfLoad(file.absolutePath, "这份 PDF 打不开，文件可能不完整") {
         withContext(NonCancellable) { PdfPageSource.open(file, deleteOnRelease = false) }
     }
     PdfPreviewScaffold(
         name = preview.name,
         load = load,
-        loadingText = "正在渲染 PDF…",
+        loadingText = "正在打开",
         onShareWeChat = { haptics?.click(); onShareWeChat() },
         onShareQQ = { haptics?.click(); onShareQQ() },
         onShare = { haptics?.tick(); onShare() },
@@ -1252,6 +859,7 @@ fun LocalPdfPreviewOverlay(
     )
 }
 
+/** A finished file without a built-in viewer: where should it go? */
 @Composable
 fun FileActionOverlay(
     preview: FileActionPreview,
@@ -1263,157 +871,32 @@ fun FileActionOverlay(
     onClose: () -> Unit,
 ) {
     val p = LocalPalette.current
-    val haptics = LocalHaptics.current
-    val extLabel = remember(preview.name) {
-        preview.name.substringAfterLast('.', "").uppercase().ifBlank { "FILE" }
+    val meta = remember(preview.file.absolutePath) {
+        listOf(
+            preview.name.substringAfterLast('.', "").uppercase(),
+            formatFileSize(runCatching { preview.file.length() }.getOrNull()),
+        ).filter { it.isNotBlank() }.joinToString(" · ")
     }
-    val sizeLabel = remember(preview.file.absolutePath) {
-        formatFileSize(runCatching { preview.file.length() }.getOrNull())
-    }
-
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color(0xD806080C))
-            .clickable { onClose() }
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFF101520))
-                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
-                .clickable(enabled = false) {}
-                .padding(horizontal = 20.dp, vertical = 22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    "$extLabel 文件已就绪",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = p.accent,
-                )
-                IconButton(onClick = { haptics?.tick(); onClose() }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.close, "关闭", tint = Color.White.copy(alpha = 0.75f))
+    Sheet(onClose) {
+        Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(52.dp).clip(Radius.medium).background(p.tint), contentAlignment = Alignment.Center) {
+                    Icon(fileIcon(preview.name), null, tint = p.accent, modifier = Modifier.size(26.dp))
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(preview.name, style = MaterialTheme.typography.titleMedium, color = p.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Text(meta, style = MaterialTheme.typography.bodySmall, color = p.muted)
                 }
             }
-
-            Box(
-                Modifier
-                    .size(64.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(p.accent.copy(alpha = 0.16f))
-                    .border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.file, null, tint = p.accent, modifier = Modifier.size(32.dp))
+            if (onOpenReader != null) {
+                SoftButton("直接看", onOpenReader, Modifier.fillMaxWidth(), tone = Tone.Primary, icon = Icons.book)
             }
-
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    preview.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (sizeLabel.isNotEmpty()) {
-                    Text(
-                        sizeLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.6f),
-                    )
-                }
-            }
-
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (onOpenReader != null) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(p.accent.copy(alpha = 0.22f))
-                            .border(1.dp, p.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                            .clickable {
-                                haptics?.click()
-                                onOpenReader()
-                            }
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("内置阅读", style = MaterialTheme.typography.labelLarge, color = Color.White)
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF07C160))
-                            .clickable {
-                                haptics?.click()
-                                onShareWeChat()
-                            }
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("微信转发", style = MaterialTheme.typography.labelLarge, color = Color.White)
-                    }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF12B7F5))
-                            .clickable {
-                                haptics?.click()
-                                onShareQQ()
-                            }
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("QQ 转发", style = MaterialTheme.typography.labelLarge, color = Color.White)
-                    }
-                }
-
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.12f))
-                        .clickable {
-                            haptics?.tick()
-                            onShare()
-                        }
-                        .padding(vertical = 11.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("分享到其他应用", style = MaterialTheme.typography.labelLarge, color = Color.White)
-                }
-
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
-                        .clickable {
-                            haptics?.tick()
-                            onOpenExternal()
-                        }
-                        .padding(vertical = 11.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("用其他应用打开（WPS 等）", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.9f))
-                }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionTile(Icons.chat, "发到微信", Modifier.weight(1f), onClick = onShareWeChat)
+                ActionTile(Icons.chat, "发到 QQ", Modifier.weight(1f), onClick = onShareQQ)
+                ActionTile(Icons.share, "分享", Modifier.weight(1f), onClick = onShare)
+                ActionTile(Icons.external, "其他应用", Modifier.weight(1f), onClick = onOpenExternal)
             }
         }
     }

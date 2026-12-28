@@ -547,6 +547,73 @@ fun parsePluginQuotas(reports: List<PluginQuotaReport>, catalog: ModelCatalog? =
     return out
 }
 
+private val CLAUDE_MODEL_REGEX = Regex("claude|sonnet|opus|haiku")
+private val CODEX_MODEL_REGEX = Regex("gpt|codex|\\bo1-|\\bo3-|\\bo4-")
+private val GEMINI_PROVIDER_REGEX = Regex("antigravity|agy|google|gemini")
+private val GEMINI_MODEL_REGEX = Regex("gemini|neon|carbon|helium|hydrogen|argon")
+
+private fun isAgyPool(pool: ParsedQuotaPool): Boolean =
+    pool.name.contains("反重力") ||
+        pool.name.contains("antigravity", ignoreCase = true) ||
+        pool.name.contains("agy", ignoreCase = true)
+
+private fun isClaudePool(pool: ParsedQuotaPool): Boolean =
+    pool.name.contains("claude", ignoreCase = true) ||
+        pool.name.contains("anthropic", ignoreCase = true)
+
+private fun isFreeGeminiPool(pool: ParsedQuotaPool): Boolean =
+    pool.name.contains("免费") ||
+        pool.name.contains("free", ignoreCase = true)
+
+private fun isGeminiPool(pool: ParsedQuotaPool): Boolean =
+    pool.name.contains("gemini", ignoreCase = true) ||
+        pool.name.contains("google", ignoreCase = true) ||
+        pool.name.contains("双子星")
+
+private fun isCodexPool(pool: ParsedQuotaPool): Boolean =
+    pool.name.contains("codex", ignoreCase = true) ||
+        pool.name.contains("openai", ignoreCase = true)
+
+fun matchActiveQuotaPool(
+    pools: List<ParsedQuotaPool>,
+    provider: String?,
+    model: String?,
+): ParsedQuotaPool? {
+    if (pools.isEmpty()) return null
+    val p = provider.orEmpty().lowercase().trim()
+    val m = model.orEmpty().lowercase().trim()
+    return when {
+        CLAUDE_MODEL_REGEX.containsMatchIn(m) || p.contains("anthropic") || p.contains("claude") -> {
+            val isAgyProvider = p == "antigravity" || p == "agy" || p.contains("antigravity")
+            if (isAgyProvider) {
+                pools.firstOrNull { isClaudePool(it) && isAgyPool(it) }
+                    ?: pools.firstOrNull { isClaudePool(it) }
+            } else {
+                pools.firstOrNull { isClaudePool(it) && !isAgyPool(it) }
+                    ?: pools.firstOrNull { isClaudePool(it) }
+            }
+        }
+        p.contains("codex") || p.contains("openai") || CODEX_MODEL_REGEX.containsMatchIn(m) ->
+            pools.firstOrNull { isCodexPool(it) }
+        p.contains("free") ->
+            pools.firstOrNull { isGeminiPool(it) && isFreeGeminiPool(it) }
+        GEMINI_PROVIDER_REGEX.containsMatchIn(p) || GEMINI_MODEL_REGEX.containsMatchIn(m) ->
+            pools.firstOrNull { isGeminiPool(it) && !isFreeGeminiPool(it) }
+        else -> null
+    }
+}
+
+fun resolveActiveQuotaRemainPercent(
+    pools: List<ParsedQuotaPool>,
+    provider: String?,
+    model: String?,
+): Int? {
+    if (pools.isEmpty()) return null
+    val matchedPool = matchActiveQuotaPool(pools, provider, model)
+    val targetMetrics = matchedPool?.metrics ?: pools.flatMap { it.metrics }
+    return targetMetrics.minOfOrNull { it.remainPercent }
+}
+
 data class StagedFile(
     val receiptId: String,
     val name: String,

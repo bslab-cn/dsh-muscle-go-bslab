@@ -4,5 +4,15 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
-    <color name="ink">#0D1017</color>
+    <!-- Approval panels that open over other apps; they draw their own scrim up to the screen edges. -->
+    <style name="Theme.DshPocket.Panel" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <!-- Deep water of the home header, so launch flows into the first page. -->
+    <color name="ink">#0A1826</color>
 </resources>

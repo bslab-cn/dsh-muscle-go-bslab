@@ -8,15 +8,22 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.hardware.input.InputManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
+import android.view.KeyEvent
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
@@ -29,6 +36,7 @@ import com.bslab.dshmuscle.data.ApprovalReceiptParser
 import com.bslab.dshmuscle.data.ApprovalRpcOutcome
 import com.bslab.dshmuscle.data.ApprovalSnapshot
 import com.bslab.dshmuscle.data.ApprovalStreamRecovery
+import com.bslab.dshmuscle.data.ApprovalCopy
 import com.bslab.dshmuscle.data.ApprovalToken
 import com.bslab.dshmuscle.data.AttachmentBitmap
 import com.bslab.dshmuscle.data.AutoResumeView
@@ -56,6 +64,7 @@ import com.bslab.dshmuscle.data.ChatEngine
 import com.bslab.dshmuscle.data.CustomThemePack
 import com.bslab.dshmuscle.data.DirEntry
 import com.bslab.dshmuscle.data.DirLevel
+import com.bslab.dshmuscle.data.WorkspacePathMatcher
 import com.bslab.dshmuscle.data.WorkspacePinPlanner
 import com.bslab.dshmuscle.data.strings
 import com.bslab.dshmuscle.data.ChatItem
@@ -151,6 +160,7 @@ import com.bslab.dshmuscle.data.PermissionPreset
 import com.bslab.dshmuscle.data.PluginQuotaReport
 import com.bslab.dshmuscle.data.parsePairingInput
 import com.bslab.dshmuscle.data.parsePluginQuotas
+import com.bslab.dshmuscle.data.resolveActiveQuotaRemainPercent
 import com.bslab.dshmuscle.data.Preset
 import com.bslab.dshmuscle.data.Projections
 import com.bslab.dshmuscle.data.ScheduleItem
@@ -209,6 +219,7 @@ import com.bslab.dshmuscle.data.INLINE_TEXT_PAGE_LINES
 import com.bslab.dshmuscle.data.localTextPage
 import com.bslab.dshmuscle.data.opensInTextReader
 import com.bslab.dshmuscle.ui.FontScale
+import com.bslab.dshmuscle.ui.PickedImage
 import com.bslab.dshmuscle.ui.ThemeMode
 import com.bslab.dshmuscle.ui.ThemePreset
 import com.bslab.dshmuscle.data.isOfficePath
@@ -231,6 +242,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -331,7 +345,7 @@ data class CrossHostBannerState(
 data class UiState(
     val screen: Screen = Screen.Boot,
     val themeMode: ThemeMode = ThemeMode.System,
-    val themePreset: ThemePreset = ThemePreset.Mist,
+    val themePreset: ThemePreset = ThemePreset.Default,
     val customThemes: List<CustomThemePack> = emptyList(),
     val activeCustomThemeId: String? = null,
     val remoteThemes: List<RemoteThemePack> = emptyList(),
@@ -345,7 +359,7 @@ data class UiState(
     val conciseMode: Boolean = false,
     val drivingMode: Boolean = false,
     val autoVoiceBriefEnabled: Boolean = false,
-    val lockScreenDirectWakeEnabled: Boolean = true,
+    val lockScreenDirectWakeEnabled: Boolean = false,
     val crossHostAlertsEnabled: Boolean = true,
     val crossHostBanner: CrossHostBannerState? = null,
     val ttsSpeechRate: Float = SpeechAndSound.DEFAULT_SPEECH_RATE,
@@ -353,6 +367,8 @@ data class UiState(
     val drivingBriefLoading: Boolean = false,
     val drivingLastHeard: String = "",
     val drivingApproveCountdownSec: Int = 0,
+    /** Driving mode stays silent until unmuted; replay and "read full text" still speak. */
+    val drivingMuted: Boolean = false,
     val sessionViewMode: String = "workspace",
     val autoArchiveDays: Int = 0,
     val hapticsEnabled: Boolean = true,
@@ -391,6 +407,8 @@ data class UiState(
     val server: String = "",
     val account: String? = null,
     val busy: Boolean = false,
+    /** The home page is creating a conversation for the message that was just sent. */
+    val startingConversation: Boolean = false,
     val error: String? = null,
     val toast: String? = null,
     val hosts: List<FfiHostSummary> = emptyList(),
@@ -503,21 +521,8 @@ data class UiState(
         get() {
             val parsed = parsePluginQuotas(pluginQuotas, catalog)
             if (parsed.isNotEmpty()) {
-                val activeHint = "${chat?.projections?.nextModel?.provider.orEmpty()} ${chat?.projections?.nextModel?.model.orEmpty()}".lowercase()
-                val matchedPool = when {
-                    Regex("claude|anthropic|sonnet|opus|haiku").containsMatchIn(activeHint) ->
-                        parsed.firstOrNull { it.name.contains("claude", true) || it.name.contains("anthropic", true) }
-                    Regex("gpt|openai|codex|\\bo1-|\\bo3-|\\bo4-").containsMatchIn(activeHint) ->
-                        parsed.firstOrNull { it.name.contains("codex", true) || it.name.contains("openai", true) }
-                    Regex("gemini|google|antigravity|agy|neon|carbon|helium|hydrogen|argon").containsMatchIn(activeHint) ->
-                        parsed.firstOrNull {
-                            (it.name.contains("gemini", true) || it.name.contains("google", true)) &&
-                                !it.name.contains("免费")
-                        }
-                    else -> null
-                }
-                val targetMetrics = matchedPool?.metrics ?: parsed.flatMap { it.metrics }
-                targetMetrics.minOfOrNull { it.remainPercent }?.let { return it }
+                val activeModel = chat?.projections?.nextModel
+                resolveActiveQuotaRemainPercent(parsed, activeModel?.provider, activeModel?.model)?.let { return it }
             }
             val subRemains = subscriptionQuotas
                 .flatMap { it.windows }
@@ -553,7 +558,6 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var terminalStream: String? = null
     private var terminalAttachmentId: String? = null
     private val terminalBuffer = StringBuilder()
-    private val viewedAutoPinNotified = LinkedHashMap<String, Long>()
     private val approvals = ApprovalCoordinator(initialGeneration = allocateInitialConnectionGen(app))
     private var approvalStreamSyncing: Boolean = false
     private val backgroundNotifiedApprovalKeys = LinkedHashSet<String>()
@@ -643,6 +647,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     @Volatile private var remoteStageModeActive: Boolean = false
     private val _remoteHud = MutableStateFlow(RemoteHudState())
     val remoteHud: StateFlow<RemoteHudState> = _remoteHud
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = refreshRemotePresence()
+        override fun onInputDeviceRemoved(deviceId: Int) = refreshRemotePresence()
+        override fun onInputDeviceChanged(deviceId: Int) = refreshRemotePresence()
+    }
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
     val remoteUiEvents: SharedFlow<RemoteUiEvent> = _remoteUiEvents
     private val _remoteMicPermissionRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -656,7 +665,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var lastBriefedMessageKey: String? = null
     private var followReopenAttempts = 0
     private var workspaceReopenAttempts = 0
-    private var foreground = true
+    private val foregroundState = MutableStateFlow(true)
+    private val foreground get() = foregroundState.value
     private val lastReplyAlertBySession = mutableMapOf<String, Long>()
     private var pendingOpenSessionId: String? = null
     private var pendingOpenHostId: String? = null
@@ -747,6 +757,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             onPollStalled = { repo.lanDirect.deactivate() },
         )
         UpdateScheduler.sync(app)
+        runCatching {
+            app.getSystemService(InputManager::class.java)
+                .registerInputDeviceListener(inputDeviceListener, Handler(Looper.getMainLooper()))
+        }
+        refreshRemotePresence()
         registerNetworkMonitor()
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) { outboxFile.load() }
@@ -758,6 +773,12 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 wasOnline = online
                 if (online) lanCoordinator.maybeUpgrade() else lanCoordinator.deactivate()
             }
+        }
+        // Pin, chat, session status and approval events arrive on independent streams.
+        viewModelScope.launch {
+            _state.combine(foregroundState, ::viewedPinTarget)
+                .distinctUntilChanged()
+                .collectLatest { target -> if (target != null) acknowledgeViewedPin(target) }
         }
         viewModelScope.launch { repo.controlIncoming.collect(::onIncoming) }
         viewModelScope.launch { repo.incoming.collect(::onIncoming) }
@@ -939,7 +960,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun setForeground(value: Boolean) {
         val wasForeground = foreground
-        foreground = value
+        foregroundState.value = value
         if (value) {
             resume()
             restartMultiHostMonitorLoop(immediate = true)
@@ -1881,14 +1902,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         if (pendingApp != null) {
             val brief = DrivingBriefEngine.buildApprovalBrief(pendingApp.tool, pendingApp.reason)
             _state.update { it.copy(drivingBriefText = brief, drivingBriefLoading = false) }
-            speechAndSound.speakDirect("driving-approval-${pendingApp.eventId}", brief, sanitize = false) { err -> toast(err) }
+            speakAuto("driving-approval-${pendingApp.eventId}", brief) { err -> toast(err) }
             return
         }
         val pendingQ = currentDrivingPendingQuestion()
         if (pendingQ != null) {
             val brief = DrivingBriefEngine.buildQuestionBrief(pendingQ)
             _state.update { it.copy(drivingBriefText = brief, drivingBriefLoading = false) }
-            speechAndSound.speakDirect("driving-question-${pendingQ.eventId}", brief, sanitize = false) { err -> toast(err) }
+            speakAuto("driving-question-${pendingQ.eventId}", brief) { err -> toast(err) }
             return
         }
         val latest = latestAssistantRow(chat)
@@ -1897,7 +1918,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         } else {
             val welcome = if (chat.running) "电脑正在处理中，完成后会自动把简报念给你听。" else "已进入开车模式，按住下半屏直接说话。"
             _state.update { it.copy(drivingBriefText = welcome, drivingBriefLoading = false) }
-            speechAndSound.speakDirect("driving-enter", welcome, sanitize = false) {}
+            speakAuto("driving-enter", welcome)
         }
     }
 
@@ -1906,7 +1927,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         drivingBriefJob?.cancel()
         drivingBriefJob = null
         speechAndSound.stopSpeaking()
-        _state.update { it.copy(drivingMode = false, drivingBriefLoading = false) }
+        _state.update { it.copy(drivingMode = false, drivingBriefLoading = false, drivingMuted = false) }
     }
 
     fun replayDrivingBrief() {
@@ -1971,14 +1992,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         cancelDrivingApproveCountdown()
         val req = currentDrivingPendingApproval() ?: return
         answerApproval(req, allow = true)
-        speechAndSound.speakDirect("driving-approved", "已批准执行", sanitize = false) {}
+        speakAuto("driving-approved", "已批准执行")
     }
 
     fun denyDrivingApprovalNow() {
         cancelDrivingApproveCountdown()
         val req = currentDrivingPendingApproval() ?: return
         answerApproval(req, allow = false)
-        speechAndSound.speakDirect("driving-denied", "已拒绝本次操作", sanitize = false) {}
+        speakAuto("driving-denied", "已拒绝本次操作")
     }
 
     fun answerDrivingQuestionNow(answers: List<Triple<String, List<String>, String?>>, echo: String) {
@@ -1986,7 +2007,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val req = currentDrivingPendingQuestion() ?: return
         answerQuestion(req, answers)
         _state.update { it.copy(drivingLastHeard = echo) }
-        speechAndSound.speakDirect("driving-q-answered-${System.currentTimeMillis()}", echo, sanitize = false) {}
+        speakAuto("driving-q-answered-${System.currentTimeMillis()}", echo)
     }
 
     fun declineDrivingQuestionNow() {
@@ -1994,7 +2015,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val req = currentDrivingPendingQuestion() ?: return
         declineQuestion(req)
         _state.update { it.copy(drivingLastHeard = "已跳过提问") }
-        speechAndSound.speakDirect("driving-q-declined-${System.currentTimeMillis()}", "已跳过提问", sanitize = false) {}
+        speakAuto("driving-q-declined-${System.currentTimeMillis()}", "已跳过提问")
     }
 
     fun submitDrivingChoice(payloadText: String, echo: String) {
@@ -2002,14 +2023,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val sent = send(payloadText, emptyList())
         if (sent) {
             _state.update { it.copy(drivingLastHeard = echo) }
-            speechAndSound.speakDirect("driving-choice-${System.currentTimeMillis()}", echo, sanitize = false) {}
+            speakAuto("driving-choice-${System.currentTimeMillis()}", echo)
         }
     }
 
     private fun startDrivingApproveCountdown(req: HostRequest.Approval) {
         cancelDrivingApproveCountdown()
         speechAndSound.playCue(SoundCue.Approval)
-        speechAndSound.speakDirect("driving-approve-cd", "收到同意，两秒后批准", sanitize = false) {}
+        speakAuto("driving-approve-cd", "收到同意，两秒后批准")
         drivingApproveJob = viewModelScope.launch {
             for (sec in 2 downTo 1) {
                 _state.update { it.copy(drivingApproveCountdownSec = sec) }
@@ -2019,7 +2040,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             drivingApproveJob = null
             if (_state.value.requests.any { it.eventId == req.eventId }) {
                 answerApproval(req, allow = true)
-                speechAndSound.speakDirect("driving-approved-auto", "已批准执行", sanitize = false) {}
+                speakAuto("driving-approved-auto", "已批准执行")
             }
         }
     }
@@ -2037,7 +2058,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 if (!isActiveSession(targetEpoch, targetSid)) return@launch
                 if (text.isBlank()) {
                     toast("未识别到清晰语音，请重试")
-                    speechAndSound.speakDirect("driving-empty", "没听清，请再说一遍", sanitize = false) {}
+                    speakAuto("driving-empty", "没听清，请再说一遍")
                     return@launch
                 }
                 _state.update { it.copy(drivingLastHeard = text) }
@@ -2060,7 +2081,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     DrivingVoiceIntent.DenyPending -> {
                         if (pendingApp != null) {
                             answerApproval(pendingApp, allow = false)
-                            speechAndSound.speakDirect("driving-denied", "已拒绝本次操作", sanitize = false) {}
+                            speakAuto("driving-denied", "已拒绝本次操作")
                         }
                     }
                     is DrivingVoiceIntent.RejectAndModify -> {
@@ -2069,7 +2090,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         }
                         val sent = send(intent.instruction, emptyList())
                         if (sent) {
-                            speechAndSound.speakDirect("driving-modify", "已拒绝原操作，按你的新要求继续处理", sanitize = false) {}
+                            speakAuto("driving-modify", "已拒绝原操作，按你的新要求继续处理")
                         }
                     }
                     is DrivingVoiceIntent.AnswerPendingQuestion -> {
@@ -2085,15 +2106,20 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     is DrivingVoiceIntent.PickChoice -> {
                         submitDrivingChoice(intent.payloadText, intent.spokenFeedback)
                     }
+                    DrivingVoiceIntent.NoRecommendation -> {
+                        val hint = "有题目没有标推荐项，请直接说每题选第几项"
+                        toast(hint)
+                        speakAuto("driving-norec", hint)
+                    }
                     is DrivingVoiceIntent.SendFollowUp -> {
                         val quickDisplay = if (_state.value.hostCapabilities.hasHostOps) matchVoiceDisplayCommand(intent.text) else null
                         if (quickDisplay != null) {
                             triggerHostDisplay(quickDisplay)
-                            speechAndSound.speakDirect("driving-host", "已执行${quickDisplay.label}", sanitize = false) {}
+                            speakAuto("driving-host", "已执行${quickDisplay.label}")
                         } else {
                             val sent = send(intent.text, emptyList())
                             if (sent) {
-                                speechAndSound.speakDirect("driving-sent", "收到，正在处理", sanitize = false) {}
+                                speakAuto("driving-sent", "收到，正在处理")
                             }
                         }
                     }
@@ -2201,14 +2227,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         _remoteUiEvents.tryEmit(RemoteUiEvent.CloseSidebarDrawer)
         if (target == null) {
             refreshRemoteFocusState(hintOverride = null)
-            showRemoteHint("当前没有其他待拍板或新回复会话", 2_200L)
+            showRemoteHint("没有其他等你处理或有新回复的会话", 2_200L)
             return
         }
         val tag = when (target.reason) {
-            CommandCenterModel.ActionableReason.PENDING_ACTION -> "待拍板"
+            CommandCenterModel.ActionableReason.PENDING_ACTION -> "等你处理"
             CommandCenterModel.ActionableReason.UNREAD_REPLY -> "新回复"
         }
-        val msg = "⚡ 已切至待办：${target.row.title}（$tag）"
+        val msg = "已切到「${target.row.title}」（$tag）"
         openChat(target.row)
         speechAndSound.playCue(SoundCue.RemoteStop)
         toast(msg)
@@ -2308,13 +2334,13 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         if (sid == null) {
             _state.update { it.copy(pendingCapturedImage = attachment) }
             closePreview()
-            toast("请先打开一个会话再发送批注图")
+            toast("先打开一个会话，再发圈批的图")
             return
         }
         if (_state.value.chat?.sessionId == sid) {
             if (send(fullPrompt, listOf(attachment), steer = false, consumeStylusQuotes = false)) {
                 closePreview()
-                toast("已将编号批注图直接发给 AI 回源修改")
+                toast("圈批的图已发给 AI")
             } else {
                 _state.update { it.copy(pendingCapturedImage = attachment) }
                 insertIntoComposer(fullPrompt)
@@ -2324,7 +2350,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             launchSafe {
                 api.prompt(sid, fullPrompt, listOf(attachment), emptyList(), steer = false, requestId = java.util.UUID.randomUUID().toString())
                 closePreview()
-                toast("已将编号批注图发给 AI 回源修改")
+                toast("圈批的图已发给 AI")
             }
         }
     }
@@ -2337,7 +2363,25 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(pendingCapturedImage = attachment) }
         insertIntoComposer(fullPrompt)
         closePreview()
-        toast("已将批注图和回源指令填入输入框")
+        toast("圈批的图已放进输入框")
+    }
+
+    /** Remote hints and focus rings are only shown while a Bluetooth remote is really connected. */
+    private fun refreshRemotePresence() {
+        val present = runCatching {
+            val im = app.getSystemService(InputManager::class.java)
+            im.inputDeviceIds.any { id ->
+                val d = im.getInputDevice(id) ?: return@any false
+                RemoteControlEngine.isConnectedRemote(
+                    isVirtual = d.isVirtual,
+                    isExternal = if (Build.VERSION.SDK_INT >= 29) d.isExternal else true,
+                    keyboardType = d.keyboardType,
+                    deviceName = d.name,
+                    hasDpad = d.hasKeys(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN).all { it },
+                )
+            }
+        }.getOrDefault(false)
+        if (_remoteHud.value.connected != present) _remoteHud.update { it.copy(connected = present) }
     }
 
     private fun canRemoteControl(): Boolean {
@@ -2479,7 +2523,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 requestClearStagedDraft()
             }
             RemoteAction.ArmStopRunning -> {
-                showRemoteHint("⏹ 再按一次返回键急停当前 AI 生成", 2_000L, stopArmed = true)
+                showRemoteHint("再按一次返回键，停止这次回复", 2_000L, stopArmed = true)
             }
             RemoteAction.StopRunningTurn -> {
                 remoteHintJob?.cancel()
@@ -2488,14 +2532,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 if (_state.value.soundEffectsEnabled) {
                     speechAndSound.playCue(SoundCue.Error)
                 }
-                toast("已遥控急停当前生成")
-                showRemoteHint("⏹ 已遥控急停当前生成", 1_800L)
+                toast("已停止这次回复")
+                showRemoteHint("已停止这次回复", 1_800L)
             }
             is RemoteAction.ScrollChat -> if (activeDeliverableAnnotHandler == null) {
                 _remoteUiEvents.tryEmit(RemoteUiEvent.ScrollChat(a.direction))
             }
             is RemoteAction.UpdateApprovalFocus -> {
-                val label = if (a.option == com.bslab.dshmuscle.data.ApprovalFocusOption.ALLOW) "允许本次" else "拒绝"
+                val label = if (a.option == com.bslab.dshmuscle.data.ApprovalFocusOption.ALLOW) ApprovalCopy.ALLOW_ONCE else ApprovalCopy.DENY
                 showRemoteHint("已切换：$label（按确定键提交）", 1_800L)
             }
             RemoteAction.DismissApprovalFocus -> showRemoteHint("已暂收审批聚焦，按确定键可口播", 2_000L)
@@ -2505,7 +2549,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     val token = _state.value.approvalTokens[req.eventId]
                     answerApproval(req, allow = a.allow, alwaysForSession = false, expectedToken = token)
                     speechAndSound.playCue(if (a.allow) SoundCue.Done else SoundCue.Error)
-                    toast(if (a.allow) "遥控审批：已允许本次" else "遥控审批：已拒绝")
+                    toast(if (a.allow) "遥控审批：已允许一次" else "遥控审批：已拒绝")
                 }
             }
             is RemoteAction.SelectChoiceOption -> {
@@ -2910,6 +2954,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                             toast("发送未完成，已填入输入框")
                         }
                     }
+                    DrivingVoiceIntent.NoRecommendation -> {
+                        val hint = "有题目没有标推荐项，请直接说每题选第几项"
+                        toast(hint)
+                        if (shouldSpeak) speechAndSound.speakDirect("remote-norec", hint, sanitize = false) {}
+                    }
                     is DrivingVoiceIntent.SendFollowUp -> {
                         val quickDisplay = if (_state.value.hostCapabilities.hasHostOps) matchVoiceDisplayCommand(intent.text) else null
                         if (quickDisplay != null) {
@@ -2953,6 +3002,20 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun latestAssistantRow(chat: ChatState): ChatItem.Assistant? =
         chat.rows.lastOrNull { it is ChatItem.Assistant && it.text.isNotBlank() } as? ChatItem.Assistant
 
+    /** Speech the app starts on its own; stays quiet while driving mode is muted. */
+    private fun speakAuto(key: String, text: String, onError: (String) -> Unit = {}) {
+        val s = _state.value
+        if (s.drivingMode && s.drivingMuted) return
+        speechAndSound.speakDirect(key, text, sanitize = false, onError = onError)
+    }
+
+    fun toggleDrivingMute() {
+        val muted = !_state.value.drivingMuted
+        if (muted) speechAndSound.stopSpeaking()
+        _state.update { it.copy(drivingMuted = muted) }
+        toast(if (muted) "已静音，不再自动播报；仍可点「重播」听" else "已恢复自动播报")
+    }
+
     private fun shouldAutoVoiceBrief(): Boolean {
         val s = _state.value
         return s.drivingMode || (s.conciseMode && s.autoVoiceBriefEnabled)
@@ -2963,7 +3026,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         if (!s.drivingMode && !s.autoVoiceBriefEnabled) return
         val clean = summary.trim()
         if (clean.isEmpty()) return
-        speechAndSound.speakDirect("phone-ctl-${System.currentTimeMillis()}", clean, sanitize = false) {}
+        speakAuto("phone-ctl-${System.currentTimeMillis()}", clean)
     }
 
     private fun maybeAutoSpeakLatestTurn(sessionId: String) {
@@ -2982,7 +3045,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             is HostRequest.Ask -> DrivingBriefEngine.buildQuestionBrief(req)
         }
         _state.update { it.copy(drivingBriefText = brief, drivingBriefLoading = false) }
-        speechAndSound.speakDirect("driving-req-${req.eventId}", brief, sanitize = false) {}
+        speakAuto("driving-req-${req.eventId}", brief)
     }
 
     private fun summarizeAndSpeakReply(
@@ -3000,7 +3063,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         if (finalBrief.isBlank()) return
         _state.update { it.copy(drivingBriefLoading = false, drivingBriefText = finalBrief) }
         if (shouldAutoVoiceBrief() || forceSpeak) {
-            speechAndSound.speakDirect("brief-$messageKey", finalBrief, sanitize = false) {}
+            speakAuto("brief-$messageKey", finalBrief)
         }
     }
 
@@ -3024,38 +3087,45 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             repo.markSessionSeen(activeId, activeRow.updatedAt)
             _state.update { it.copy(seenSessionAt = it.seenSessionAt + (activeId to activeRow.updatedAt)) }
         }
-        notifyAutoPinViewedIfNeeded(activeId, activeRow.updatedAt)
     }
 
-    private fun notifyActiveSessionAutoPinViewedIfNeeded() {
-        val s = _state.value
-        val activeId = s.chat?.sessionId ?: return
-        val updatedAt = s.sessions.firstOrNull { it.id == activeId }?.updatedAt ?: 0L
-        notifyAutoPinViewedIfNeeded(activeId, updatedAt)
+    private data class ViewedPin(val hostId: String, val linkEpoch: Long, val sessionId: String, val sessionEpoch: Long)
+
+    private fun viewedPinTarget(s: UiState, visible: Boolean): ViewedPin? {
+        if (!visible || s.screen != Screen.Workspace || s.link != Link.Online) return null
+        val chat = s.chat ?: return null
+        val sid = chat.sessionId
+        if (chat.loading || chat.running || sid !in s.workspaces.pinned) return null
+        if (s.requests.any { it.sessionId == sid } || s.sessions.any { it.id == sid && it.running }) return null
+        return ViewedPin(s.host?.deviceId ?: return null, approvals.currentLinkEpoch(), sid, activeSessionEpoch)
     }
 
-    private fun notifyAutoPinViewedIfNeeded(sessionId: String, updatedAt: Long) {
-        val s = _state.value
-        if (s.link != Link.Online) return
-        if (sessionId !in s.workspaces.pinned) return
-        if (s.requests.any { it.sessionId == sessionId }) return
-        val running = s.sessions.firstOrNull { it.id == sessionId }?.running == true ||
-            (s.chat?.sessionId == sessionId && s.chat.running)
-        if (running) return
-        val stamp = if (updatedAt > 0L) updatedAt else (s.sessions.firstOrNull { it.id == sessionId }?.updatedAt ?: 0L)
-        if (viewedAutoPinNotified[sessionId] == stamp) return
-        viewModelScope.launch {
-            val out = runCatching { api.execute(sessionId, "/autopin viewed $sessionId") }.getOrNull() ?: return@launch
-            viewedAutoPinNotified[sessionId] = stamp
-            if (viewedAutoPinNotified.size > 128) {
-                val oldest = viewedAutoPinNotified.keys.firstOrNull()
-                if (oldest != null) viewedAutoPinNotified.remove(oldest)
+    private suspend fun acknowledgeViewedPin(target: ViewedPin) {
+        val sid = target.sessionId
+        // Allow a just-opened chat to settle and the host to finish recording the pin.
+        for (waitMs in listOf(350L, 650L, 1_500L)) {
+            delay(waitMs)
+            if (viewedPinTarget(_state.value, foreground) != target) return
+            val reply = try {
+                api.execute(sid, "/autopin viewed $sid")?.let { JSONObject(it) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
             }
-            if (out.contains("\"unpinned\":true")) {
-                _state.update { cur ->
-                    cur.copy(workspaces = cur.workspaces.copy(pinned = cur.workspaces.pinned.filterNot { it == sessionId }))
+            currentCoroutineContext().ensureActive()
+            if (reply == null) continue
+            if (reply.optBoolean("ok")) {
+                // Only the host knows whether this was a manual pin.
+                if (reply.optBoolean("unpinned") && reply.optString("sessionId") == sid) {
+                    _state.update { s ->
+                        if (viewedPinTarget(s, foreground) != target) s
+                        else s.copy(workspaces = s.workspaces.copy(pinned = s.workspaces.pinned - sid))
+                    }
                 }
+                return
             }
+            if (reply.optString("skipped") !in setOf("pending_calls", "not_tracked", "unpin_failed", "reason_mismatch")) return
         }
     }
 
@@ -4315,30 +4385,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun attachCapturedScreen(img: ImageAttachment) {
         _state.update { it.copy(showRemoteScreen = false, pendingCapturedImage = img) }
-        toast("已截取副屏画面，可直接提问")
-    }
-
-    fun sendAnnotatedScreen(img: ImageAttachment, promptText: String) {
-        val text = promptText.trim().ifEmpty { "请看我用红圈标注的电脑画面区域并帮我处理" }
-        _state.update { it.copy(showRemoteScreen = false, pendingCapturedImage = null) }
-        val sid = _state.value.chat?.sessionId ?: remoteScreenSessionId()
-        if (sid == null) {
-            _state.update { it.copy(pendingCapturedImage = img) }
-            toast("请先打开一个会话再发送标注图")
-            return
-        }
-        if (_state.value.chat?.sessionId == sid) {
-            if (send(text, listOf(img), steer = false)) {
-                toast("已将画圈标注画面直接发给 AI")
-            } else {
-                _state.update { it.copy(pendingCapturedImage = img) }
-            }
-        } else {
-            launchSafe {
-                api.prompt(sid, text, listOf(img), emptyList(), steer = false, requestId = java.util.UUID.randomUUID().toString())
-                toast("已将画圈标注画面发给 AI")
-            }
-        }
+        toast("这一屏已放进输入框，可以直接问")
     }
 
     fun consumeCapturedImage() = _state.update { it.copy(pendingCapturedImage = null) }
@@ -4804,6 +4851,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         clearSessionTransientState()
         tearDownLink(clearWidget = true)
         repo.logout()
+        pickedImages.clear()
         pendingShare.clear()
         shareInFlight = null
         bootPairing = null
@@ -5337,6 +5385,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun leaveHost() = viewModelScope.launch {
+        pickedImages.clear()
         clearSessionTransientState()
         tearDownLink(clearWidget = true)
         _state.update {
@@ -5650,7 +5699,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         when {
                             done.enabledAlwaysAllow -> toast("电脑已确认，本会话已开启自动允许")
                             done.alwaysAllowRejectedUnconfirmed ->
-                                toast("已提交本次允许；电脑未返回明确确认，暂不开启始终允许")
+                                toast("已允许这一次；电脑没有明确确认，暂不开启「以后都允许」")
                             done.revertedAutoApprove ->
                                 toast("电脑未返回明确确认，已恢复手动审批")
                             !done.confirmed && entry.isModifyReject ->
@@ -6424,6 +6473,111 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- Home page: hand out new work without choosing anything first ----------
+
+    private val pickedImages = LinkedHashMap<String, SnapshotStateList<PickedImage>>()
+
+    /** Pictures picked but not sent yet, kept per conversation so leaving the page never drops them. */
+    fun composerImages(key: String): SnapshotStateList<PickedImage> = Snapshot.withoutReadObservation {
+        pickedImages.entries.removeAll { it.key != key && it.value.isEmpty() }
+        while (pickedImages.size > MAX_PICTURE_DRAFTS) pickedImages.remove(pickedImages.keys.first { it != key })
+        pickedImages.getOrPut(key) { mutableStateListOf() }
+    }
+
+    fun homeDraftKey(): String = "home:" + _state.value.host?.deviceId.orEmpty()
+
+    private var homeDraftSent = false
+
+    fun homeDraft(key: String): String {
+        homeDraftSent = false
+        return repo.draft(key)
+    }
+
+    /** The composer saves once more while it leaves the screen; a message that went out must not come back. */
+    fun saveHomeDraft(key: String, text: String) = repo.saveDraft(key, if (homeDraftSent) "" else text)
+
+    /**
+     * Creates a conversation in [workspaceId] and sends the first message there. Always returns
+     * false: the text stays in the box until the conversation really exists, so nothing is lost
+     * when the computer cannot be reached.
+     */
+    fun startConversation(workspaceId: String?, text: String, images: List<ImageAttachment>): Boolean {
+        val s = _state.value
+        if (s.startingConversation) return false
+        if (s.link != Link.Online) {
+            toast("电脑没连上，内容先留在这里")
+            return false
+        }
+        if (workspaceId == null || s.workspaces.items.none { it.id == workspaceId }) {
+            toast("先选一个项目")
+            return false
+        }
+        if (text.isBlank() && images.isEmpty()) return false
+        val hostId = s.host?.deviceId
+        val key = homeDraftKey()
+        val pictures = pickedImages[key]
+        _state.update { it.copy(startingConversation = true) }
+        viewModelScope.launch {
+            try {
+                val id = api.createSession(workspaceId, null)
+                check(id.isNotEmpty()) { "电脑没有返回新会话" }
+                if (hostId != null) repo.rememberWorkspace(hostId, workspaceId)
+                _state.update { it.copy(lastWorkspaceId = workspaceId) }
+                val applied = sessionSettings.applyInitialPermission(
+                    sessionId = id,
+                    explicitMode = null,
+                    defaultFullAccess = _state.value.defaultFullAccess,
+                )
+                homeDraftSent = true
+                repo.saveDraft(key, "")
+                pictures?.clear()
+                val now = _state.value
+                if (now.chat == null && now.host?.deviceId == hostId) {
+                    val cwd = now.workspaces.items.firstOrNull { it.id == workspaceId }?.path
+                    val title = text.trim().lineSequence().firstOrNull().orEmpty().take(24).ifBlank { "新会话" }
+                    openChat(SessionRow(id, title, System.currentTimeMillis(), false, cwd, null))
+                    if (applied) refreshProjections(id)
+                    send(text, images, consumeStylusQuotes = false)
+                } else {
+                    // The person moved on to another conversation meanwhile; deliver without pulling them back.
+                    api.prompt(id, text.trim(), images, emptyList(), steer = false, requestId = java.util.UUID.randomUUID().toString())
+                    toast("新会话已建好，消息已发出")
+                    loadSessions(silent = true, force = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                fail(e)
+            } finally {
+                _state.update { it.copy(startingConversation = false) }
+            }
+        }
+        return false
+    }
+
+    /** Speech recorded on the home page becomes text in its input box. */
+    fun transcribeForHome(wavBytes: ByteArray) {
+        voiceTranscribeJob?.cancel()
+        val job = viewModelScope.launch {
+            _state.update { it.copy(transcribingVoice = true) }
+            try {
+                val text = transcribeAudioBytes(wavBytes)
+                if (_state.value.chat != null) return@launch
+                if (text.isBlank()) toast("没听清，请再说一遍") else insertIntoComposer(text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (_state.value.chat == null) fail(e)
+            } finally {
+                if (voiceTranscribeJob == coroutineContext[Job]) {
+                    voiceTranscribeJob = null
+                    _state.update { it.copy(transcribingVoice = false) }
+                }
+            }
+        }
+        voiceTranscribeJob = job
+    }
+
     fun pin(id: String, pin: Boolean) = launchSafe {
         val pinned = api.pinSession(id, pin)
         _state.update { it.copy(workspaces = it.workspaces.copy(pinned = pinned)) }
@@ -6988,10 +7142,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 if (row.updatedAt > prev) s.copy(seenSessionAt = s.seenSessionAt + (row.id to row.updatedAt)) else s
             }
         }
-        if (_state.value.chat?.sessionId == row.id) {
-            notifyAutoPinViewedIfNeeded(row.id, row.updatedAt)
-            return
-        }
+        if (_state.value.chat?.sessionId == row.id) return
         clearSessionTransientState()
         reconnectGuard.reset()
         engine.reset()
@@ -7017,7 +7168,6 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 updateChat(row.id) { it.copy(commands = c) }
                 probeHostCapabilities(row.id, c)
             }
-            notifyAutoPinViewedIfNeeded(row.id, row.updatedAt)
             runCatching { api.goal(row.id) }.onSuccess { g -> updateChat(row.id) { it.copy(goal = g) } }
             openJobsWatch(row.id)
             refreshQuotas(silent = true)
@@ -7404,15 +7554,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Finds a session whose workspace directory contains [targetPath] for cross-workspace file access. */
     private fun findSessionCoveringPath(targetPath: String, excludeSid: String): String? {
-        if (!targetPath.startsWith("/")) return null
-        val normalized = targetPath.trimEnd('/')
         return _state.value.sessions
             .filter { it.id != excludeSid && !it.cwd.isNullOrBlank() }
-            .filter { row ->
-                val base = row.cwd!!.trimEnd('/')
-                normalized == base || normalized.startsWith("$base/")
-            }
-            .maxByOrNull { it.cwd!!.length }
+            .filter { row -> WorkspacePathMatcher.pathContains(row.cwd!!, targetPath) }
+            .maxByOrNull { WorkspacePathMatcher.normalizedBaseLength(it.cwd!!) }
             ?.id
     }
 
@@ -7433,17 +7578,16 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         postAction: DownloadPostAction = DownloadPostAction.Default,
         scopeSessionId: String? = null,
     ) {
-        val clean = rawPath.trim()
-            .removePrefix("file://")
-            .substringBefore('#')
-            .let { ChatImageRefs.percentDecode(it) ?: runCatching { Uri.decode(it) }.getOrDefault(it) }
+        val clean = WorkspacePathMatcher.normalizeDownloadPath(rawPath) { raw ->
+            ChatImageRefs.percentDecode(raw) ?: runCatching { Uri.decode(raw) }.getOrDefault(raw)
+        }
         if (clean.isBlank()) return
         val currentSid = scopeSessionId ?: activeFilesSessionId() ?: findSessionCoveringPath(clean, "") ?: return
         val matchFilesScope = scopeSessionId != null || _state.value.chat == null
         val startSessionEpoch = activeSessionEpoch
         val startHostId = approvals.currentHostId()
         val startLinkEpoch = approvals.currentLinkEpoch()
-        val fileName = clean.substringAfterLast('/').ifBlank { "download.bin" }
+        val fileName = clean.substringAfterLast('/').substringAfterLast('\\').ifBlank { "download.bin" }
         if (postAction == DownloadPostAction.Default && !asTheme && !external && isOfficePath(clean)) {
             _state.update { it.copy(officePreview = fileName to clean) }
             return
@@ -8452,7 +8596,6 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                                 reconcileWorkspaceOrderInBackground()
                             }
                         }
-                        notifyActiveSessionAutoPinViewedIfNeeded()
                     }
                     jobsStream -> _state.value.chat?.sessionId?.let { sid ->
                         updateChat(sid) { it.copy(jobs = BgJob.parseList(event.value)) }
@@ -8863,6 +9006,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        runCatching { app.getSystemService(InputManager::class.java).unregisterInputDeviceListener(inputDeviceListener) }
         downloadEpochSeq.incrementAndGet()
         NotificationActionBus.unregister(notificationConsumerId)
         val reset = approvals.onDisconnectedOrCleared(null)
@@ -8930,6 +9074,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         const val APPROVAL_META_PREFS = "dsh_approval_meta"
         const val KEY_LAST_GEN_SEED = "last_gen_seed"
         const val MAX_FINISHED_QUICK_RECORDS = 8
+        const val MAX_PICTURE_DRAFTS = 6
         const val STREAM_PUBLISH_INTERVAL_MS = 24L
         const val APPROVAL_SYNCING_NOTICE = "正在同步审批通道，暂不可操作，请稍候…"
         val TRANSIENT_DOWNLOAD_ERROR_CODES = setOf("NETWORK_ERROR", "TIMEOUT", "DEADLINE_EXCEEDED", "HOST_OFFLINE")

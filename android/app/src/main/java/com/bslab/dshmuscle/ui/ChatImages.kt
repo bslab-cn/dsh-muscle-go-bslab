@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -222,8 +221,7 @@ private sealed interface TileState {
     class Failed(val kind: ChatImageErrorKind, val retryable: Boolean) : TileState
 }
 
-private val BubbleShape = RoundedCornerShape(6.dp, 20.dp, 20.dp, 20.dp)
-private val TileShape = RoundedCornerShape(12.dp)
+private val TileShape = RoundedCornerShape(16.dp)
 private val SingleMaxHeight = 320.dp
 
 @Composable
@@ -367,9 +365,9 @@ fun ChatImageGrid(refs: List<ChatImageRef>, modifier: Modifier = Modifier) {
         return
     }
     val cols = ChatImageLayout.columns(refs.size)
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (rowRefs in ChatImageLayout.rows(refs)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (ref in rowRefs) {
                     androidx.compose.runtime.key(ref.path) {
                         ChatImageTile(ref, Modifier.weight(1f).aspectRatio(1f))
@@ -381,7 +379,7 @@ fun ChatImageGrid(refs: List<ChatImageRef>, modifier: Modifier = Modifier) {
     }
 }
 
-/** Card for images the agent delivered as files (not embedded in reply text). */
+/** Pictures the agent delivered as files. They sit straight on the page; only a wallpaper gets a veil behind them. */
 @Composable
 fun ChatImageBubble(refs: List<ChatImageRef>) {
     val p = LocalPalette.current
@@ -389,11 +387,8 @@ fun ChatImageBubble(refs: List<ChatImageRef>) {
     Column(
         Modifier
             .fillMaxWidth()
-            // Paint asymmetric shape via background/border instead of `.clip(BubbleShape)` so
-            // tall image bubbles never hit Compose 1.7's y >= 8192px `Outline.Generic` touch dead zone.
-            .background(p.card.copy(alpha = glass.aiBubbleAlpha), BubbleShape)
-            .border(1.dp, glass.glassBorderBrush(p), BubbleShape)
-            .padding(8.dp),
+            // Painted, not clipped: tall groups never hit Compose 1.7's y >= 8192px `Outline.Generic` touch dead zone.
+            .let { if (glass.active) it.background(p.card.copy(alpha = glass.aiBubbleAlpha), Radius.medium).padding(8.dp) else it },
     ) {
         ChatImageGrid(refs)
     }

@@ -15,6 +15,7 @@ import android.provider.Settings
 import android.util.Base64
 import androidx.core.app.NotificationCompat
 import com.bslab.dshmuscle.R
+import com.bslab.dshmuscle.data.ApprovalCopy
 import com.bslab.dshmuscle.data.TextLocalization
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -94,6 +95,11 @@ object PhoneControlBridge {
     @Volatile private var suppressedForInstaller = false
     @Volatile private var suppressedBySystemPkg = false
     @Volatile private var pendingConfirm: CompletableDeferred<Boolean>? = null
+    /** What the AI is about to do, in plain words, and when the request is refused by itself (elapsed clock). */
+    @Volatile var pendingConfirmStep: String = ""
+        private set
+    @Volatile var pendingConfirmDeadline: Long = 0L
+        private set
     @Volatile var pendingConfirmReason: String = ""
         private set
     internal data class CachedCommandOutcome(val ok: Boolean, val compactDataJson: String?, val error: String?)
@@ -881,7 +887,7 @@ object PhoneControlBridge {
                 val decision = PhoneControlGuard.evaluate(input)
                 if (decision.needsConfirm) {
                     detail = decision.reason
-                    if (!requestConfirmation(action, decision.reason)) {
+                    if (!requestConfirmation(action, summary, decision.reason)) {
                         outcome = PhoneControlAuditOutcome.DENIED
                         if (emergencyStopped) throw CancellationException("emergency stop")
                         throw IllegalStateException(PhoneControlGuard.DENY_ERROR)
@@ -972,7 +978,7 @@ object PhoneControlBridge {
                 val decision = PhoneControlGuard.evaluate(input)
                 if (decision.needsConfirm) {
                     detail = decision.reason
-                    if (!requestConfirmation(action, decision.reason)) {
+                    if (!requestConfirmation(action, summary, decision.reason)) {
                         outcome = PhoneControlAuditOutcome.DENIED
                         stoppedReason = "guard_denied:$action"
                         break
@@ -1032,13 +1038,16 @@ object PhoneControlBridge {
 
     // ---- 高危确认 ----
 
-    private suspend fun requestConfirmation(action: String, reason: String): Boolean {
+    private suspend fun requestConfirmation(action: String, target: String, reason: String): Boolean {
         val ctx = appContext ?: return false
         val deferred = CompletableDeferred<Boolean>()
         pendingConfirm = deferred
-        pendingConfirmReason = "AI 想执行「$action」：$reason"
+        val step = PhoneControlGuard.describeStep(action, target)
+        pendingConfirmStep = step
+        pendingConfirmReason = reason
+        pendingConfirmDeadline = android.os.SystemClock.elapsedRealtime() + PhoneControlGuard.CONFIRM_TIMEOUT_MS
         try {
-            postConfirmNotification(ctx, pendingConfirmReason)
+            postConfirmNotification(ctx, "$step\n$reason")
             runCatching {
                 ctx.startActivity(
                     Intent(ctx, PhoneControlConfirmActivity::class.java)
@@ -1071,7 +1080,7 @@ object PhoneControlBridge {
         )
         val n = NotificationCompat.Builder(ctx, CH_ID)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("AI 请求高危操作，需要你确认")
+            .setContentTitle("AI 要在手机上做一步，等你批准")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -1079,8 +1088,8 @@ object PhoneControlBridge {
             .setContentIntent(open)
             .setFullScreenIntent(open, true)
             .setTimeoutAfter(PhoneControlGuard.CONFIRM_TIMEOUT_MS)
-            .addAction(0, "允许本次", allow)
-            .addAction(0, "拒绝并急停", deny)
+            .addAction(0, ApprovalCopy.ALLOW_ONCE, allow)
+            .addAction(0, "拒绝并关闭", deny)
             .build()
         runCatching { ctx.getSystemService(NotificationManager::class.java).notify(CONFIRM_NOTIF_ID, n) }
     }
@@ -1175,7 +1184,7 @@ object PhoneControlBridge {
     }
 }
 
-/** 通知按钮：紧急停止 / 允许本次 / 拒绝并急停。 */
+/** 通知按钮：紧急停止 / 允许一次 / 拒绝并关闭。 */
 class PhoneControlReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {

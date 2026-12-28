@@ -14,7 +14,10 @@ enum class DeliverableKind(val label: String, val headerTag: String) {
     Image("图片", "图片笔批回源"),
     VideoFrame("视频定格", "视频定格审片回源"),
     WebPage("网页", "网页/代码笔批回源"),
-    TextCode("代码/文本", "网页/代码笔批回源");
+    TextCode("代码/文本", "网页/代码笔批回源"),
+
+    /** A frozen picture of the computer's screen; there is no file behind it. */
+    Screen("电脑画面", "电脑画面圈批");
 
     val hasPageNumber: Boolean
         get() = this == Word || this == Excel || this == PowerPoint || this == Pdf
@@ -72,6 +75,7 @@ data class DeliverableAnnotTarget(
  * builder shared across Word/Excel/PPT/PDF/Image/Video/HTML/Text annotation overlays.
  */
 object DeliverableAnnotationModel {
+    const val DEFAULT_SCREEN_INSTRUCTION = "请看我在电脑画面上圈出的位置，并帮我处理。"
     const val DEFAULT_EMPTY_INSTRUCTION = "请按我在图中标注的红圈序号位置，直接回源修改对应的原始文件。"
     const val DEFAULT_ERASER_TOLERANCE = 0.045f
 
@@ -215,6 +219,11 @@ object DeliverableAnnotationModel {
     ): String {
         val path = target.remotePath?.takeIf { it.isNotBlank() } ?: target.displayName
         val parts = mutableListOf<String>()
+        if (target.kind == DeliverableKind.Screen) {
+            parts += "屏幕: ${target.displayName}"
+            formatBadgeRange(strokes)?.let { range -> parts += "标注序号: $range" }
+            return "[${target.kind.headerTag}] ${parts.joinToString(" | ")}"
+        }
         val isOffice = target.kind == DeliverableKind.Word ||
             target.kind == DeliverableKind.Excel ||
             target.kind == DeliverableKind.PowerPoint
@@ -246,7 +255,9 @@ object DeliverableAnnotationModel {
         userInstruction: String,
     ): String {
         val header = buildSourceHeader(target, strokes)
-        val body = userInstruction.trim().ifEmpty { DEFAULT_EMPTY_INSTRUCTION }
+        val body = userInstruction.trim().ifEmpty {
+            if (target.kind == DeliverableKind.Screen) DEFAULT_SCREEN_INSTRUCTION else DEFAULT_EMPTY_INSTRUCTION
+        }
         return "$header\n$body"
     }
 

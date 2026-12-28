@@ -1,16 +1,10 @@
-@file:OptIn(ExperimentalLayoutApi::class)
-
 package com.bslab.dshmuscle.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,13 +16,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,8 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bslab.dshmuscle.data.DirEntry
@@ -52,7 +43,7 @@ fun shortPath(path: String, home: String? = null): String {
     return if (h != null && path.startsWith(h)) "~" + path.removePrefix(h) else path
 }
 
-/** Pick the folder and agent preset for a new session. */
+/** Project, agent and permission for a new conversation. One scrolling page with a fixed start button. */
 @Composable
 fun NewSessionSheet(
     workspaces: List<Workspace>,
@@ -64,97 +55,100 @@ fun NewSessionSheet(
     onDismiss: () -> Unit,
 ) {
     val p = LocalPalette.current
-    var ws by remember { mutableStateOf(workspaces.firstOrNull { it.id == initialWorkspace }?.id ?: workspaces.firstOrNull()?.id) }
+    val initial = remember { workspaces.firstOrNull { it.id == initialWorkspace } ?: workspaces.firstOrNull() }
+    var ws by remember { mutableStateOf(initial?.id) }
     var preset by remember { mutableStateOf(presets.firstOrNull { it.isDefault }?.id) }
     var sandboxMode by remember(defaultFullAccess) {
         mutableStateOf(if (defaultFullAccess) "danger-full-access" else "workspace-write")
     }
+    var picking by remember { mutableStateOf(false) }
     val sandboxOptions = remember {
         listOf(
-            Triple("workspace-write", "工作区可写", "仅限当前工作区读写，跨文件夹访问会受限"),
-            Triple("danger-full-access", "完全访问", "不限于当前工作区，支持跨文件夹检索与读写"),
-            Triple("read-only", "只读沙箱", "仅允许读取文件，禁止修改"),
+            Triple("read-only", "只读", "只能看文件，不能改"),
+            Triple("workspace-write", "工作区", "只能改这个项目里的文件"),
+            Triple("danger-full-access", "完全访问", "可以读写电脑上任何位置"),
         )
     }
-    var wsQuery by remember { mutableStateOf("") }
-    val filteredWs = remember(workspaces, wsQuery) {
-        if (wsQuery.isBlank()) workspaces
-        else workspaces.filter { it.title.contains(wsQuery, ignoreCase = true) || it.path.contains(wsQuery, ignoreCase = true) }
-    }
-    Sheet(onDismiss) {
-        SheetTitle("新建会话")
-        if (workspaces.size > 4) {
-            CompactSearchField(wsQuery, { wsQuery = it }, "搜索已有工作区…")
-            Spacer(Modifier.height(6.dp))
-        }
-        Label("工作区")
-        LazyColumn(Modifier.heightIn(max = 210.dp)) {
-            items(filteredWs, key = { it.id }) { w ->
-                OptionRow(w.title, shortPath(w.path), w.id == ws) { ws = w.id }
-            }
-            item {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 3.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onDismiss(); onAddWorkspace() }
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.folderAdd, null, tint = p.accent, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text("添加工作区…", style = MaterialTheme.typography.titleMedium, color = p.accent)
+    val selected = workspaces.firstOrNull { it.id == ws }
+
+    Sheet(
+        onDismiss,
+        title = "新会话",
+        footer = {
+            SoftButton(
+                "开始",
+                {
+                    ws?.let { onCreate(it, preset, sandboxMode) }
+                    onDismiss()
+                },
+                Modifier.fillMaxWidth(),
+                tone = Tone.Primary,
+                enabled = ws != null,
+            )
+        },
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            RowGroup(title = "项目", color = p.cardHigh) {
+                row {
+                    ListRow(
+                        selected?.title ?: "选择项目",
+                        icon = Icons.folder,
+                        subtitle = selected?.let { shortPath(it.path) },
+                        subtitleLines = 1,
+                        value = "更换",
+                        valueColor = p.accent,
+                        onClick = { picking = true },
+                    )
                 }
             }
-        }
-        if (presets.size > 1) {
-            Spacer(Modifier.height(8.dp))
-            Label("智能体预设")
-            FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                presets.forEach { pr -> Chip(presetDisplayName(pr), preset == pr.id, { preset = pr.id }) }
+            if (presets.size > 1) {
+                RowGroup(
+                    title = "智能体",
+                    color = p.cardHigh,
+                    footer = presets.firstOrNull { it.id == preset }?.let(::presetDisplayDesc),
+                ) {
+                    row {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            presets.forEach { pr ->
+                                SoftButton(
+                                    presetDisplayName(pr),
+                                    { preset = pr.id },
+                                    tone = if (preset == pr.id) Tone.Primary else Tone.Neutral,
+                                    height = 40.dp,
+                                )
+                            }
+                        }
+                    }
+                }
             }
-            val selectedDesc = presets.firstOrNull { it.id == preset }?.let(::presetDisplayDesc)
-            if (!selectedDesc.isNullOrBlank()) {
+            Column {
+                SectionLabel("权限", Modifier.padding(start = 6.dp, bottom = 8.dp))
+                SegmentedBar(
+                    items = sandboxOptions,
+                    selected = sandboxOptions.first { it.first == sandboxMode },
+                    label = { it.second },
+                    onSelect = { sandboxMode = it.first },
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Text(
-                    selectedDesc,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = p.muted,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                    sandboxOptions.first { it.first == sandboxMode }.third,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (sandboxMode == "danger-full-access") p.amber else p.muted,
+                    modifier = Modifier.padding(start = 6.dp, top = 8.dp),
                 )
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Label("权限模式")
-        FlowRow(
-            Modifier.padding(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            sandboxOptions.forEach { (mode, label, _) ->
-                Chip(label, sandboxMode == mode, { sandboxMode = mode })
-            }
-        }
-        val selectedSandboxDesc = sandboxOptions.firstOrNull { it.first == sandboxMode }?.third
-        if (!selectedSandboxDesc.isNullOrBlank()) {
-            Text(
-                selectedSandboxDesc,
-                style = MaterialTheme.typography.labelMedium,
-                color = p.muted,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-            )
-        }
-        Spacer(Modifier.height(14.dp))
-        PrimaryButton("开始会话", enabled = ws != null) {
-            ws?.let { onCreate(it, preset, sandboxMode) }
-            onDismiss()
-        }
     }
-}
-
-@Composable
-private fun Label(text: String) {
-    Text(text, style = MaterialTheme.typography.labelMedium, color = LocalPalette.current.muted, modifier = Modifier.padding(start = 24.dp, top = 4.dp, bottom = 4.dp))
+    if (picking) {
+        ProjectSheet(
+            workspaces = workspaces,
+            selectedId = ws,
+            onPick = { ws = it.id; picking = false },
+            onAdd = { picking = false; onDismiss(); onAddWorkspace() },
+            onOptions = null,
+            onDismiss = { picking = false },
+        )
+    }
 }
 
 /** Browses and searches folders on the computer and registers one as a workspace. */
@@ -177,67 +171,69 @@ fun DirectorySheet(
     val entries = level.entries.filter { showHidden || !it.hidden }
     val inSearch = query.isNotBlank()
 
-    Sheet(onDismiss) {
-        SheetTitle("选择文件夹")
-        CompactSearchField(
-            value = query,
-            onChange = {
+    fun open(path: String?) {
+        query = ""
+        onSearch("")
+        onOpen(path)
+    }
+
+    Sheet(
+        onDismiss,
+        title = "选一个电脑文件夹",
+        scroll = false,
+        footer = {
+            SoftButton(
+                if (level.path.isEmpty()) "先进入一个文件夹" else "用「${level.name}」",
+                { onPick(level.path) },
+                Modifier.fillMaxWidth(),
+                tone = Tone.Primary,
+                enabled = !busy && level.path.isNotEmpty(),
+            )
+        },
+    ) {
+        QuietField(
+            query,
+            {
                 query = it
                 onSearch(it)
             },
-            placeholder = "搜索电脑上的文件夹…",
+            "搜索电脑上的文件夹",
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
-        Spacer(Modifier.height(6.dp))
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Chip("主目录", false, { query = ""; onSearch(""); onOpen(null) })
+            TextAction("主目录", { open(null) }, color = p.text2)
             level.crumbs.forEachIndexed { i, c ->
-                if (i > 0) Icon(Icons.chevron, null, tint = p.muted, modifier = Modifier.size(15.dp))
-                Chip(c.name.ifEmpty { "/" }, !inSearch && i == level.crumbs.lastIndex, { query = ""; onSearch(""); onOpen(c.path) })
+                Icon(Icons.chevron, null, tint = p.muted, modifier = Modifier.size(14.dp))
+                val here = !inSearch && i == level.crumbs.lastIndex
+                TextAction(c.name.ifEmpty { "/" }, { open(c.path) }, color = if (here) p.text else p.text2)
             }
         }
-        Spacer(Modifier.height(6.dp))
-        if (busy || searching) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = p.card)
-        else Spacer(Modifier.height(2.dp))
-
-        LazyColumn(Modifier.heightIn(min = 180.dp, max = 380.dp)) {
+        Box(Modifier.fillMaxWidth().height(2.dp)) {
+            if (busy || searching) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = p.card)
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 120.dp, max = 420.dp).padding(horizontal = 8.dp)) {
             if (inSearch) {
                 items(searchResults, key = { "s-" + it.path }) { e ->
-                    SearchFolderRow(
-                        name = e.name,
-                        path = shortPath(e.path),
-                        onOpen = {
-                            query = ""
-                            onSearch("")
-                            onOpen(e.path)
-                        },
-                        onPick = { onPick(e.path) },
-                    )
+                    FolderRow(Icons.folder, e.name, shortPath(e.path), { open(e.path) }) { TextAction("就用它", { onPick(e.path) }) }
                 }
                 if (searchResults.isEmpty() && !searching) {
-                    item { EmptyHint("未找到匹配文件夹", "可先点上方路径进入父目录再搜") }
+                    item { Hint("没有找到，可以先进入上一级文件夹再搜") }
                 }
             } else {
-                level.parent?.let { up -> item(key = "up") { FolderRow(Icons.up, "上一级", null) { onOpen(up.path) } } }
-                items(entries, key = { it.path }) { e -> FolderRow(Icons.folder, e.name, Icons.chevron) { onOpen(e.path) } }
-                if (entries.isEmpty() && !busy && level.path.isNotEmpty()) {
-                    item { EmptyHint("无子文件夹", "") }
+                level.parent?.let { up -> item(key = "up") { FolderRow(Icons.up, "上一级", null, { open(up.path) }) {} } }
+                items(entries, key = { it.path }) { e ->
+                    FolderRow(Icons.folder, e.name, null, { onOpen(e.path) }) { Icon(Icons.chevron, null, tint = p.muted, modifier = Modifier.padding(end = 8.dp).size(17.dp)) }
                 }
-                if (level.truncated) {
-                    item { Text("仅展示前一部分，可用上方搜索快速定位", style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.padding(16.dp)) }
-                }
+                if (entries.isEmpty() && !busy && level.path.isNotEmpty()) item { Hint("里面没有子文件夹") }
+                if (level.truncated) item { Hint("文件夹太多，只列出前一部分，可以用上面的搜索") }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { showHidden = !showHidden }) { Text(if (showHidden) "隐藏 . 文件夹" else "显示隐藏文件夹", color = p.muted) }
-            Box(Modifier.weight(1f))
-            if (level.canCreate) TextButton(onClick = { naming = true }, enabled = !busy) { Text("新建文件夹", color = p.accent) }
-        }
-        PrimaryButton(if (level.path.isEmpty()) "选择文件夹" else "使用「${level.name}」", enabled = !busy && level.path.isNotEmpty()) {
-            onPick(level.path)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextAction(if (showHidden) "不看隐藏文件夹" else "显示隐藏文件夹", { showHidden = !showHidden }, color = p.text2)
+            if (level.canCreate) TextAction("新建文件夹", { naming = true }, enabled = !busy)
         }
     }
     if (naming) {
@@ -246,86 +242,23 @@ fun DirectorySheet(
 }
 
 @Composable
-private fun CompactSearchField(value: String, onChange: (String) -> Unit, placeholder: String) {
-    val p = LocalPalette.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(p.cardHigh)
-            .border(1.dp, p.stroke, RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.search, null, tint = p.muted, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(8.dp))
-        Box(Modifier.weight(1f)) {
-            if (value.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyMedium, color = p.muted)
-            BasicTextField(
-                value = value,
-                onValueChange = onChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = p.text),
-                cursorBrush = SolidColor(p.accent),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        if (value.isNotEmpty()) {
-            Icon(Icons.close, "清空", tint = p.muted, modifier = Modifier.size(16.dp).clickable { onChange("") })
-        }
-    }
+private fun Hint(text: String) {
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = LocalPalette.current.muted, modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp))
 }
 
 @Composable
-private fun SearchFolderRow(name: String, path: String, onOpen: () -> Unit, onPick: () -> Unit) {
+private fun FolderRow(icon: ImageVector, name: String, path: String?, onOpen: () -> Unit, trailing: @Composable () -> Unit) {
     val p = LocalPalette.current
     Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onOpen)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().clip(Radius.small).clickable(onClick = onOpen).heightIn(min = 46.dp).padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.folder, null, tint = p.accent, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(10.dp))
+        Icon(icon, null, tint = p.accent, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(name, style = MaterialTheme.typography.bodyMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(path, style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Normal, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (path != null) Text(path, style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            "使用",
-            style = MaterialTheme.typography.labelMedium,
-            color = p.accent,
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(p.accent.copy(alpha = 0.14f))
-                .clickable(onClick = onPick)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-        )
-    }
-}
-
-@Composable
-private fun FolderRow(icon: ImageVector, name: String, trailing: ImageVector?, onClick: () -> Unit) {
-    val p = LocalPalette.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 1.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(p.accent.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = p.accent, modifier = Modifier.size(16.dp))
-        }
-        Spacer(Modifier.width(10.dp))
-        Text(name, style = MaterialTheme.typography.bodyMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        trailing?.let { Icon(it, null, tint = p.muted, modifier = Modifier.size(17.dp)) }
+        trailing()
     }
 }

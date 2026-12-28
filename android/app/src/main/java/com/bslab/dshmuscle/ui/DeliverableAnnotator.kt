@@ -1,20 +1,35 @@
 package com.bslab.dshmuscle.ui
 
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.runtime.SideEffect
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Spacer
 import android.graphics.Bitmap
 import android.graphics.Paint
-import android.graphics.Path as AndroidPath
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
 import android.util.Base64
 import android.view.View
+import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,22 +37,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -52,10 +62,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -66,7 +74,6 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -74,6 +81,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.bslab.dshmuscle.data.DeliverableAnnotTarget
 import com.bslab.dshmuscle.data.DeliverableAnnotTool
 import com.bslab.dshmuscle.data.DeliverableAnnotationModel
+import com.bslab.dshmuscle.data.DeliverableKind
 import com.bslab.dshmuscle.data.DeliverableStroke
 import com.bslab.dshmuscle.data.ImageAttachment
 import com.bslab.dshmuscle.data.NormPoint
@@ -376,14 +384,31 @@ fun DeliverableAnnotateOverlay(
 ) {
     Dialog(
         onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = true, dismissOnClickOutside = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = true, dismissOnClickOutside = false, decorFitsSystemWindows = false),
     ) {
+        LightBarsInDialog()
         DeliverableAnnotateContent(
             bitmap = bitmap,
             target = target,
             onClose = onClose,
             onCloseAllToChat = onCloseAllToChat,
         )
+    }
+}
+
+/** A dialog has its own window; tell it that its bars sit on a dark ground. */
+@Composable
+private fun LightBarsInDialog() {
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+        // The dialog rounds its width down and can end a pixel short of the screen edge; what is behind it must be black.
+        window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        window.setDimAmount(1f)
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
     }
 }
 
@@ -394,7 +419,6 @@ fun DeliverableAnnotateContent(
     onClose: () -> Unit,
     onCloseAllToChat: () -> Unit = onClose,
 ) {
-    val p = LocalPalette.current
     val haptics = LocalHaptics.current
     val host = LocalDeliverableAnnotHost.current
     val scope = rememberCoroutineScope()
@@ -444,7 +468,7 @@ fun DeliverableAnnotateContent(
             }
             exporting = false
             if (att == null) {
-                host.onToast("合成标注图片失败")
+                host.onToast("圈批图没做成，请再试一次")
                 return@launch
             }
             val fullPrompt = DeliverableAnnotationModel.buildPrompt(targetSnap, strokesSnap, instruction)
@@ -473,9 +497,9 @@ fun DeliverableAnnotateContent(
         buildString {
             append(target.kind.label)
             if (target.pageNumber != null && target.pageNumber > 0) {
-                append(" · 第${target.pageNumber}")
-                if (target.pageCount != null && target.pageCount > 0) append("/${target.pageCount}")
-                append("页")
+                append(" · 第 ${target.pageNumber}")
+                if (target.pageCount != null && target.pageCount > 0) append(" / ${target.pageCount}")
+                append(" 页")
             }
             if (target.videoPositionMs != null) {
                 append(" · ")
@@ -484,274 +508,199 @@ fun DeliverableAnnotateContent(
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Color(0xF507090E))
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding(),
-    ) {
-        // Top header bar
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF141822))
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            IconButton(onClick = { haptics?.tick(); onClose() }, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.close, "关闭批注", tint = Color.White)
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    target.displayName,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    contextLabel + (DeliverableAnnotationModel.formatBadgeRange(strokes)?.let { " · 标号 $it" } ?: ""),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFFFFD60A),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            AnnotToolPill("撤销", false) {
-                haptics?.tick()
-                strokes = DeliverableAnnotationModel.undoLast(strokes)
-            }
-            AnnotToolPill("清空", false) {
-                haptics?.tick()
-                strokes = emptyList()
+    val side = LocalWindowLayout.current.isCompactHeight
+    val badges = DeliverableAnnotationModel.formatBadgeRange(strokes)
+    val tools: @Composable (Modifier) -> Unit = { each ->
+        DeliverableAnnotTool.entries.forEach { t ->
+            AnnotTool(t, tool == t, each) {
+                tool = t
+                if (t != DeliverableAnnotTool.Eraser) lastDrawingTool = t
             }
         }
-
-        // Tool bar
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF1A1520))
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            DeliverableAnnotTool.entries.forEach { t ->
-                val active = tool == t
-                AnnotToolPill(
-                    label = t.label,
-                    active = active,
-                    activeColor = if (t == DeliverableAnnotTool.Eraser) Color(0xFFFF6B6B) else Color(0xFFE53935),
-                ) {
-                    haptics?.tick()
-                    tool = t
-                    if (t != DeliverableAnnotTool.Eraser) lastDrawingTool = t
-                }
-            }
-            AnnotPaletteColors.forEach { col ->
-                val selected = color == col && tool != DeliverableAnnotTool.Eraser
-                Box(
-                    Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(col)
-                        .border(if (selected) 2.5.dp else 1.dp, if (selected) Color.White else Color.White.copy(alpha = 0.25f), CircleShape)
-                        .clickable {
-                            haptics?.tick()
-                            color = col
-                            if (tool == DeliverableAnnotTool.Eraser) tool = lastDrawingTool
-                        },
-                )
+    }
+    val colors: @Composable () -> Unit = {
+        AnnotPaletteColors.forEachIndexed { index, col ->
+            AnnotColorDot(col, listOf("红色", "黄色", "绿色")[index], color == col && tool != DeliverableAnnotTool.Eraser) {
+                color = col
+                if (tool == DeliverableAnnotTool.Eraser) tool = lastDrawingTool
             }
         }
-
-        // Floating remote voice capsule when user holds/presses left-hand Xiaomi remote OK key
-        if (hud.recording || hud.transcribing || !hud.hint.isNullOrBlank()) {
-            RemoteControlHud(
-                hud = hud,
-                onStopAndSend = host.onStopRemoteRecording,
-                onCancelRecording = host.onCancelRemoteRecording,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            )
-        }
-
-        // Drawing canvas
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(8.dp)
-                .pointerInput(bitmap, tool, color) {
-                    awaitEachGesture {
-                        val firstEvent = awaitPointerEvent(PointerEventPass.Main)
-                        val change = firstEvent.changes.firstOrNull() ?: return@awaitEachGesture
-                        val isStylus = change.type == PointerType.Stylus
-                        val isEraserPointer = change.type == PointerType.Eraser
-                        if (firstEvent.type == PointerEventType.Move && !change.pressed) {
-                            if (isStylus || isEraserPointer) hoverPos = change.position
-                            return@awaitEachGesture
-                        }
-                        if (firstEvent.type == PointerEventType.Exit) {
-                            hoverPos = null
-                            return@awaitEachGesture
-                        }
-                        if (!change.pressed) return@awaitEachGesture
-                        hoverPos = if (isStylus || isEraserPointer) change.position else null
-                        val rect = fitRectInBox(size.width.toFloat(), size.height.toFloat(), bitmap.width, bitmap.height)
-                            ?: return@awaitEachGesture
-                        val effectiveTool = if (isEraserPointer) DeliverableAnnotTool.Eraser else tool
-
-                        fun toNorm(pos: Offset, pressure: Float): NormPoint = NormPoint(
-                            x = ((pos.x - rect.left) / rect.width().coerceAtLeast(1f)).coerceIn(0f, 1f),
-                            y = ((pos.y - rect.top) / rect.height().coerceAtLeast(1f)).coerceIn(0f, 1f),
-                            pressure = pressure.coerceIn(0.1f, 1.0f),
-                        )
-
-                        change.consume()
-                        val startNorm = toNorm(change.position, change.pressure)
-                        if (effectiveTool == DeliverableAnnotTool.Eraser) {
-                            val erased = DeliverableAnnotationModel.eraseAt(latestStrokes, startNorm)
-                            if (erased !== latestStrokes) {
-                                strokes = erased
-                                haptics?.tick()
-                            }
-                            while (true) {
-                                val ev = awaitPointerEvent(PointerEventPass.Main)
-                                val c = ev.changes.firstOrNull { it.id == change.id } ?: break
-                                c.consume()
-                                hoverPos = if (c.type == PointerType.Stylus || c.type == PointerType.Eraser) c.position else null
-                                if (!c.pressed) break
-                                val nextErased = DeliverableAnnotationModel.eraseAt(latestStrokes, toNorm(c.position, c.pressure))
-                                if (nextErased !== latestStrokes) {
-                                    strokes = nextErased
-                                    haptics?.tick()
-                                }
-                            }
-                        } else {
-                            val id = nextStrokeId++
-                            activeStroke = DeliverableStroke(id, effectiveTool, color.toArgb(), listOf(startNorm, startNorm))
-                            while (true) {
-                                val ev = awaitPointerEvent(PointerEventPass.Main)
-                                val c = ev.changes.firstOrNull { it.id == change.id } ?: break
-                                c.consume()
-                                hoverPos = if (c.type == PointerType.Stylus || c.type == PointerType.Eraser) c.position else null
-                                val norm = toNorm(c.position, c.pressure)
-                                val cur = activeStroke
-                                if (cur != null) {
-                                    activeStroke = when (cur.tool) {
-                                        DeliverableAnnotTool.NumberedCircle,
-                                        DeliverableAnnotTool.NumberedArrow -> cur.copy(points = listOf(cur.points.first(), norm))
-                                        DeliverableAnnotTool.FreehandPen -> cur.copy(points = cur.points + norm)
-                                        DeliverableAnnotTool.Eraser -> null
-                                    }
-                                }
-                                if (!c.pressed) break
-                            }
-                            activeStroke?.let { finished ->
-                                strokes = DeliverableAnnotationModel.addStroke(
-                                    latestStrokes,
-                                    finished.tool,
-                                    finished.colorArgb,
-                                    finished.points,
-                                    nextId = finished.id,
-                                )
-                                haptics?.tick()
-                            }
-                            activeStroke = null
-                        }
+    }
+    Stage {
+        StageLayout(
+            side = side,
+            modifier = Modifier.safeDrawingPadding(),
+            top = {
+                Column {
+                    ViewerTitle(
+                        title = target.displayName,
+                        subtitle = listOfNotNull(contextLabel, badges?.let { "已标 $it" }).joinToString(" · "),
+                        onClose = onClose,
+                    ) {
+                        val p = LocalPalette.current
+                        IconBtn(Icons.undo, "撤销上一笔", { strokes = DeliverableAnnotationModel.undoLast(strokes) }, tint = p.text, enabled = strokes.isNotEmpty())
+                        IconBtn(Icons.delete, "清空圈批", { strokes = emptyList() }, tint = p.text, enabled = strokes.isNotEmpty())
                     }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(
-                bitmap = imgBitmap,
-                contentDescription = target.displayName,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-            )
-            Canvas(Modifier.fillMaxSize()) {
-                val rect = fitRectInBox(size.width, size.height, bitmap.width, bitmap.height) ?: return@Canvas
-                drawDeliverableStrokes(strokes, activeStroke, rect)
-                hoverPos?.let { hp ->
-                    drawStylusReticle(hp, isEraser = tool == DeliverableAnnotTool.Eraser)
-                }
-            }
-            if (strokes.isEmpty() && activeStroke == null) {
-                Text(
-                    "圈画自动编号 ①②③ · 左手按遥控确定键可直接口播发回源",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 10.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xBB000000))
-                        .padding(horizontal = 12.dp, vertical = 5.dp),
-                )
-            }
-        }
-
-        // Bottom prompt & dispatch bar
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF141822))
-                .border(1.dp, Color(0xFF283142))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf(
-                    "按红圈序号修改源文件",
-                    "核对红圈处数据",
-                    "优化红圈这里排版",
-                    "解释并修复红圈问题",
-                ).forEach { preset ->
-                    AnnotToolPill(preset, active = false) { prompt = preset }
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1E2533))
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
-                ) {
-                    if (prompt.isEmpty()) {
-                        Text(
-                            "输入修改指令（或按左手遥控口播直发）",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.42f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    // Recording started with the remote control shows up here as well.
+                    if (hud.recording || hud.transcribing || !hud.hint.isNullOrBlank()) {
+                        RemoteControlHud(
+                            hud = hud,
+                            onStopAndSend = host.onStopRemoteRecording,
+                            onCancelRecording = host.onCancelRemoteRecording,
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
                         )
                     }
-                    BasicTextField(
-                        value = prompt,
-                        onValueChange = { prompt = it },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
-                        cursorBrush = SolidColor(p.accent),
-                        modifier = Modifier.fillMaxWidth(),
+                }
+            },
+            rail = {
+                if (side) {
+                    Column(
+                        Modifier.width(76.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                    ) {
+                        tools(Modifier.fillMaxWidth().padding(horizontal = 6.dp))
+                        colors()
+                    }
+                }
+            },
+            bottom = {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (!side) {
+                        Row(
+                            Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            tools(Modifier.weight(1f))
+                            Spacer(Modifier.width(8.dp))
+                            colors()
+                        }
+                    }
+                    AnnotComposer(
+                        prompt = prompt,
+                        onPrompt = { prompt = it },
+                        showIdeas = !side,
+                        busy = exporting,
+                        onStage = { exportAndDispatch(directSend = false) },
+                        onSend = { exportAndDispatch(directSend = true) },
+                        ideas = if (target.kind == DeliverableKind.Screen) ScreenIdeas else AnnotIdeas,
+                        hint = if (target.kind == DeliverableKind.Screen) "想问什么？不写也能发" else "想怎么改？不写也能发",
                     )
                 }
-                AnnotToolPill("填入聊天", active = true, activeColor = p.accent.copy(alpha = 0.85f)) {
-                    exportAndDispatch(directSend = false)
+            },
+        ) {
+            val p = LocalPalette.current
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .pointerInput(bitmap, tool, color) {
+                        awaitEachGesture {
+                            val firstEvent = awaitPointerEvent(PointerEventPass.Main)
+                            val change = firstEvent.changes.firstOrNull() ?: return@awaitEachGesture
+                            val isStylus = change.type == PointerType.Stylus
+                            val isEraserPointer = change.type == PointerType.Eraser
+                            if (firstEvent.type == PointerEventType.Move && !change.pressed) {
+                                if (isStylus || isEraserPointer) hoverPos = change.position
+                                return@awaitEachGesture
+                            }
+                            if (firstEvent.type == PointerEventType.Exit) {
+                                hoverPos = null
+                                return@awaitEachGesture
+                            }
+                            if (!change.pressed) return@awaitEachGesture
+                            hoverPos = if (isStylus || isEraserPointer) change.position else null
+                            val rect = fitRectInBox(size.width.toFloat(), size.height.toFloat(), bitmap.width, bitmap.height)
+                                ?: return@awaitEachGesture
+                            val effectiveTool = if (isEraserPointer) DeliverableAnnotTool.Eraser else tool
+
+                            fun toNorm(pos: Offset, pressure: Float): NormPoint = NormPoint(
+                                x = ((pos.x - rect.left) / rect.width().coerceAtLeast(1f)).coerceIn(0f, 1f),
+                                y = ((pos.y - rect.top) / rect.height().coerceAtLeast(1f)).coerceIn(0f, 1f),
+                                pressure = pressure.coerceIn(0.1f, 1.0f),
+                            )
+
+                            change.consume()
+                            val startNorm = toNorm(change.position, change.pressure)
+                            if (effectiveTool == DeliverableAnnotTool.Eraser) {
+                                val erased = DeliverableAnnotationModel.eraseAt(latestStrokes, startNorm)
+                                if (erased !== latestStrokes) {
+                                    strokes = erased
+                                    haptics?.tick()
+                                }
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Main)
+                                    val c = ev.changes.firstOrNull { it.id == change.id } ?: break
+                                    c.consume()
+                                    hoverPos = if (c.type == PointerType.Stylus || c.type == PointerType.Eraser) c.position else null
+                                    if (!c.pressed) break
+                                    val nextErased = DeliverableAnnotationModel.eraseAt(latestStrokes, toNorm(c.position, c.pressure))
+                                    if (nextErased !== latestStrokes) {
+                                        strokes = nextErased
+                                        haptics?.tick()
+                                    }
+                                }
+                            } else {
+                                val id = nextStrokeId++
+                                activeStroke = DeliverableStroke(id, effectiveTool, color.toArgb(), listOf(startNorm, startNorm))
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Main)
+                                    val c = ev.changes.firstOrNull { it.id == change.id } ?: break
+                                    c.consume()
+                                    hoverPos = if (c.type == PointerType.Stylus || c.type == PointerType.Eraser) c.position else null
+                                    val norm = toNorm(c.position, c.pressure)
+                                    val cur = activeStroke
+                                    if (cur != null) {
+                                        activeStroke = when (cur.tool) {
+                                            DeliverableAnnotTool.NumberedCircle,
+                                            DeliverableAnnotTool.NumberedArrow -> cur.copy(points = listOf(cur.points.first(), norm))
+                                            DeliverableAnnotTool.FreehandPen -> cur.copy(points = cur.points + norm)
+                                            DeliverableAnnotTool.Eraser -> null
+                                        }
+                                    }
+                                    if (!c.pressed) break
+                                }
+                                activeStroke?.let { finished ->
+                                    strokes = DeliverableAnnotationModel.addStroke(
+                                        latestStrokes,
+                                        finished.tool,
+                                        finished.colorArgb,
+                                        finished.points,
+                                        nextId = finished.id,
+                                    )
+                                    haptics?.tick()
+                                }
+                                activeStroke = null
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    bitmap = imgBitmap,
+                    contentDescription = target.displayName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Canvas(Modifier.fillMaxSize()) {
+                    val rect = fitRectInBox(size.width, size.height, bitmap.width, bitmap.height) ?: return@Canvas
+                    drawDeliverableStrokes(strokes, activeStroke, rect)
+                    hoverPos?.let { hp ->
+                        drawStylusReticle(hp, isEraser = tool == DeliverableAnnotTool.Eraser)
+                    }
                 }
-                AnnotToolPill(if (exporting) "合成中…" else "直接发AI", active = true, activeColor = Color(0xFFE53935)) {
-                    exportAndDispatch(directSend = true)
+                if (strokes.isEmpty() && activeStroke == null) {
+                    Text(
+                        "在图上拖动画圈，会自动编号",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.text,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 12.dp)
+                            .clip(CircleShape)
+                            .background(p.ink.copy(alpha = 0.78f))
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                    )
                 }
             }
         }
@@ -759,22 +708,93 @@ fun DeliverableAnnotateContent(
 }
 
 @Composable
-private fun AnnotToolPill(
-    label: String,
-    active: Boolean,
-    activeColor: Color = Color(0xFFE53935),
-    onClick: () -> Unit,
-) {
-    Text(
+private fun AnnotTool(tool: DeliverableAnnotTool, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    val (icon, label) = when (tool) {
+        DeliverableAnnotTool.NumberedCircle -> Icons.shapeCircle to "画圈"
+        DeliverableAnnotTool.NumberedArrow -> Icons.shapeArrow to "箭头"
+        DeliverableAnnotTool.FreehandPen -> Icons.pen to "画笔"
+        DeliverableAnnotTool.Eraser -> Icons.eraser to "橡皮"
+    }
+    Tool(
+        icon,
         label,
-        style = MaterialTheme.typography.labelMedium,
-        color = Color.White.copy(alpha = if (active) 1f else 0.82f),
-        maxLines = 1,
-        softWrap = false,
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(if (active) activeColor else Color(0xFF1E2533))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+        modifier.semantics { selected = active },
+        tint = if (active) p.accent else p.text2,
+        iconTint = if (active) p.accent else p.text,
+        background = if (active) p.tint else Color.Transparent,
+        onClick = onClick,
     )
+}
+
+@Composable
+internal fun AnnotColorDot(color: Color, label: String, active: Boolean, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    val haptics = LocalHaptics.current
+    Box(
+        Modifier.size(38.dp).clip(CircleShape).clickable { haptics?.tick(); onClick() }.semantics { contentDescription = label; selected = active },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (active) Box(Modifier.size(30.dp).border(2.dp, p.text, CircleShape))
+        Box(Modifier.size(20.dp).clip(CircleShape).background(color))
+    }
+}
+
+private val ScreenIdeas = listOf("修一下圈出的地方", "解释圈出的报错", "优化圈出的排版", "帮我处理圈出的位置")
+private val AnnotIdeas = listOf("按编号改源文件", "核对圈出的数据", "优化圈出的排版", "解释并修好圈出的问题")
+
+/** Same shape as the chat input: what to do with the marked picture, then send it or keep it for later. */
+@Composable
+internal fun AnnotComposer(
+    prompt: String,
+    onPrompt: (String) -> Unit,
+    showIdeas: Boolean,
+    busy: Boolean,
+    onStage: () -> Unit,
+    onSend: () -> Unit,
+    ideas: List<String>,
+    hint: String,
+) {
+    val p = LocalPalette.current
+    val haptics = LocalHaptics.current
+    Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (showIdeas && prompt.isEmpty()) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ideas.forEach { idea ->
+                    Text(
+                        idea,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.text2,
+                        maxLines = 1,
+                        modifier = Modifier.clip(CircleShape).background(p.card).clickable { haptics?.tick(); onPrompt(idea) }.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
+        Column(Modifier.fillMaxWidth().floating(RoundedCornerShape(24.dp)).padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 6.dp)) {
+            val style = MaterialTheme.typography.bodyLarge.copy(color = p.text, lineHeight = 23.fsp)
+            Box(Modifier.fillMaxWidth().padding(end = 10.dp)) {
+                if (prompt.isEmpty()) Text(hint, style = style, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BasicTextField(
+                    value = prompt,
+                    onValueChange = onPrompt,
+                    maxLines = 3,
+                    textStyle = style,
+                    cursorBrush = SolidColor(p.accent),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextAction("先放进输入框", onStage, Modifier.offset(x = (-10).dp), color = p.text2, enabled = !busy)
+                Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier.size(42.dp).clip(CircleShape).background(p.accent).clickable(enabled = !busy, role = Role.Button) { haptics?.click(); onSend() }.semanticsLabel("直接发给 AI"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = p.onAccent, strokeWidth = 2.dp)
+                    else Icon(Icons.send, null, tint = p.onAccent, modifier = Modifier.size(21.dp))
+                }
+            }
+        }
+    }
 }

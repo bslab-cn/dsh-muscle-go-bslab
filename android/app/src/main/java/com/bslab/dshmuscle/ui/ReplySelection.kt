@@ -1,7 +1,7 @@
 package com.bslab.dshmuscle.ui
 
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -140,7 +140,7 @@ private class SelectionClipboard(
 /**
  * 包住一条 AI 回复的 Markdown 正文：原生长按选字 + 两个手柄，选区旁浮出「复制 / 引用 / 全选」。
  * [onHoldChange]：长按中或选区持有焦点时为 true；调用方据此固定显示、抑制自动跟随滚动。
- * 复制 / 引用 / ✕ / 在正文内单击 / 焦点移走都会释放。
+ * 复制 / 引用 / 关闭 / 在正文内单击 / 焦点移走都会释放。
  */
 @Composable
 internal fun ReplySelectionHost(
@@ -380,23 +380,23 @@ private fun ReplySelectionMenu(
             )
         }
     }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(14.dp)
     Popup(
         popupPositionProvider = provider,
         properties = PopupProperties(focusable = false, clippingEnabled = false),
     ) {
         Row(
             Modifier
-                .shadow(6.dp, shape)
+                .shadow(8.dp, shape, ambientColor = ShadowTint, spotColor = ShadowTint)
                 .clip(shape)
-                .background(p.cardHigh)
-                .border(1.dp, p.stroke, shape)
-                .padding(horizontal = 2.dp),
+                .background(if (p.isDark) p.cardHigh else p.card)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             MenuItem("复制", p.text, onCopy)
             MenuItem("引用", p.text, onQuote)
             if (state.canSelectAll) MenuItem("全选", p.text, onSelectAll)
-            MenuItem("✕", p.muted, onClose)
+            IconBtn(Icons.close, "取消选择", onClose, tint = p.muted, size = 40.dp, iconSize = 15.dp)
         }
     }
 }
@@ -412,6 +412,6 @@ private fun MenuItem(label: String, color: Color, onClick: () -> Unit) {
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 13.dp, vertical = 11.dp),
     )
 }

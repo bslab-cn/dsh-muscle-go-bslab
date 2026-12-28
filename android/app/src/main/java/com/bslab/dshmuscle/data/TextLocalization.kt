@@ -33,12 +33,42 @@ object TextLocalization {
         }
     }
 
-    fun localizeError(raw: String?, code: String? = null, fallback: String = "操作失败，请稍后重试"): String {
+    /** For failures of the phone itself: a system message in English says nothing to the person, [fallback] does. */
+    fun localizeLocalFailure(e: Throwable, fallback: String): String =
+        localizeThrowable(e, fallback).takeIf { CJK_REGEX.containsMatchIn(it) } ?: fallback
+
+    fun localizeError(
+        raw: String?,
+        code: String? = null,
+        fallback: String = "操作失败，请稍后重试",
+        retryAfterMs: Long? = null,
+    ): String {
         val cleaned = cleanWrapper(raw.orEmpty())
-        val codeMapped = mapErrorCode(code.orEmpty(), cleaned)
+        val codeMapped = mapErrorCode(code.orEmpty(), cleaned, retryAfterMs)
         if (codeMapped != null) return codeMapped
         if (cleaned.isBlank()) return fallback
-        return translateEnglishMessage(cleaned) ?: cleaned
+        return translateEnglishMessage(cleaned, retryAfterMs) ?: cleaned
+    }
+
+    internal fun formatRetryAfterZh(retryAfterMs: Long): String {
+        val ms = retryAfterMs.coerceAtLeast(1L)
+        return when {
+            ms < 60_000L -> "${((ms + 999L) / 1_000L).coerceAtLeast(1L)} 秒"
+            ms < 3_600_000L -> "${(ms + 59_999L) / 60_000L} 分钟"
+            else -> {
+                val hours = ms / 3_600_000L
+                val minutes = (ms % 3_600_000L) / 60_000L
+                if (minutes == 0L) "$hours 小时" else "$hours 小时 $minutes 分"
+            }
+        }
+    }
+
+    private fun formatRateLimitMessage(retryAfterMs: Long?): String = when {
+        retryAfterMs != null && retryAfterMs >= 5 * 60_000L ->
+            "当前模型窗口配额已达上限，约 ${formatRetryAfterZh(retryAfterMs)} 后恢复，可先切换其他模型"
+        retryAfterMs != null && retryAfterMs > 0L ->
+            "请求频率触发限流，请约 ${formatRetryAfterZh(retryAfterMs)} 后再试"
+        else -> "请求频率触发限流，请稍后再试"
     }
 
     fun localizeDisconnectReason(reason: String?): String {
@@ -76,7 +106,10 @@ object TextLocalization {
         val mapped = when (key) {
             "default", "ask", "prompt" -> "每次询问（默认）" to "写文件、跑命令等敏感操作前都会先征求你的批准"
             "accept-edits", "acceptedits", "auto-edit", "autoedit", "edit" -> "自动改文件" to "编辑工作区文件自动放行，执行终端命令仍会询问"
-            "plan", "read-only", "readonly" -> "只读规划" to "仅允许查看与分析，不修改文件也不执行改动命令"
+            "plan" -> "只读规划" to "仅允许查看与分析，不修改文件也不执行改动命令"
+            "read-only", "readonly" -> "只读" to "只能看文件，不能改"
+            "workspace-write" -> "工作区" to "只能改当前项目里的文件"
+            "danger-full-access", "full-access" -> "完全访问" to "可以读写电脑上任何位置"
             "auto", "auto-approve", "autoapprove", "full-auto", "fullauto" -> "自动放行" to "常规工作区读写与命令自动执行，高危动作仍受限"
             "bypass", "bypass-permissions", "bypasspermissions", "danger", "yolo", "unrestricted" ->
                 "完全放行（高风险）" to "跳过绝大多数权限确认，仅建议在受控环境使用"
@@ -135,6 +168,7 @@ object TextLocalization {
         "failed", "error" -> "已失败"
         "killed", "terminated" -> "已终止"
         "starting", "spawning" -> "启动中"
+        "provisioning", "pending", "creating" -> "准备中"
         else -> phase
     }
 
@@ -158,26 +192,26 @@ object TextLocalization {
         return s
     }
 
-    private fun mapErrorCode(code: String, cleaned: String): String? = when (code) {
+    private fun mapErrorCode(code: String, cleaned: String, retryAfterMs: Long? = null): String? = when (code) {
         "AUTH_INVALID", "TOKEN_EXPIRED", "NOT_AUTHENTICATED", "UNAUTHORIZED" -> "登录已失效，请重新登录"
         "NETWORK_ERROR" -> "网络连不上服务器，请检查网络或切换节点"
         "TIMEOUT", "DEADLINE_EXCEEDED" -> "连接超时，请稍后重试"
         "HOST_OFFLINE" -> "电脑当前不在线，请确认电脑端 DSH 已开启"
         "HOST_FINGERPRINT_MISMATCH" -> "电脑身份指纹发生变化，已阻止连接以保护安全"
         "METHOD_NOT_ALLOWED" -> "电脑端远程插件不支持这个操作，请升级插件"
-        "WORKSPACE_PATH_DENIED" -> "这个文件夹不在电脑允许远程访问的范围内"
+        "WORKSPACE_PATH_DENIED" -> localizeWorkspacePathDenied(cleaned)
         "INVALID_MESSAGE" -> {
             val inner = translateEnglishMessage(cleaned) ?: cleaned
             if (inner.isBlank()) "电脑拒绝了这个请求" else "电脑拒绝了这个请求：$inner"
         }
-        "RATE_LIMITED", "TOO_MANY_REQUESTS" -> "请求过于频繁，请稍等片刻再试"
+        "RATE_LIMIT", "RATE_LIMITED", "TOO_MANY_REQUESTS" -> formatRateLimitMessage(retryAfterMs)
         "QUOTA_EXCEEDED", "INSUFFICIENT_QUOTA" -> "当前模型额度已用尽，请切换其他模型或稍后再试"
         "COMPACTION_UNAVAILABLE" -> "当前无法压缩上下文：已有压缩任务在进行中，或助手尚未空闲"
         "SESSION_NOT_FOUND" -> "找不到这个会话，可能已被删除，请刷新列表"
         "SESSION_BUSY" -> "当前会话正在忙，请等本轮完成后再操作"
         "workspace/name-conflict" -> "已经有同名的工作区了，换个名字"
         "workspace/invalid-path" -> "这个路径不能用作工作区（不存在或不是文件夹）"
-        "workspace/not-found" -> "这个工作区已经不在了，下拉刷新一下"
+        "workspace/not-found" -> "这个工作区已经不在了，请刷新列表"
         "workspace/sessions-active" -> "该工作区内有正在运行的会话，请先等待完成或停止后再归档"
         "workspace/move-invalid" -> "工作区位置调整无效，请刷新列表后重试"
         "directory-picker/unreadable" -> "读取不了这个文件夹"
@@ -187,10 +221,27 @@ object TextLocalization {
         "workspace-file/not-text" -> "这是二进制文件，暂不支持直接预览"
         "workspace-file/too-large" -> "文件过大，超过单次预览限制"
         "workspace-file/not-found" -> "找不到这个文件，可能已被移动或删除"
-        else -> null
+        else -> when {
+            code.endsWith("_WORKSPACE_PATH_DENIED") -> localizeWorkspacePathDenied(cleaned)
+            else -> null
+        }
     }
 
-    private fun translateEnglishMessage(text: String): String? {
+    private fun localizeWorkspacePathDenied(cleaned: String): String {
+        if (cleaned.isNotBlank() && CJK_REGEX.containsMatchIn(cleaned)) return cleaned
+        val lower = cleaned.lowercase()
+        return when {
+            "symlink" in lower || "symbolic link" in lower ->
+                "该路径包含软链接（符号链接），电脑端安全策略禁止远程读取"
+            "protected" in lower ->
+                "该路径属于电脑受保护目录（如 .dsh 或系统目录），禁止远程读取"
+            "not a regular file" in lower ->
+                "该路径不是普通文件，无法直接读取"
+            else -> "这个文件夹不在电脑允许远程访问的范围内"
+        }
+    }
+
+    private fun translateEnglishMessage(text: String, retryAfterMs: Long? = null): String? {
         if (CJK_REGEX.containsMatchIn(text)) return null
         val lower = text.lowercase()
         return when {
@@ -216,7 +267,7 @@ object TextLocalization {
             "context length" in lower || "context window" in lower || "maximum context" in lower || "too many tokens" in lower ->
                 "上下文已超出模型长度上限，建议压缩上下文或新开会话"
             "rate limit" in lower || "too many requests" in lower || "429" in lower ->
-                "请求频率触发限流，请稍后再试"
+                formatRateLimitMessage(retryAfterMs)
             "quota" in lower && ("exceed" in lower || "exhaust" in lower || "insufficient" in lower || "limit" in lower) ->
                 "当前模型额度已用尽，请切换其他模型或稍后再试"
             "overloaded" in lower || "capacity" in lower || "temporarily unavailable" in lower || "503" in lower ->

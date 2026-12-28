@@ -1,5 +1,6 @@
 package com.bslab.dshmuscle.ui
 
+import androidx.compose.ui.graphics.graphicsLayer
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -135,7 +136,7 @@ fun Backdrop(content: @Composable BoxScope.() -> Unit) {
                     modifier = Modifier.fillMaxSize().alpha(media.opacity),
                 )
             }
-        } else {
+        } else if (p.glowA.alpha > 0f || p.glowB.alpha > 0f) {
             Canvas(Modifier.fillMaxSize()) {
                 drawCircle(
                     Brush.radialGradient(listOf(p.glowA, Color.Transparent), center = Offset(size.width * 0.15f, 0f), radius = size.width * 0.9f),
@@ -344,12 +345,12 @@ fun BarIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
 
 @Composable
 fun Dot(color: Color, pulse: Boolean = false, size: Int = 8) {
-    val alpha = if (pulse) {
+    // The value is only read while drawing, so a pulse never recomposes anything.
+    val alpha = if (pulse && LocalMotionVisible.current) {
         val t = rememberInfiniteTransition(label = "dot")
-        val a by t.animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "a")
-        a
-    } else 1f
-    Box(Modifier.size(size.dp).alpha(alpha).clip(CircleShape).background(color))
+        t.animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "a")
+    } else null
+    Box(Modifier.size(size.dp).graphicsLayer { this.alpha = alpha?.value ?: 1f }.clip(CircleShape).background(color))
 }
 
 /** Small pill showing whether the encrypted tunnel is live. */

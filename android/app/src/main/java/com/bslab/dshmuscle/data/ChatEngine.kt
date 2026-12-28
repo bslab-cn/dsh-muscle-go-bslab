@@ -726,7 +726,9 @@ class ChatEngine {
         return when (reason?.optString("kind")) {
             "aborted" -> ChatItem.Outcome(key, "已中断", false)
             "error" -> {
-                val msg = TextLocalization.localizeError(error.str("message"), error.str("code"), "模型请求失败")
+                val retryAfterMs = error?.optLong("providerRetryAfterMs", 0L)?.takeIf { it > 0L }
+                    ?: error?.optLong("retryAfterMs", 0L)?.takeIf { it > 0L }
+                val msg = TextLocalization.localizeError(error.str("message"), error.str("code"), "模型请求失败", retryAfterMs)
                 ChatItem.Outcome(key, "出错：$msg", true)
             }
             "max-tokens" -> ChatItem.Outcome(key, "回复达到长度上限", true)

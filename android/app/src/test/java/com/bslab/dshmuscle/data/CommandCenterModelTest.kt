@@ -96,4 +96,31 @@ class CommandCenterModelTest {
         assertEquals(listOf("e1", "e2"), snap.approvals.map { it.request.eventId })
         assertEquals(2, snap.pendingActionCount)
     }
+
+    @Test
+    fun pendingQuestionsAreListedAndCounted() {
+        val ask = HostRequest.Ask(
+            "q1", "a",
+            listOf(Question("1", "用哪种币种？", null, null, listOf(QuestionOption("美元", null)), false)),
+        )
+        val sessions = listOf(row("a", "报价", 3, running = true), row("b", "官网", 2))
+        val snap = CommandCenterModel.build(listOf(ask), sessions, mapOf("b" to choiceText))
+        assertEquals(listOf("用哪种币种？"), snap.questions.map { it.question })
+        assertTrue("a waiting thread is not also listed as running", snap.running.isEmpty())
+        assertEquals(2, snap.pendingActionCount)
+        assertEquals("2 项待答", snap.badgeText)
+        assertEquals("2 项等你回答", snap.headline)
+        assertEquals(listOf("报价", "官网"), snap.waitingTitles)
+    }
+
+    @Test
+    fun badgeTextNamesTheKindOfAnswer() {
+        val approval = HostRequest.Approval("e1", "a", "bash", "ls")
+        val onlyApproval = CommandCenterModel.build(listOf(approval), emptyList(), emptyMap())
+        assertEquals("1 项待批", onlyApproval.badgeText)
+        assertEquals("1 项等你批准", onlyApproval.headline)
+        val mixed = CommandCenterModel.build(listOf(approval), listOf(row("b", "B", 1)), mapOf("b" to choiceText))
+        assertEquals("2 项待办", mixed.badgeText)
+        assertEquals("", CommandCenterModel.build(emptyList(), emptyList(), emptyMap()).badgeText)
+    }
 }

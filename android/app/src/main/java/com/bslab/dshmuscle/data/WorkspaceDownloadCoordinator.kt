@@ -11,6 +11,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -227,16 +228,21 @@ class WorkspaceDownloadCoordinator(
         val firstChunk = try {
             readWorkspaceBytes(activeSid, cleanPath, 0L, chunkSize)
         } catch (e: PocketFailure) {
-            if (e.code == "WORKSPACE_PATH_DENIED") {
+            if (WorkspacePathMatcher.isWorkspacePathDeniedCode(e.code)) {
                 val altSid = findCoveringSession(cleanPath, currentSid)
                 if (altSid != null) {
                     activeSid = altSid
                     readWorkspaceBytes(activeSid, cleanPath, 0L, chunkSize)
+                } else if (!WorkspacePathMatcher.isOutsideRootDenial(e.message)) {
+                    throw e
                 } else {
-                    throw PocketFailure(
-                        e.code,
-                        "该文件不在当前会话的工作区内，请先将「${cleanPath.substringBeforeLast('/')}」添加为工作区后再打开",
-                    )
+                    val parentDir = WorkspacePathMatcher.parentDirectory(cleanPath)
+                    val detail = if (parentDir.isNotBlank()) {
+                        "该文件不在当前会话的工作区内，请先将「$parentDir」添加为工作区（或升级电脑端远程插件并开启完全访问）后再打开"
+                    } else {
+                        "该文件不在当前会话的工作区内，请先将目标目录添加为工作区后再打开"
+                    }
+                    throw PocketFailure(e.code, detail)
                 }
             } else {
                 throw e
@@ -378,5 +384,105 @@ class WorkspaceDownloadCoordinator(
                 }
             }
         }
+    }
+}
+
+/**
+ * Cross-platform workspace path helpers supporting POSIX (`/a/b`), Windows drive (`C:\a\b`,
+ * `C:/a/b`, `/C:/a/b`), and UNC (`\\server\share\a`) paths without relying on the Android JVM's
+ * local OS path conventions.
+ */
+object WorkspacePathMatcher {
+    private val FILE_URI_WIN_DRIVE = Regex("^/[A-Za-z]:[/\\\\]")
+    private val WIN_DRIVE_PATH = Regex("^[A-Za-z]:[/\\\\].*")
+    private val WIN_DRIVE_EXACT = Regex("^[A-Za-z]:$")
+
+    fun isWorkspacePathDeniedCode(code: String): Boolean =
+        code == "WORKSPACE_PATH_DENIED" || code.endsWith("_WORKSPACE_PATH_DENIED")
+
+    fun isOutsideRootDenial(message: String?): Boolean {
+        val lower = message.orEmpty().lowercase(Locale.ROOT)
+        if ("symlink" in lower || "symbolic link" in lower) return false
+        if ("protected" in lower) return false
+        if ("not a regular file" in lower || "not a directory" in lower) return false
+        return true
+    }
+
+    fun normalizeDownloadPath(rawPath: String, decode: (String) -> String): String {
+        var s = rawPath.trim()
+        if (s.startsWith("file://", ignoreCase = true)) {
+            s = s.substring(7)
+            if (s.startsWith("localhost/", ignoreCase = true)) {
+                s = s.substring(9)
+            }
+        }
+        s = s.substringBefore('#')
+        s = decode(s)
+        if (FILE_URI_WIN_DRIVE.containsMatchIn(s)) {
+            s = s.substring(1)
+        }
+        return s
+    }
+
+    fun parentDirectory(path: String): String {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) return ""
+        val lastSep = maxOf(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+        if (lastSep < 0) return ""
+        if (lastSep == 0) return "/"
+        if (lastSep == 2 && trimmed[1] == ':' && trimmed[0].isLetter()) {
+            return trimmed.substring(0, 3)
+        }
+        return trimmed.substring(0, lastSep)
+    }
+
+    fun pathContains(baseDir: String, targetPath: String): Boolean {
+        val base = canonicalKey(baseDir) ?: return false
+        val target = canonicalKey(targetPath) ?: return false
+        if (base.kind != target.kind) return false
+        if (base.normalized == target.normalized) return true
+        if (base.normalized == "/") return target.normalized.startsWith("/")
+        return target.normalized.startsWith("${base.normalized}/")
+    }
+
+    fun normalizedBaseLength(baseDir: String): Int =
+        canonicalKey(baseDir)?.normalized?.length ?: 0
+
+    private enum class PathKind { Unix, WindowsDrive, Unc }
+
+    private data class CanonicalPath(val kind: PathKind, val normalized: String)
+
+    private fun canonicalKey(raw: String): CanonicalPath? {
+        var p = raw.trim()
+        if (p.isEmpty()) return null
+        if (FILE_URI_WIN_DRIVE.containsMatchIn(p)) {
+            p = p.substring(1)
+        }
+        val slash = p.replace('\\', '/')
+        val kind = when {
+            slash.startsWith("//") && slash.length > 2 -> PathKind.Unc
+            WIN_DRIVE_PATH.matches(slash) || WIN_DRIVE_EXACT.matches(slash) -> PathKind.WindowsDrive
+            slash.startsWith("/") -> PathKind.Unix
+            else -> return null
+        }
+        val collapsed = when (kind) {
+            PathKind.Unc -> "//" + slash.drop(2).replace(Regex("/+"), "/").trimEnd('/')
+            PathKind.WindowsDrive -> {
+                val clean = slash.replace(Regex("/+"), "/").trimEnd('/')
+                clean.lowercase(Locale.ROOT)
+            }
+            PathKind.Unix -> {
+                val clean = slash.replace(Regex("/+"), "/").trimEnd('/')
+                if (clean.isEmpty()) "/" else clean
+            }
+        }
+        val body = when (kind) {
+            PathKind.Unc -> collapsed.drop(2)
+            PathKind.WindowsDrive -> collapsed.drop(2).trimStart('/')
+            PathKind.Unix -> collapsed.trimStart('/')
+        }
+        if (body.split('/').any { it == ".." }) return null
+        val normalized = if (kind == PathKind.Unc) collapsed.lowercase(Locale.ROOT) else collapsed
+        return CanonicalPath(kind, normalized)
     }
 }

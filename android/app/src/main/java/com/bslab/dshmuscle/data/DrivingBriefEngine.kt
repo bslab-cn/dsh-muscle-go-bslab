@@ -17,6 +17,8 @@ sealed interface DrivingVoiceIntent {
         val spokenFeedback: String,
     ) : DrivingVoiceIntent
     data object DeclinePendingQuestion : DrivingVoiceIntent
+    /** The person asked for "the recommended one" but at least one group marks no recommendation. */
+    data object NoRecommendation : DrivingVoiceIntent
     data class SendFollowUp(val text: String) : DrivingVoiceIntent
 }
 
@@ -282,15 +284,9 @@ object DrivingBriefEngine {
         // 3. 编号选项场景：支持「选 1」「按推荐的做」「第一个」以及多组连报/部分指定+其余推荐
         if (choiceDoc != null && choiceDoc.hasChoices) {
             if (RECOMMEND_CHOICE_RE.matches(norm)) {
-                val selections = LinkedHashMap<String, List<String>>()
-                for (g in choiceDoc.groups) {
-                    val rec = g.options.firstOrNull { it.recommended } ?: g.options.firstOrNull() ?: continue
-                    selections[g.id] = listOf(rec.marker)
-                }
-                if (selections.isNotEmpty()) {
-                    val payload = formatChoicePayload(choiceDoc.groups, selections)
-                    return DrivingVoiceIntent.PickChoice(payload, "已按推荐方案提交")
-                }
+                val selections = recommendedSelections(choiceDoc) ?: return DrivingVoiceIntent.NoRecommendation
+                val payload = formatChoicePayload(choiceDoc.groups, selections)
+                return DrivingVoiceIntent.PickChoice(payload, "已按推荐方案提交")
             }
             if (choiceDoc.groups.size == 1) {
                 val m = SINGLE_CHOICE_RE.matchEntire(norm)
@@ -311,6 +307,20 @@ object DrivingBriefEngine {
 
         // 4. 常规续聊（如「继续」「把第二点改成……」）：直接发给当前会话
         return DrivingVoiceIntent.SendFollowUp(raw)
+    }
+
+    /**
+     * The recommended option of every group, or null when any group has none. Falling back to the
+     * first option would submit something the assistant never recommended.
+     */
+    fun recommendedSelections(doc: NumberedChoiceDocument): Map<String, List<String>>? {
+        if (doc.groups.isEmpty()) return null
+        val out = LinkedHashMap<String, List<String>>(doc.groups.size)
+        for (g in doc.groups) {
+            val rec = g.options.firstOrNull { it.recommended } ?: return null
+            out[g.id] = listOf(rec.marker)
+        }
+        return out
     }
 
     internal fun isQuestionOptionRecommended(opt: QuestionOption): Boolean {
@@ -510,7 +520,7 @@ object DrivingBriefEngine {
             val marker = if (i < tokens.size) {
                 resolveTokenInSpec(tokens[i], spec)
             } else {
-                spec.recommendedMarker ?: spec.markers.firstOrNull()
+                spec.recommendedMarker
             } ?: return null
             resolved.add(marker)
         }
@@ -567,7 +577,7 @@ object DrivingBriefEngine {
             if (!restRecommended) return null
             for (i in specs.indices) {
                 if (assigned[i] == null) {
-                    assigned[i] = specs[i].recommendedMarker ?: specs[i].markers.firstOrNull() ?: return null
+                    assigned[i] = specs[i].recommendedMarker ?: return null
                 }
             }
         }
@@ -626,7 +636,7 @@ object DrivingBriefEngine {
     private fun resolveTokenInSpec(token: ChoiceToken, spec: MultiGroupSpec): String? {
         if (spec.markers.isEmpty()) return null
         return when (token) {
-            ChoiceToken.Recommended -> spec.recommendedMarker ?: spec.markers.firstOrNull()
+            ChoiceToken.Recommended -> spec.recommendedMarker
             is ChoiceToken.Marker -> {
                 spec.markers.firstOrNull { it.equals(token.value, ignoreCase = true) }
                     ?: token.value.toIntOrNull()?.let { idx -> spec.markers.getOrNull(idx - 1) }

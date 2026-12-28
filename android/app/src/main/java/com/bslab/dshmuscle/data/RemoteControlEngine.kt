@@ -827,6 +827,8 @@ class RemoteControlEngine {
             RemoteKey.CHANNEL_DOWN,
         )
 
+        /** Names that can only be a remote; brand names alone also match earbuds and keyboards. */
+        private val REMOTE_ONLY_KEYWORDS = listOf("remote", "遥控", "xmrm", "mi rc", "mitv")
         private val REMOTE_NAME_KEYWORDS = listOf(
             "小米",
             "xiaomi",
@@ -867,6 +869,26 @@ class RemoteControlEngine {
             KEYCODE_CHANNEL_UP, KEYCODE_PAGE_UP -> RemoteKey.CHANNEL_UP
             KEYCODE_CHANNEL_DOWN, KEYCODE_PAGE_DOWN -> RemoteKey.CHANNEL_DOWN
             else -> null
+        }
+
+        /**
+         * Whether a connected input device is a real remote. Stricter than [isRemoteDevice], which
+         * only classifies the source of a key event: headsets and mice also show up as devices.
+         */
+        fun isConnectedRemote(
+            isVirtual: Boolean,
+            isExternal: Boolean,
+            keyboardType: Int,
+            deviceName: String?,
+            hasDpad: Boolean,
+        ): Boolean {
+            if (isVirtual || !isExternal) return false
+            val name = deviceName?.trim().orEmpty()
+            if (REMOTE_ONLY_KEYWORDS.any { name.contains(it, ignoreCase = true) }) return true
+            if (!hasDpad) return false
+            if (name.contains("keyboard", ignoreCase = true) || name.contains("键盘")) return false
+            if (REMOTE_NAME_KEYWORDS.any { name.contains(it, ignoreCase = true) }) return true
+            return keyboardType >= 0 && keyboardType != KEYBOARD_TYPE_ALPHABETIC
         }
 
         fun isRemoteDevice(keyboardType: Int, deviceName: String?): Boolean {

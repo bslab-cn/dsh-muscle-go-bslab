@@ -24,6 +24,7 @@ import com.bslab.dshmuscle.data.AtomicProgressConfig
 import com.bslab.dshmuscle.data.AtomicProgressPayload
 import com.bslab.dshmuscle.data.AtomicStepDecision
 import com.bslab.dshmuscle.data.AtomicTaskKey
+import com.bslab.dshmuscle.data.ApprovalCopy
 import com.bslab.dshmuscle.data.ApprovalDecisionResult
 import com.bslab.dshmuscle.data.ApprovalSlotAllocator
 import com.bslab.dshmuscle.data.ApprovalToken
@@ -356,7 +357,7 @@ object Notifier {
         runCatching { nm.deleteNotificationChannel(LEGACY_CH_ALERT) }
         nm.createNotificationChannel(
             NotificationChannel(CH_ALERT, "审批与回复提醒", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "工具审批（锁屏可直接同意一次/拒绝/修改）、提问与任务完成提醒"
+                description = "工具审批（锁屏可直接拒绝/允许一次/修改）、提问与任务完成提醒"
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             },
         )
@@ -943,7 +944,8 @@ object Notifier {
 
     /**
      * Posts a high-priority approval notification using safe redacted copy in both the primary
-     * notification and publicVersion. Actions are strictly "同意一次", "拒绝", and "修改".
+     * notification and publicVersion. Actions are strictly "拒绝", "允许一次" and "修改",
+     * in the same order as inside the app.
      * Body tap and "修改" open the non-exported translucent [NotificationConfirmActivity].
      */
     fun notifyApproval(
@@ -1005,8 +1007,8 @@ object Notifier {
             .setGroup("dsh_approval_${slot.notificationId}")
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_MESSAGE)
-            .addAction(buildProtectedAction("同意一次", allowPi))
-            .addAction(buildProtectedAction("拒绝", denyPi))
+            .addAction(buildProtectedAction(ApprovalCopy.DENY, denyPi))
+            .addAction(buildProtectedAction(ApprovalCopy.ALLOW_ONCE, allowPi))
             .addAction(buildProtectedAction("修改", modifyPi))
             .build()
 
@@ -1230,7 +1232,7 @@ object Notifier {
             .build()
     }
 
-    private const val BRAND_NOTIFICATION_COLOR = 0xFF5B73F2.toInt()
+    private const val BRAND_NOTIFICATION_COLOR = 0xFF15597F.toInt()
 
     private fun applyMessageStyle(
         builder: Notification.Builder,
@@ -1319,7 +1321,7 @@ object Notifier {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val body = if (replyEcho.isNullOrBlank()) {
-            "直接一键点下方「同意继续」「拒绝」或「关闭」，原地响应不跳转窗口。"
+            "直接点下方「拒绝」「同意继续」或「关闭」，原地响应不跳转窗口。"
         } else {
             "原地一键操作成功（未跳回应用窗口），点「关闭」即可收起。"
         }
@@ -1332,8 +1334,8 @@ object Notifier {
             .setGroup("dsh_test_notification")
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_MESSAGE)
-            .addAction(buildProtectedAction("同意继续", agreePi))
             .addAction(buildProtectedAction("拒绝", denyPi))
+            .addAction(buildProtectedAction("同意继续", agreePi))
             .addAction(buildProtectedAction("关闭", dismissPi))
         applyMessageStyle(
             builder = builder,

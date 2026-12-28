@@ -1,34 +1,21 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package com.bslab.dshmuscle.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,7 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bslab.dshmuscle.data.ChatItem
@@ -114,131 +100,48 @@ fun ArtifactsSheet(
     val p = LocalPalette.current
     val haptics = LocalHaptics.current
     var selected by remember { mutableStateOf(ArtifactCategory.All) }
-
-    val availableCats = remember(artifacts) {
+    val cats = remember(artifacts) {
         val present = artifacts.map { it.category }.toSet()
         listOf(ArtifactCategory.All) + ArtifactCategory.entries.filter { it != ArtifactCategory.All && it in present }
     }
-    val filtered = remember(artifacts, selected) {
+    val shown = remember(artifacts, selected) {
         if (selected == ArtifactCategory.All) artifacts else artifacts.filter { it.category == selected }
     }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        sheetMaxWidth = LocalWindowLayout.current.sheetMaxWidthDp?.dp ?: BottomSheetDefaults.SheetMaxWidth,
-        containerColor = p.card,
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column {
-                    Text("本会话产出物", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = p.text)
-                    Text("共 ${artifacts.size} 个文件 · 按最新排序", style = MaterialTheme.typography.labelSmall, color = p.muted)
-                }
+    Sheet(onDismiss, title = "这个会话做出的文件", scroll = false) {
+        if (cats.size > 2) {
+            TextTabs(
+                items = cats.map { cat -> cat to "${cat.label} ${if (cat == ArtifactCategory.All) artifacts.size else artifacts.count { it.category == cat }}" },
+                selected = selected,
+                onSelect = { selected = it },
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+            )
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).padding(horizontal = 8.dp)) {
+            if (shown.isEmpty()) {
+                item { Text("还没有做出可以打开的文件。", style = MaterialTheme.typography.bodyMedium, color = p.muted, modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)) }
             }
-
-            if (availableCats.size > 2) {
+            items(shown, key = { it.path }) { item ->
+                fun open() {
+                    onDismiss()
+                    onOpenArtifact(item.path)
+                }
                 Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Modifier.fillMaxWidth().clip(Radius.small).clickable { haptics?.tick(); open() }.heightIn(min = 56.dp).padding(start = 12.dp, end = 2.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    availableCats.forEach { cat ->
-                        val active = cat == selected
-                        val count = if (cat == ArtifactCategory.All) artifacts.size else artifacts.count { it.category == cat }
-                        Text(
-                            "${cat.label} $count",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (active) p.ink else p.muted,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (active) p.accent else p.cardHigh)
-                                .clickable { haptics?.tick(); selected = cat }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
+                    Icon(fileIcon(item.path), null, tint = p.accent, modifier = Modifier.size(23.dp))
+                    Spacer(Modifier.width(13.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(item.title, style = MaterialTheme.typography.titleSmall, color = p.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        val file = item.path.substringAfterLast('/')
+                        val folder = item.path.substringBeforeLast('/').substringAfterLast('/')
+                        // A link may carry a friendlier title; the real file name must stay visible then.
+                        val where = listOf(folder, file.takeIf { it != item.title }.orEmpty()).filter { it.isNotBlank() }.joinToString("/")
+                        if (where.isNotBlank()) Text(where, style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    TextAction(item.actionLabel, ::open)
                 }
             }
-
-            if (filtered.isEmpty()) {
-                Box(
-                    Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("当前会话还没有生成可打开的文件或成品", style = MaterialTheme.typography.bodyMedium, color = p.muted)
-                }
-            } else {
-                LazyColumn(
-                    Modifier.fillMaxWidth().heightIn(max = 460.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(filtered, key = { it.path }) { item ->
-                        val icon = when (item.category) {
-                            ArtifactCategory.Image -> Icons.image
-                            ArtifactCategory.Video -> Icons.video
-                            else -> Icons.file
-                        }
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(p.cardHigh)
-                                .border(0.75.dp, p.stroke, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    haptics?.click()
-                                    onDismiss()
-                                    onOpenArtifact(item.path)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(icon, null, tint = p.accent, modifier = Modifier.size(20.dp))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    item.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = p.text,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    item.path.substringAfterLast('/').let { base ->
-                                        val parent = item.path.substringBeforeLast('/').substringAfterLast('/')
-                                        if (parent.isNotBlank() && parent != base) "$parent/$base" else base
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = p.muted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Text(
-                                item.actionLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = p.accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(p.accent.copy(alpha = 0.14f))
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                            )
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(6.dp))
         }
     }
 }

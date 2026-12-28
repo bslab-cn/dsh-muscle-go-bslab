@@ -17,7 +17,7 @@
         android:layout_height="34dp"
         android:contentDescription="DSH Muscle Go · BSLab"
         android:scaleType="fitCenter"
-        android:src="@drawable/ic_launcher_whale_fg" />
+        android:src="@drawable/whale_tail" />
 
     <LinearLayout
         android:layout_width="0dp"
@@ -40,7 +40,7 @@
                 android:layout_marginEnd="4dp"
                 android:includeFontPadding="false"
                 android:text="●"
-                android:textColor="#FF64748B"
+                android:textColor="#FF93A7B9"
                 android:textSize="9sp" />
 
             <TextView
@@ -52,7 +52,7 @@
                 android:includeFontPadding="false"
                 android:maxLines="1"
                 android:text="DSH Muscle Go · BSLab"
-                android:textColor="#FFF1F5F9"
+                android:textColor="#FFEAF4FA"
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -66,7 +66,7 @@
             android:includeFontPadding="false"
             android:maxLines="1"
             android:text="未登录，打开同步"
-            android:textColor="#FF94A3B8"
+            android:textColor="#FFA9BCCC"
             android:textSize="11sp" />
 
         <TextView
@@ -78,7 +78,7 @@
             android:includeFontPadding="false"
             android:maxLines="1"
             android:text=""
-            android:textColor="#FF7C8EA6"
+            android:textColor="#FF93A7B9"
             android:textSize="10sp"
             android:visibility="gone" />
     </LinearLayout>
@@ -95,7 +95,7 @@
         android:paddingStart="10dp"
         android:paddingEnd="10dp"
         android:text="副屏"
-        android:textColor="#FFE0F2FE"
+        android:textColor="#FFEAF4FA"
         android:textSize="12sp"
         android:textStyle="bold" />
 

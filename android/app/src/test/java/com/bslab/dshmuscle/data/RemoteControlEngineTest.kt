@@ -1107,4 +1107,20 @@ class RemoteControlEngineTest {
         val wsOrder = CommandCenterModel.orderedSidebarSessions(sessions, wsState, "workspace").map { it.id }
         assertEquals(listOf("s4", "s1", "s3", "s2"), wsOrder)
     }
+
+    @Test
+    fun onlyRealRemotesCountAsConnected() {
+        fun check(name: String, keyboardType: Int, dpad: Boolean, external: Boolean = true, virtual: Boolean = false) =
+            RemoteControlEngine.isConnectedRemote(virtual, external, keyboardType, name, dpad)
+
+        assertTrue(check("Xiaomi Bluetooth Remote", 1, dpad = true))
+        assertTrue(check("小米遥控器", 2, dpad = false))
+        assertTrue(check("RC003", 1, dpad = true))
+        assertFalse("earbuds only send media keys", check("Xiaomi Buds 4", 1, dpad = false))
+        assertFalse("mouse", check("BT Mouse", 0, dpad = false))
+        assertFalse("keyboard", check("Xiaomi Keyboard", 2, dpad = true))
+        assertFalse("full keyboard", check("K380", 2, dpad = true))
+        assertFalse("built-in keys", check("gpio-keys", 1, dpad = true, external = false))
+        assertFalse("virtual", check("Virtual", 2, dpad = true, virtual = true))
+    }
 }

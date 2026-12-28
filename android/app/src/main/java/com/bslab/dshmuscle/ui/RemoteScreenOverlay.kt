@@ -4,30 +4,13 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Paint
-import android.graphics.Path as AndroidPath
-import android.graphics.RectF
 import android.util.Base64
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.bslab.dshmuscle.data.VoiceRecorder
-import java.io.ByteArrayOutputStream
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.min
-import kotlin.math.max
-import kotlin.math.sin
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -35,33 +18,33 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -74,19 +57,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
@@ -94,10 +72,23 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.bslab.dshmuscle.data.DeliverableAnnotTarget
 import com.bslab.dshmuscle.data.DeliverableAnnotationModel
+import com.bslab.dshmuscle.data.DeliverableKind
 import com.bslab.dshmuscle.data.FreefallActiveTask
 import com.bslab.dshmuscle.data.FreefallScreenClient
 import com.bslab.dshmuscle.data.HostDisplayAction
@@ -105,22 +96,19 @@ import com.bslab.dshmuscle.data.ImageAttachment
 import com.bslab.dshmuscle.data.RemoteActionSerializer
 import com.bslab.dshmuscle.data.RemoteDisplay
 import com.bslab.dshmuscle.data.RemoteWindow
+import com.bslab.dshmuscle.data.TextLocalization
+import com.bslab.dshmuscle.data.VoiceRecorder
 import com.bslab.dshmuscle.data.clampZoomOffset
 import com.bslab.dshmuscle.data.freefallModeLabel
 import com.bslab.dshmuscle.data.mapTapToRemotePoint
 import com.bslab.dshmuscle.data.matchVoiceDisplayCommand
+import com.bslab.dshmuscle.data.zoomAroundFocus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private val ScreenBg = Color(0xFF0A0D12)
-private val BarBg = Color(0xFF141923)
-private val PillBg = Color(0xFF1E2533)
-private val PadBg = Color(0xFF121720)
-private val BorderCol = Color(0xFF2B3447)
 
 private enum class ScreenQuality(
     val label: String,
@@ -131,36 +119,33 @@ private enum class ScreenQuality(
 ) {
     Smooth("流畅", maxEdge = 680, quality = 48, paceMs = 520L, idlePaceMs = 1050L),
     Hd("高清", maxEdge = 1280, quality = 76, paceMs = 380L, idlePaceMs = 780L),
-    Ultra("超清", maxEdge = 1920, quality = 86, paceMs = 420L, idlePaceMs = 800L);
-
-    fun next(): ScreenQuality = when (this) {
-        Smooth -> Hd
-        Hd -> Ultra
-        Ultra -> Smooth
-    }
+    Ultra("超清", maxEdge = 1920, quality = 86, paceMs = 420L, idlePaceMs = 800L),
 }
 
-private enum class AnnotTool(val label: String) {
-    Oval("红圈"),
-    Arrow("箭头"),
-    Freehand("涂鸦"),
-    Eraser("橡皮擦"),
-}
+/** What sits above the bottom edge. Upright the AI box is always there; sideways it opens on demand. */
+private enum class ScreenPanel { Ask, Keys }
 
-private data class AnnotStroke(
-    val tool: AnnotTool,
-    val colorArgb: Int,
-    /** Normalized [0f..1f] coordinates relative to the captured bitmap width/height. */
-    val points: List<Offset>,
+private enum class ScreenSheet { None, More, Mode, Displays, Windows }
+
+private val ScreenModes = listOf(
+    "background" to "在目标应用里操作，电脑的鼠标不动，电脑前的人可以照常用",
+    "drive" to "直接用电脑的鼠标和键盘",
+    "dry-run" to "只演示会怎么做，不会真的点",
 )
 
-private val AnnotColors = listOf(
-    Color(0xFFFF3B30), // Vivid Red
-    Color(0xFFFFD60A), // Fluorescent Yellow
-    Color(0xFF32D74B), // Bright Mint Green
+private val ScreenKeys = listOf(
+    "回车" to "return",
+    "Esc" to "escape",
+    "退格" to "delete",
+    "Tab" to "tab",
+    "空格" to "space",
+    "复制" to "cmd+c",
+    "粘贴" to "cmd+v",
+    "撤销" to "cmd+z",
+    "关闭窗口" to "cmd+w",
 )
 
-/** Full-screen live Mac remote screen viewer & dual-mode touch/trackpad controller (Freefall). */
+/** Live view of the computer's screen: look, tap, type, or hand the job to the AI (Freefall). */
 @Composable
 fun RemoteScreenOverlay(
     sessionId: String,
@@ -168,23 +153,23 @@ fun RemoteScreenOverlay(
     showDisplayControls: Boolean = false,
     onHostDisplayAction: (HostDisplayAction) -> Unit = {},
     onAskAiWithScreen: (ImageAttachment) -> Unit,
-    onSendAnnotatedScreen: (ImageAttachment, String) -> Unit = { img, _ -> onAskAiWithScreen(img) },
     onTranscribeVoice: (suspend (ByteArray) -> String)? = null,
     stylusDoubleTapEvents: SharedFlow<Unit>? = null,
     onToast: (String) -> Unit,
     onClose: () -> Unit,
 ) {
-    val p = LocalPalette.current
     val layout = LocalWindowLayout.current
+    // The computer's screen is wide: whenever the window is too, tools move aside and leave it the height.
+    val side = layout.widthDp > layout.heightDp
     val haptics = LocalHaptics.current
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
 
     val voiceRecorder = remember { VoiceRecorder() }
     var voiceRecording by remember { mutableStateOf(false) }
     var voiceTranscribing by remember { mutableStateOf(false) }
     var voiceSec by remember { mutableIntStateOf(0) }
-    var lastVoiceCmd by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         onDispose { voiceRecorder.cancel() }
@@ -209,8 +194,9 @@ fun RemoteScreenOverlay(
     var activeTasks by remember { mutableStateOf<List<FreefallActiveTask>>(emptyList()) }
 
     var paused by remember { mutableStateOf(false) }
-    var screenQuality by remember(layout.isTablet) {
-        mutableStateOf(if (layout.isTablet) ScreenQuality.Ultra else ScreenQuality.Smooth)
+    // Judged by the shorter side, so turning a phone neither resets the choice nor starts using more data.
+    var screenQuality by remember {
+        mutableStateOf(if (minOf(layout.widthDp, layout.heightDp) >= 600) ScreenQuality.Ultra else ScreenQuality.Smooth)
     }
     var sleeping by remember { mutableStateOf(false) }
     var idleZeroBw by remember { mutableStateOf(false) }
@@ -228,26 +214,20 @@ fun RemoteScreenOverlay(
 
     var touchpadMode by remember { mutableStateOf(false) }
     var doubleTapMode by remember { mutableStateOf(false) }
-    var showKeysBar by remember { mutableStateOf(false) }
-    var showTypeDialog by remember { mutableStateOf(false) }
-    var showTaskDialog by remember { mutableStateOf(false) }
+    var panel by remember { mutableStateOf<ScreenPanel?>(null) }
+    var sheet by remember { mutableStateOf(ScreenSheet.None) }
     var windowsList by remember { mutableStateOf<List<RemoteWindow>?>(null) }
+    var askText by remember { mutableStateOf("") }
+    var typeText by remember { mutableStateOf("") }
     var tapRipple by remember { mutableStateOf<Pair<Offset, Boolean>?>(null) }
 
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var zoomOffset by remember { mutableStateOf(Offset.Zero) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
 
-    // Circle-to-ask visual annotation state
-    var annotateMode by remember { mutableStateOf(false) }
+    // Circle something on a frozen picture and ask about it; the picture resumes afterwards.
+    var annotBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var pausedBeforeAnnotate by remember { mutableStateOf(false) }
-    var annotTool by remember { mutableStateOf(AnnotTool.Oval) }
-    var lastAnnotDrawingTool by remember { mutableStateOf(AnnotTool.Oval) }
-    var annotColor by remember { mutableStateOf(AnnotColors.first()) }
-    var annotStrokes by remember { mutableStateOf<List<AnnotStroke>>(emptyList()) }
-    var activeStroke by remember { mutableStateOf<AnnotStroke?>(null) }
-    var annotPrompt by remember { mutableStateOf("") }
-    var exportingAnnot by remember { mutableStateOf(false) }
 
     // Stylus real-cursor hover & right-click toggle state
     var stylusHoverPos by remember { mutableStateOf<Offset?>(null) }
@@ -255,79 +235,44 @@ fun RemoteScreenOverlay(
     var lastHoverSentAtMs by remember { mutableLongStateOf(0L) }
     var nextStylusClickRight by remember { mutableStateOf(false) }
 
+    // While annotating the double tap goes to the annotation page (pen / eraser) instead.
     LaunchedEffect(stylusDoubleTapEvents) {
         stylusDoubleTapEvents?.collect {
             haptics?.tick()
-            if (annotateMode) {
-                if (annotTool == AnnotTool.Eraser) {
-                    annotTool = lastAnnotDrawingTool
-                    onToast("已切回${annotTool.label}")
-                } else {
-                    lastAnnotDrawingTool = annotTool
-                    annotTool = AnnotTool.Eraser
-                    onToast("已切到橡皮擦")
-                }
-            } else {
-                nextStylusClickRight = !nextStylusClickRight
-                onToast(if (nextStylusClickRight) "下一次笔尖点击触发 Mac 右键" else "已恢复左键点击")
-            }
+            nextStylusClickRight = !nextStylusClickRight
+            onToast(if (nextStylusClickRight) "笔尖下一次点按是右键" else "已恢复左键")
         }
     }
 
-    fun enterAnnotateMode() {
+    fun openAnnotator() {
         val bytes = lastFrameBytes
-        if (bytes == null || bytes.isEmpty() || frameBitmap == null) {
-            onToast("暂无画面可标注，请稍候")
+        if (bytes == null || bytes.isEmpty()) {
+            onToast("还没有画面，请稍等")
             return
         }
-        pausedBeforeAnnotate = paused
-        paused = true
-        touchpadMode = false
-        showKeysBar = false
-        zoomScale = 1f
-        zoomOffset = Offset.Zero
-        annotStrokes = emptyList()
-        activeStroke = null
-        annotPrompt = ""
-        annotateMode = true
+        scope.launch {
+            val bmp = withContext(Dispatchers.Default) { runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull() }
+            if (bmp == null) {
+                onToast("这一屏没取到，请再试一次")
+                return@launch
+            }
+            pausedBeforeAnnotate = paused
+            paused = true
+            annotBitmap = bmp
+        }
     }
 
-    fun exitAnnotateMode() {
-        annotateMode = false
-        annotStrokes = emptyList()
-        activeStroke = null
+    fun closeAnnotator() {
+        annotBitmap = null
         paused = pausedBeforeAnnotate
     }
 
-    fun exportAndDispatchAnnotated(directSend: Boolean) {
+    fun askWithScreenshot() {
         val bytes = lastFrameBytes
         if (bytes == null || bytes.isEmpty()) {
-            onToast("暂无可导出的画面")
-            return
-        }
-        if (exportingAnnot) return
-        exportingAnnot = true
-        val strokesSnapshot = annotStrokes
-        val promptSnapshot = annotPrompt
-        scope.launch {
-            val attachment = withContext(Dispatchers.Default) {
-                runCatching {
-                    val outBytes = if (strokesSnapshot.isEmpty()) bytes else renderAnnotatedJpeg(bytes, strokesSnapshot)
-                    val b64 = Base64.encodeToString(outBytes, Base64.NO_WRAP)
-                    ImageAttachment("image/jpeg", b64, if (strokesSnapshot.isEmpty()) "mac-screen.jpg" else "mac-screen-annotated.jpg")
-                }.getOrNull()
-            }
-            exportingAnnot = false
-            if (attachment == null) {
-                onToast("合成标注图片失败")
-            } else {
-                annotateMode = false
-                if (directSend) {
-                    onSendAnnotatedScreen(attachment, promptSnapshot)
-                } else {
-                    onAskAiWithScreen(attachment)
-                }
-            }
+            onToast("还没有画面，请稍等")
+        } else {
+            onAskAiWithScreen(ImageAttachment("image/jpeg", Base64.encodeToString(bytes, Base64.NO_WRAP), "mac-screen.jpg"))
         }
     }
 
@@ -375,7 +320,7 @@ fun RemoteScreenOverlay(
                 error = null
             }
             .onFailure { e ->
-                error = com.bslab.dshmuscle.data.TextLocalization.localizeThrowable(e, "连接电脑副屏失败")
+                error = TextLocalization.localizeThrowable(e, "连不上电脑的画面")
             }
     }
 
@@ -445,7 +390,7 @@ fun RemoteScreenOverlay(
                     }
                 }
             }.onFailure { e ->
-                error = com.bslab.dshmuscle.data.TextLocalization.localizeThrowable(e, "画面中断")
+                error = TextLocalization.localizeThrowable(e, "画面断了")
                 paceMs = 900L
             }
             tick++
@@ -459,7 +404,7 @@ fun RemoteScreenOverlay(
     fun postAction(toast: String? = null, block: suspend () -> Unit) {
         actionSerializer.enqueue(
             onSuccess = { if (!toast.isNullOrBlank()) onToast(toast) },
-            onError = { onToast(com.bslab.dshmuscle.data.TextLocalization.localizeThrowable(it, "操作失败")) },
+            onError = { onToast(TextLocalization.localizeThrowable(it, "操作失败")) },
             block = block,
         )
     }
@@ -481,1182 +426,874 @@ fun RemoteScreenOverlay(
         return mapped ?: Pair(originX + screenW / 2, originY + screenH / 2)
     }
 
-    fun cycleDisplay() {
-        if (displays.size <= 1) {
-            onToast(displays.firstOrNull()?.detailLabel ?: "当前仅检测到 1 块屏幕")
-            return
-        }
-        val idx = displays.indexOfFirst { it.displayId == selectedDisplayId }.coerceAtLeast(0)
-        val next = displays[(idx + 1) % displays.size]
-        selectedDisplayId = next.displayId
-        lastHash = null
+    fun resetZoom() {
         zoomScale = 1f
         zoomOffset = Offset.Zero
-        onToast("已切换至 ${next.detailLabel}")
     }
 
-    fun cycleMode() {
-        val ordered = listOf("dry-run", "background", "drive").filter { it in availableModes }
-        if (ordered.size <= 1) {
-            val hint = if (!driveConsent) "电脑端未开启 Allow Drive，当前仅开放演练" else "当前仅开放单一模式"
-            onToast(hint)
-            return
-        }
-        val idx = ordered.indexOf(currentMode).coerceAtLeast(0)
-        val next = ordered[(idx + 1) % ordered.size]
-        postAction("已切换至${freefallModeLabel(next)}模式") {
+    fun showDisplay(next: RemoteDisplay) {
+        selectedDisplayId = next.displayId
+        lastHash = null
+        resetZoom()
+    }
+
+    fun changeMode(next: String) {
+        if (next == currentMode) return
+        postAction("已改为${freefallModeLabel(next)}") {
             client.setMode(sessionId, next)
             currentMode = next
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(ScreenBg)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding(),
-    ) {
-        // Compact top control bar
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(BarBg)
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.back, "返回聊天", tint = Color.White, modifier = Modifier.size(20.dp))
-            }
-            val currentDisplay = displays.firstOrNull { it.displayId == selectedDisplayId }
-            ScreenPill(
-                text = currentDisplay?.label ?: "副屏",
-                color = Color.White,
-                bg = PillBg,
-                onClick = ::cycleDisplay,
-            )
-            val modeColor = when (currentMode) {
-                "drive" -> p.mint
-                "background" -> p.accent
-                else -> p.amber
-            }
-            ScreenPill(
-                text = freefallModeLabel(currentMode),
-                color = modeColor,
-                bg = modeColor.copy(alpha = 0.16f),
-                onClick = ::cycleMode,
-            )
-            ScreenPill(
-                text = screenQuality.label,
-                color = when (screenQuality) {
-                    ScreenQuality.Ultra -> p.mint
-                    ScreenQuality.Hd -> p.accent
-                    ScreenQuality.Smooth -> Color.White.copy(alpha = 0.8f)
-                },
-                bg = PillBg,
-                onClick = {
-                    screenQuality = screenQuality.next()
-                    lastHash = null
-                    isSharp = false
-                },
-            )
-            Spacer(Modifier.weight(1f))
-            val statusText = when {
-                paused -> "已暂停"
-                sleeping -> "休眠"
-                idleZeroBw -> "静止"
-                latencyMs > 0 -> "${latencyMs}ms"
-                else -> "连接中"
-            }
-            Text(statusText, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.6f))
-            IconButton(onClick = { paused = !paused }, modifier = Modifier.size(34.dp)) {
-                Icon(if (paused) Icons.play else Icons.pause, "暂停/继续", tint = Color.White, modifier = Modifier.size(18.dp))
-            }
-            if (activeTasks.isNotEmpty() || currentMode == "drive") {
-                ScreenPill(
-                    text = "急停",
-                    color = Color.White,
-                    bg = p.danger.copy(alpha = 0.85f),
-                    onClick = {
-                        actionSerializer.clearPending()
-                        postAction("已发送急停") { client.stop(sessionId); refreshStatus() }
-                    },
-                )
-            }
-        }
-
-        // Active Freefall AI task banner
-        activeTasks.firstOrNull()?.let { task ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(p.accent.copy(alpha = 0.18f))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CircularProgressIndicator(Modifier.size(12.dp), color = p.accent, strokeWidth = 1.8.dp)
-                Text(
-                    "Freefall 执行中：${task.text}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-
-        // Voice command status banner (recording / transcribing)
-        if (voiceRecording || voiceTranscribing) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(if (voiceRecording) Color(0xFFD32F2F) else p.accent.copy(alpha = 0.28f))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (voiceTranscribing) {
-                    CircularProgressIndicator(Modifier.size(13.dp), color = Color.White, strokeWidth = 1.8.dp)
-                } else {
-                    Dot(Color.White, pulse = true, size = 8)
+    fun loadWindows() {
+        windowsList = null
+        sheet = ScreenSheet.Windows
+        scope.launch {
+            runCatching { client.listWindows(sessionId) }
+                .onSuccess { windowsList = it }
+                .onFailure {
+                    sheet = ScreenSheet.None
+                    onToast(TextLocalization.localizeThrowable(it, "没读到电脑上的窗口"))
                 }
-                Text(
-                    if (voiceRecording) "正在录音 ${voiceSec}s · 说完再点「语音控电脑」直接执行" else "正在识别语音并下发 Freefall…",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (voiceRecording) {
-                    ScreenPill("取消", Color.White, Color(0x55000000)) {
+        }
+    }
+
+    fun runTask(text: String) {
+        val task = text.trim()
+        if (task.isEmpty()) return
+        val note = if (currentMode == "dry-run") "已交给电脑，演练模式不会真的操作" else "已交给电脑"
+        postAction(note) {
+            client.runTask(sessionId, task, currentMode)
+            refreshStatus()
+        }
+    }
+
+    fun stopTasks() {
+        actionSerializer.clearPending()
+        postAction("已让它停下") {
+            client.stop(sessionId)
+            refreshStatus()
+        }
+    }
+
+    // Speak a command: display words act at once, everything else goes to the AI.
+    val dispatchVoiceWav: (ByteArray) -> Unit = dispatch@{ wav ->
+        val transcriber = onTranscribeVoice ?: return@dispatch
+        voiceTranscribing = true
+        scope.launch {
+            runCatching { transcriber(wav) }
+                .onSuccess { rawText ->
+                    val cmd = rawText.trim()
+                    voiceTranscribing = false
+                    if (cmd.isEmpty()) {
                         haptics?.reject()
-                        voiceRecorder.cancel()
-                        voiceRecording = false
-                        onToast("已取消语音指令")
+                        onToast("没听清，请再说一次")
+                        return@onSuccess
                     }
-                }
-            }
-        }
-
-        // Annotation toolbar when circle-to-ask mode is active
-        AnimatedVisibility(annotateMode) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF1F1620))
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text("画圈标注", style = MaterialTheme.typography.labelMedium, color = Color(0xFFFF6B6B))
-                AnnotTool.entries.forEach { tool ->
-                    val selected = annotTool == tool
-                    ScreenPill(
-                        text = tool.label,
-                        color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
-                        bg = if (selected) Color(0xFFE53935) else PillBg,
-                        onClick = {
-                            annotTool = tool
-                            if (tool != AnnotTool.Eraser) lastAnnotDrawingTool = tool
-                        },
-                    )
-                }
-                AnnotColors.forEach { col ->
-                    val selected = annotColor == col
-                    Box(
-                        Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(col)
-                            .border(if (selected) 2.5.dp else 1.dp, if (selected) Color.White else BorderCol, CircleShape)
-                            .clickable { annotColor = col },
-                    )
-                }
-                ScreenPill("撤销", Color.White, PillBg) {
-                    if (annotStrokes.isNotEmpty()) annotStrokes = annotStrokes.dropLast(1)
-                }
-                ScreenPill("清空", Color.White.copy(alpha = 0.8f), PillBg) {
-                    annotStrokes = emptyList()
-                }
-                ScreenPill("退出", Color.White.copy(alpha = 0.85f), PillBg) {
-                    exitAnnotateMode()
-                }
-            }
-        }
-
-        // Main screen canvas
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .onSizeChanged { newSize ->
-                    boxSize = newSize
-                    val (cx, cy) = clampZoomOffset(
-                        offsetX = zoomOffset.x,
-                        offsetY = zoomOffset.y,
-                        boxW = newSize.width.toFloat(),
-                        boxH = newSize.height.toFloat(),
-                        zoomScale = zoomScale,
-                        screenW = screenW,
-                        screenH = screenH,
-                    )
-                    zoomOffset = Offset(cx, cy)
-                }
-                .pointerInput(annotateMode, annotTool, annotColor, frameBitmap, boxSize) {
-                    if (annotateMode) {
-                        detectDragGestures(
-                            onDragStart = { pos ->
-                                val bmp = frameBitmap ?: return@detectDragGestures
-                                val rect = computeFittedRect(boxSize.width.toFloat(), boxSize.height.toFloat(), bmp.width, bmp.height)
-                                    ?: return@detectDragGestures
-                                val norm = toNormalizedPoint(pos, rect)
-                                activeStroke = AnnotStroke(annotTool, annotColor.toArgb(), listOf(norm, norm))
-                            },
-                            onDrag = { change, _ ->
-                                change.consume()
-                                val bmp = frameBitmap ?: return@detectDragGestures
-                                val rect = computeFittedRect(boxSize.width.toFloat(), boxSize.height.toFloat(), bmp.width, bmp.height)
-                                    ?: return@detectDragGestures
-                                val cur = activeStroke ?: return@detectDragGestures
-                                val norm = toNormalizedPoint(change.position, rect)
-                                activeStroke = when (cur.tool) {
-                                    AnnotTool.Oval, AnnotTool.Arrow -> cur.copy(points = listOf(cur.points.first(), norm))
-                                    AnnotTool.Freehand -> cur.copy(points = cur.points + norm)
-                                    AnnotTool.Eraser -> null
-                                }
-                                if (annotTool == AnnotTool.Eraser) {
-                                    annotStrokes = annotStrokes.filterNot { s ->
-                                        s.points.any { pt -> kotlin.math.hypot(pt.x - norm.x, pt.y - norm.y) <= 0.055f }
-                                    }
-                                }
-                            },
-                            onDragEnd = {
-                                activeStroke?.let { s ->
-                                    if (s.tool != AnnotTool.Eraser) annotStrokes = annotStrokes + s
-                                }
-                                activeStroke = null
-                            },
-                            onDragCancel = { activeStroke = null },
-                        )
-                    }
-                }
-                .pointerInput(actionSerializer, annotateMode, screenW, screenH, originX, originY, doubleTapMode, zoomScale, zoomOffset, boxSize) {
-                    if (!annotateMode) {
-                        awaitPointerEventScope {
-                            var stylusDownPos: Offset? = null
-                            var stylusSecondary = false
-                            while (true) {
-                                val ev = awaitPointerEvent(PointerEventPass.Initial)
-                                val c = ev.changes.firstOrNull { it.type == PointerType.Stylus || it.type == PointerType.Eraser }
-                                    ?: continue
-                                when (ev.type) {
-                                    PointerEventType.Exit -> {
-                                        stylusHoverPos = null
-                                        stylusDownPos = null
-                                    }
-                                    PointerEventType.Move -> {
-                                        if (!c.pressed) {
-                                            stylusHoverPos = c.position
-                                            val mapped = mapTapToRemotePoint(
-                                                tapX = c.position.x,
-                                                tapY = c.position.y,
-                                                boxW = boxSize.width.toFloat(),
-                                                boxH = boxSize.height.toFloat(),
-                                                screenW = screenW,
-                                                screenH = screenH,
-                                                originX = originX,
-                                                originY = originY,
-                                                zoomScale = zoomScale,
-                                                offsetX = zoomOffset.x,
-                                                offsetY = zoomOffset.y,
-                                            )
-                                            if (mapped != null) {
-                                                val nowMs = System.currentTimeMillis()
-                                                val prev = lastHoverMacPoint
-                                                if (DeliverableAnnotationModel.shouldSyncStylusHover(
-                                                        lastX = prev?.first,
-                                                        lastY = prev?.second,
-                                                        nextX = mapped.first,
-                                                        nextY = mapped.second,
-                                                        lastSentAtMs = lastHoverSentAtMs,
-                                                        nowMs = nowMs,
-                                                    )
-                                                ) {
-                                                    if (prev != null) {
-                                                        actionSerializer.addMoveDelta(
-                                                            (mapped.first - prev.first).toFloat(),
-                                                            (mapped.second - prev.second).toFloat(),
-                                                        )
-                                                    } else {
-                                                        // First hover sample: anchor point cleanly so subsequent deltas are exact.
-                                                        postAction {
-                                                            client.move(sessionId, 0, 0, originX, originY, screenW, screenH)
-                                                        }
-                                                    }
-                                                    lastHoverMacPoint = mapped
-                                                    lastHoverSentAtMs = nowMs
-                                                }
-                                            }
-                                        }
-                                    }
-                                    PointerEventType.Press -> {
-                                        stylusHoverPos = c.position
-                                        stylusDownPos = c.position
-                                        stylusSecondary = ev.buttons.isSecondaryPressed || nextStylusClickRight
-                                        c.consume()
-                                    }
-                                    PointerEventType.Release -> {
-                                        val downAt = stylusDownPos
-                                        stylusDownPos = null
-                                        if (downAt != null && (c.position - downAt).getDistance() <= 14.dp.toPx()) {
-                                            val mapped = mapTapToRemotePoint(
-                                                tapX = c.position.x,
-                                                tapY = c.position.y,
-                                                boxW = boxSize.width.toFloat(),
-                                                boxH = boxSize.height.toFloat(),
-                                                screenW = screenW,
-                                                screenH = screenH,
-                                                originX = originX,
-                                                originY = originY,
-                                                zoomScale = zoomScale,
-                                                offsetX = zoomOffset.x,
-                                                offsetY = zoomOffset.y,
-                                            )
-                                            if (mapped != null) {
-                                                val doRightClick = stylusSecondary
-                                                if (doRightClick && nextStylusClickRight) {
-                                                    nextStylusClickRight = false
-                                                }
-                                                lastHoverMacPoint = mapped
-                                                tapRipple = c.position to doRightClick
-                                                haptics?.tick()
-                                                scope.launch {
-                                                    delay(360)
-                                                    tapRipple = null
-                                                }
-                                                if (doRightClick) {
-                                                    postAction("笔尖右键点击") {
-                                                        client.tap(sessionId, mapped.first, mapped.second, doubleTap = false, rightClick = true)
-                                                    }
-                                                } else {
-                                                    postAction {
-                                                        client.tap(sessionId, mapped.first, mapped.second, doubleTap = doubleTapMode, rightClick = false)
-                                                    }
-                                                }
-                                            }
-                                            c.consume()
-                                        }
-                                    }
-                                    else -> Unit
-                                }
-                            }
+                    haptics?.confirm()
+                    val displayAction = if (showDisplayControls) matchVoiceDisplayCommand(cmd) else null
+                    if (displayAction != null) {
+                        onHostDisplayAction(displayAction)
+                    } else {
+                        postAction(if (currentMode == "dry-run") "已交给电脑（演练，不会真的操作）：$cmd" else "已交给电脑：$cmd") {
+                            client.runTask(sessionId, cmd, currentMode)
+                            refreshStatus()
                         }
                     }
                 }
-                .pointerInput(actionSerializer, annotateMode, touchpadMode, screenW, screenH, originX, originY, doubleTapMode) {
-                    if (!annotateMode && !touchpadMode) {
-                        detectTapGestures(
-                            onTap = { pos ->
-                                val mapped = mapTapToRemotePoint(
-                                    tapX = pos.x,
-                                    tapY = pos.y,
-                                    boxW = boxSize.width.toFloat(),
-                                    boxH = boxSize.height.toFloat(),
-                                    screenW = screenW,
-                                    screenH = screenH,
-                                    originX = originX,
-                                    originY = originY,
-                                    zoomScale = zoomScale,
-                                    offsetX = zoomOffset.x,
-                                    offsetY = zoomOffset.y,
-                                ) ?: return@detectTapGestures
-                                tapRipple = pos to false
-                                scope.launch {
-                                    delay(360)
-                                    tapRipple = null
+                .onFailure { err ->
+                    voiceTranscribing = false
+                    haptics?.reject()
+                    onToast(TextLocalization.localizeThrowable(err, "没听清，请再说一次"))
+                }
+        }
+    }
+    val startVoiceCapture: () -> Unit = {
+        runCatching {
+            voiceRecorder.start { autoWav ->
+                voiceRecording = false
+                dispatchVoiceWav(autoWav)
+            }
+            voiceRecording = true
+            haptics?.click()
+        }.onFailure { err ->
+            voiceRecording = false
+            haptics?.reject()
+            onToast(TextLocalization.localizeThrowable(err, "麦克风打不开"))
+        }
+    }
+    val audioPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startVoiceCapture() else onToast("允许使用麦克风后才能说话操作电脑")
+    }
+
+    fun toggleVoice() {
+        if (voiceTranscribing) return
+        if (voiceRecording) {
+            haptics?.click()
+            voiceRecording = false
+            scope.launch {
+                val wav = withContext(Dispatchers.IO) { voiceRecorder.stopAndBuildWav() }
+                if (wav == null) onToast("说得太短了，请再说一次") else dispatchVoiceWav(wav)
+            }
+        } else {
+            focusManager.clearFocus()
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (granted) startVoiceCapture() else audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun cancelVoice() {
+        haptics?.reject()
+        voiceRecorder.cancel()
+        voiceRecording = false
+    }
+
+    BackHandler(enabled = panel != null || touchpadMode) {
+        if (panel != null) panel = null else touchpadMode = false
+    }
+
+    val voiceBusy = voiceRecording || voiceTranscribing
+    val shownPanel = when {
+        voiceBusy -> ScreenPanel.Ask
+        panel != null -> panel
+        side -> null
+        else -> ScreenPanel.Ask
+    }
+    val currentDisplay = displays.firstOrNull { it.displayId == selectedDisplayId }
+
+    Stage {
+        val p = LocalPalette.current
+        val tools: @Composable (Modifier) -> Unit = { each ->
+            val tight = side && layout.isCompactHeight
+            if (side) {
+                ScreenTool(Icons.wand, "让 AI 做", each, tight, active = panel == ScreenPanel.Ask) { panel = if (panel == ScreenPanel.Ask) null else ScreenPanel.Ask }
+            }
+            ScreenTool(Icons.pen, "圈给 AI", each, tight) { openAnnotator() }
+            ScreenTool(Icons.touchpad, "触控板", each, tight, active = touchpadMode) {
+                touchpadMode = !touchpadMode
+                if (touchpadMode) resetZoom()
+            }
+            ScreenTool(Icons.keyboard, "键盘", each, tight, active = panel == ScreenPanel.Keys) { panel = if (panel == ScreenPanel.Keys) null else ScreenPanel.Keys }
+            ScreenTool(Icons.scrollUp, "上滚", each, tight) {
+                val (sx, sy) = scrollTargetPoint()
+                postAction { client.scroll(sessionId, sx, sy, 4) }
+            }
+            ScreenTool(Icons.scrollDown, "下滚", each, tight) {
+                val (sx, sy) = scrollTargetPoint()
+                postAction { client.scroll(sessionId, sx, sy, -4) }
+            }
+            ScreenTool(Icons.moreH, "更多", each, tight) { sheet = ScreenSheet.More }
+        }
+
+        StageLayout(
+            side = side,
+            modifier = Modifier.safeDrawingPadding(),
+            top = {
+                Column {
+                    Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = if (side) 0.dp else 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconBtn(Icons.back, "返回", onClose, size = 48.dp)
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .clip(Radius.small)
+                                .clickable(enabled = displays.size > 1) { haptics?.tick(); sheet = ScreenSheet.Displays }
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(currentDisplay?.label ?: "电脑屏幕", style = MaterialTheme.typography.titleMedium, color = p.text, maxLines = 1)
+                                if (displays.size > 1) {
+                                    Spacer(Modifier.width(3.dp))
+                                    Icon(Icons.expand, "换一块屏幕", tint = p.muted, modifier = Modifier.size(17.dp))
                                 }
-                                postAction {
-                                    client.tap(sessionId, mapped.first, mapped.second, doubleTap = doubleTapMode, rightClick = false)
-                                }
-                            },
-                            onLongPress = { pos ->
-                                val mapped = mapTapToRemotePoint(
-                                    tapX = pos.x,
-                                    tapY = pos.y,
-                                    boxW = boxSize.width.toFloat(),
-                                    boxH = boxSize.height.toFloat(),
-                                    screenW = screenW,
-                                    screenH = screenH,
-                                    originX = originX,
-                                    originY = originY,
-                                    zoomScale = zoomScale,
-                                    offsetX = zoomOffset.x,
-                                    offsetY = zoomOffset.y,
-                                ) ?: return@detectTapGestures
-                                tapRipple = pos to true
-                                scope.launch {
-                                    delay(360)
-                                    tapRipple = null
-                                }
-                                postAction("右键点击") {
-                                    client.tap(sessionId, mapped.first, mapped.second, doubleTap = false, rightClick = true)
-                                }
-                            },
-                        )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                val broken = error != null && !paused
+                                Dot(if (broken) p.danger else if (paused || sleeping || frameBitmap == null) p.muted else p.mint, size = 6)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    when {
+                                        paused -> "已暂停"
+                                        broken -> "画面断了，正在重试"
+                                        sleeping -> "电脑屏幕休眠了"
+                                        idleZeroBw -> "画面没有变化 · ${screenQuality.label}"
+                                        latencyMs > 0 -> "${screenQuality.label} · $latencyMs 毫秒"
+                                        else -> "正在连接"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = p.muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (activeTasks.isEmpty() && currentMode == "drive") {
+                            IconBtn(Icons.halt, "让 AI 立刻停手", ::stopTasks, tint = p.danger, size = 46.dp)
+                        }
+                        IconBtn(if (paused) Icons.play else Icons.pause, if (paused) "继续看" else "暂停画面", { paused = !paused }, size = 46.dp)
+                    }
+                    activeTasks.firstOrNull()?.let { task ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).clip(Radius.medium).background(p.card).padding(start = 12.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            WaterRipple(width = 30.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(task.text.ifBlank { "AI 正在操作电脑" }, style = MaterialTheme.typography.bodyMedium, color = p.text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            TextAction("停下", ::stopTasks, color = p.danger, icon = Icons.halt)
+                        }
                     }
                 }
-                .pointerInput(annotateMode, touchpadMode) {
-                    if (!annotateMode && !touchpadMode) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val next = (zoomScale * zoom).coerceIn(1f, 4f)
-                            val rawOffset = zoomOffset + pan
-                            val (clampedX, clampedY) = clampZoomOffset(
-                                offsetX = rawOffset.x,
-                                offsetY = rawOffset.y,
-                                boxW = boxSize.width.toFloat(),
-                                boxH = boxSize.height.toFloat(),
-                                zoomScale = next,
+            },
+            rail = {
+                if (side) {
+                    Column(
+                        Modifier.width(76.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(horizontal = 5.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                    ) { tools(Modifier.fillMaxWidth()) }
+                }
+            },
+            bottom = {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (!side) Row(Modifier.widthIn(max = 620.dp).fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) { tools(Modifier.weight(1f)) }
+                    when (shownPanel) {
+                        ScreenPanel.Ask -> AskPanel(
+                            text = askText,
+                            onText = { askText = it },
+                            mode = currentMode,
+                            recording = voiceRecording,
+                            transcribing = voiceTranscribing,
+                            seconds = voiceSec,
+                            canSpeak = onTranscribeVoice != null,
+                            onMode = { sheet = ScreenSheet.Mode },
+                            onVoice = ::toggleVoice,
+                            onCancelVoice = ::cancelVoice,
+                            onSend = {
+                                runTask(askText)
+                                askText = ""
+                                focusManager.clearFocus()
+                                if (side) panel = null
+                            },
+                        )
+                        ScreenPanel.Keys -> KeysPanel(
+                            text = typeText,
+                            onText = { typeText = it },
+                            onKey = { label, combo -> postAction("已按$label") { client.key(sessionId, combo) } },
+                            onType = { submit ->
+                                val t = typeText
+                                typeText = ""
+                                postAction(if (submit) "已输入并回车" else "已输入") { client.typeText(sessionId, t, submit = submit) }
+                            },
+                        )
+                        null -> Unit
+                    }
+                }
+            },
+        ) {
+            val picture: @Composable (Modifier) -> Unit = { mod ->
+                Box(
+                    mod
+                        .clipToBounds()
+                        .onSizeChanged { newSize ->
+                            boxSize = newSize
+                            val (cx, cy) = clampZoomOffset(
+                                offsetX = zoomOffset.x,
+                                offsetY = zoomOffset.y,
+                                boxW = newSize.width.toFloat(),
+                                boxH = newSize.height.toFloat(),
+                                zoomScale = zoomScale,
                                 screenW = screenW,
                                 screenH = screenH,
                             )
-                            zoomScale = next
-                            zoomOffset = Offset(clampedX, clampedY)
+                            zoomOffset = Offset(cx, cy)
                         }
-                    }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            val bmp = frameBitmap
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp,
-                    contentDescription = "电脑副屏",
-                    contentScale = ContentScale.Fit,
-                    filterQuality = FilterQuality.High,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer(
-                            scaleX = zoomScale,
-                            scaleY = zoomScale,
-                            translationX = zoomOffset.x,
-                            translationY = zoomOffset.y,
-                        ),
-                )
-            } else {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (error == null) CircularProgressIndicator(Modifier.size(26.dp), color = p.accent, strokeWidth = 2.dp)
-                    Text(
-                        error ?: if (sleeping) "电脑屏幕处于休眠状态" else "正在连接电脑副屏…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (error != null) p.danger else Color.White.copy(alpha = 0.7f),
-                        modifier = Modifier.padding(horizontal = 24.dp),
-                    )
-                    if (error != null) {
-                        ScreenPill("重试", p.accent, PillBg) {
-                            error = null
-                            lastHash = null
-                            scope.launch { refreshStatus() }
-                        }
-                    }
-                }
-            }
-
-            // Visual tap ripple feedback
-            tapRipple?.let { (pos, isRight) ->
-                Canvas(Modifier.fillMaxSize()) {
-                    drawCircle(
-                        color = if (isRight) p.amber.copy(alpha = 0.55f) else p.accent.copy(alpha = 0.55f),
-                        radius = 22f,
-                        center = pos,
-                    )
-                }
-            }
-
-            // Stylus real-cursor hover reticle (hidden for finger touch and when pen leaves screen)
-            if (!annotateMode) {
-                stylusHoverPos?.let { hp ->
-                    Canvas(Modifier.fillMaxSize()) {
-                        drawStylusReticle(
-                            pos = hp,
-                            isEraser = false,
-                            accentColor = if (nextStylusClickRight) p.amber else p.accent,
-                        )
-                    }
-                }
-                if (nextStylusClickRight) {
-                    Text(
-                        "右键待触发 · 笔尖轻点或双击取消",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF1A1606),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 10.dp)
-                            .clip(CircleShape)
-                            .background(p.amber)
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                    )
-                }
-            }
-
-            // Live circle / arrow / freehand annotation overlay
-            if (annotateMode && bmp != null) {
-                val allStrokes = activeStroke?.let { annotStrokes + it } ?: annotStrokes
-                Canvas(Modifier.fillMaxSize()) {
-                    val rect = computeFittedRect(size.width, size.height, bmp.width, bmp.height) ?: return@Canvas
-                    val strokeW = (min(rect.width(), rect.height()) * 0.011f).coerceIn(5f, 12f)
-                    for (s in allStrokes) {
-                        if (s.points.size < 2) continue
-                        val color = Color(s.colorArgb)
-                        val pts = s.points.map { Offset(rect.left + it.x * rect.width(), rect.top + it.y * rect.height()) }
-                        when (s.tool) {
-                            AnnotTool.Oval -> {
-                                val a = pts.first()
-                                val b = pts.last()
-                                val left = min(a.x, b.x)
-                                val top = min(a.y, b.y)
-                                val w = max(12f, kotlin.math.abs(b.x - a.x))
-                                val h = max(12f, kotlin.math.abs(b.y - a.y))
-                                drawOval(
-                                    color = color.copy(alpha = 0.12f),
-                                    topLeft = Offset(left, top),
-                                    size = Size(w, h),
-                                )
-                                drawOval(
-                                    color = color,
-                                    topLeft = Offset(left, top),
-                                    size = Size(w, h),
-                                    style = Stroke(width = strokeW, cap = StrokeCap.Round),
-                                )
-                            }
-                            AnnotTool.Arrow -> {
-                                val a = pts.first()
-                                val b = pts.last()
-                                drawLine(color, a, b, strokeWidth = strokeW, cap = StrokeCap.Round)
-                                val angle = atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())
-                                val headLen = (strokeW * 4.2f).coerceIn(20f, 44f)
-                                val spread = Math.toRadians(28.0)
-                                val p1 = Offset(
-                                    (b.x - headLen * cos(angle - spread)).toFloat(),
-                                    (b.y - headLen * sin(angle - spread)).toFloat(),
-                                )
-                                val p2 = Offset(
-                                    (b.x - headLen * cos(angle + spread)).toFloat(),
-                                    (b.y - headLen * sin(angle + spread)).toFloat(),
-                                )
-                                drawLine(color, b, p1, strokeWidth = strokeW, cap = StrokeCap.Round)
-                                drawLine(color, b, p2, strokeWidth = strokeW, cap = StrokeCap.Round)
-                            }
-                            AnnotTool.Freehand -> {
-                                val path = Path().apply {
-                                    moveTo(pts.first().x, pts.first().y)
-                                    for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
+                        .pointerInput(actionSerializer, screenW, screenH, originX, originY, doubleTapMode, zoomScale, zoomOffset, boxSize) {
+                            run {
+                                awaitPointerEventScope {
+                                    var stylusDownPos: Offset? = null
+                                    var stylusSecondary = false
+                                    while (true) {
+                                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                        val c = ev.changes.firstOrNull { it.type == PointerType.Stylus || it.type == PointerType.Eraser }
+                                            ?: continue
+                                        when (ev.type) {
+                                            PointerEventType.Exit -> {
+                                                stylusHoverPos = null
+                                                stylusDownPos = null
+                                            }
+                                            PointerEventType.Move -> {
+                                                if (!c.pressed) {
+                                                    stylusHoverPos = c.position
+                                                    val mapped = mapTapToRemotePoint(
+                                                        tapX = c.position.x,
+                                                        tapY = c.position.y,
+                                                        boxW = boxSize.width.toFloat(),
+                                                        boxH = boxSize.height.toFloat(),
+                                                        screenW = screenW,
+                                                        screenH = screenH,
+                                                        originX = originX,
+                                                        originY = originY,
+                                                        zoomScale = zoomScale,
+                                                        offsetX = zoomOffset.x,
+                                                        offsetY = zoomOffset.y,
+                                                    )
+                                                    if (mapped != null) {
+                                                        val nowMs = System.currentTimeMillis()
+                                                        val prev = lastHoverMacPoint
+                                                        if (DeliverableAnnotationModel.shouldSyncStylusHover(
+                                                                lastX = prev?.first,
+                                                                lastY = prev?.second,
+                                                                nextX = mapped.first,
+                                                                nextY = mapped.second,
+                                                                lastSentAtMs = lastHoverSentAtMs,
+                                                                nowMs = nowMs,
+                                                            )
+                                                        ) {
+                                                            if (prev != null) {
+                                                                actionSerializer.addMoveDelta(
+                                                                    (mapped.first - prev.first).toFloat(),
+                                                                    (mapped.second - prev.second).toFloat(),
+                                                                )
+                                                            } else {
+                                                                // First hover sample: anchor point cleanly so subsequent deltas are exact.
+                                                                postAction {
+                                                                    client.move(sessionId, 0, 0, originX, originY, screenW, screenH)
+                                                                }
+                                                            }
+                                                            lastHoverMacPoint = mapped
+                                                            lastHoverSentAtMs = nowMs
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            PointerEventType.Press -> {
+                                                stylusHoverPos = c.position
+                                                stylusDownPos = c.position
+                                                stylusSecondary = ev.buttons.isSecondaryPressed || nextStylusClickRight
+                                                c.consume()
+                                            }
+                                            PointerEventType.Release -> {
+                                                val downAt = stylusDownPos
+                                                stylusDownPos = null
+                                                if (downAt != null && (c.position - downAt).getDistance() <= 14.dp.toPx()) {
+                                                    val mapped = mapTapToRemotePoint(
+                                                        tapX = c.position.x,
+                                                        tapY = c.position.y,
+                                                        boxW = boxSize.width.toFloat(),
+                                                        boxH = boxSize.height.toFloat(),
+                                                        screenW = screenW,
+                                                        screenH = screenH,
+                                                        originX = originX,
+                                                        originY = originY,
+                                                        zoomScale = zoomScale,
+                                                        offsetX = zoomOffset.x,
+                                                        offsetY = zoomOffset.y,
+                                                    )
+                                                    if (mapped != null) {
+                                                        val doRightClick = stylusSecondary
+                                                        if (doRightClick && nextStylusClickRight) {
+                                                            nextStylusClickRight = false
+                                                        }
+                                                        lastHoverMacPoint = mapped
+                                                        tapRipple = c.position to doRightClick
+                                                        haptics?.tick()
+                                                        scope.launch {
+                                                            delay(360)
+                                                            tapRipple = null
+                                                        }
+                                                        if (doRightClick) {
+                                                            postAction("右键") {
+                                                                client.tap(sessionId, mapped.first, mapped.second, doubleTap = false, rightClick = true)
+                                                            }
+                                                        } else {
+                                                            postAction {
+                                                                client.tap(sessionId, mapped.first, mapped.second, doubleTap = doubleTapMode, rightClick = false)
+                                                            }
+                                                        }
+                                                    }
+                                                    c.consume()
+                                                }
+                                            }
+                                            else -> Unit
+                                        }
+                                    }
                                 }
-                                drawPath(
-                                    path = path,
-                                    color = color,
-                                    style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            }
+                        }
+                        .pointerInput(actionSerializer, touchpadMode, screenW, screenH, originX, originY, doubleTapMode) {
+                            if (!touchpadMode) {
+                                detectTapGestures(
+                                    onTap = { pos ->
+                                        val mapped = mapTapToRemotePoint(
+                                            tapX = pos.x,
+                                            tapY = pos.y,
+                                            boxW = boxSize.width.toFloat(),
+                                            boxH = boxSize.height.toFloat(),
+                                            screenW = screenW,
+                                            screenH = screenH,
+                                            originX = originX,
+                                            originY = originY,
+                                            zoomScale = zoomScale,
+                                            offsetX = zoomOffset.x,
+                                            offsetY = zoomOffset.y,
+                                        ) ?: return@detectTapGestures
+                                        tapRipple = pos to false
+                                        scope.launch {
+                                            delay(360)
+                                            tapRipple = null
+                                        }
+                                        postAction {
+                                            client.tap(sessionId, mapped.first, mapped.second, doubleTap = doubleTapMode, rightClick = false)
+                                        }
+                                    },
+                                    onLongPress = { pos ->
+                                        val mapped = mapTapToRemotePoint(
+                                            tapX = pos.x,
+                                            tapY = pos.y,
+                                            boxW = boxSize.width.toFloat(),
+                                            boxH = boxSize.height.toFloat(),
+                                            screenW = screenW,
+                                            screenH = screenH,
+                                            originX = originX,
+                                            originY = originY,
+                                            zoomScale = zoomScale,
+                                            offsetX = zoomOffset.x,
+                                            offsetY = zoomOffset.y,
+                                        ) ?: return@detectTapGestures
+                                        tapRipple = pos to true
+                                        scope.launch {
+                                            delay(360)
+                                            tapRipple = null
+                                        }
+                                        postAction("右键") {
+                                            client.tap(sessionId, mapped.first, mapped.second, doubleTap = false, rightClick = true)
+                                        }
+                                    },
                                 )
                             }
-                            AnnotTool.Eraser -> Unit
                         }
-                    }
-                }
-                if (allStrokes.isEmpty()) {
-                    Text(
-                        "直接在画面上拖动画红圈或箭头",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 12.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xBB000000))
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                    )
-                }
-            }
-
-            if (zoomScale > 1.05f) {
-                ScreenPill(
-                    text = "重置缩放",
-                    color = Color.White,
-                    bg = Color(0xAA000000),
-                    modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),
-                    onClick = { zoomScale = 1f; zoomOffset = Offset.Zero },
-                )
-            }
-        }
-
-        // Collapsible trackpad area (super accurate cursor control on bar phones)
-        AnimatedVisibility(touchpadMode) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(PadBg)
-                    .border(1.dp, BorderCol)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(132.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF19202D))
-                        .border(1.dp, BorderCol, RoundedCornerShape(14.dp))
-                        .pointerInput(actionSerializer) {
-                            detectTapGestures(
-                                onTap = { postAction { client.clickCurrent(sessionId, rightClick = false, doubleTap = false) } },
-                                onDoubleTap = { postAction { client.clickCurrent(sessionId, rightClick = false, doubleTap = true) } },
-                                onLongPress = { postAction("右键") { client.clickCurrent(sessionId, rightClick = true, doubleTap = false) } },
-                            )
-                        }
-                        .pointerInput(actionSerializer) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                actionSerializer.addMoveDelta(dragAmount.x * 2.2f, dragAmount.y * 2.2f)
+                        .pointerInput(touchpadMode) {
+                            if (!touchpadMode) {
+                                detectTransformGestures { focus, pan, zoom, _ ->
+                                    val next = (zoomScale * zoom).coerceIn(1f, 4f)
+                                    val w = boxSize.width.toFloat()
+                                    val h = boxSize.height.toFloat()
+                                    val (x, y) = zoomAroundFocus(zoomOffset.x, zoomOffset.y, zoomScale, next, focus.x, focus.y, w, h, pan.x, pan.y)
+                                    val (cx, cy) = clampZoomOffset(x, y, w, h, next, screenW, screenH)
+                                    zoomScale = next
+                                    zoomOffset = Offset(cx, cy)
+                                }
                             }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        "单指滑动移动鼠标 · 轻点左键 · 长按右键",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.35f),
-                    )
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ScreenActionBtn("左键", Modifier.weight(1f)) {
-                        postAction { client.clickCurrent(sessionId, rightClick = false, doubleTap = false) }
-                    }
-                    ScreenActionBtn("双击", Modifier.weight(1f)) {
-                        postAction { client.clickCurrent(sessionId, rightClick = false, doubleTap = true) }
-                    }
-                    ScreenActionBtn("右键", Modifier.weight(1f)) {
-                        postAction("右键") { client.clickCurrent(sessionId, rightClick = true, doubleTap = false) }
-                    }
-                }
-            }
-        }
-
-        // Collapsible shortcut keys strip
-        AnimatedVisibility(showKeysBar) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(BarBg)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf(
-                    "回车" to "return",
-                    "Esc" to "escape",
-                    "退格" to "delete",
-                    "Tab" to "tab",
-                    "复制" to "cmd+c",
-                    "粘贴" to "cmd+v",
-                    "撤销" to "cmd+z",
-                    "关闭窗" to "cmd+w",
-                    "空格" to "space",
-                ).forEach { (label, combo) ->
-                    ScreenPill(label, Color.White, PillBg) {
-                        postAction("已发送 $label") { client.key(sessionId, combo) }
-                    }
-                }
-            }
-        }
-
-        // Bottom action area: either Circle-to-Ask composer or normal remote control strip
-        if (annotateMode) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(BarBg)
-                    .border(1.dp, BorderCol)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    listOf(
-                        "修一下红圈这里",
-                        "解释红圈里的报错",
-                        "优化红圈这里的排版",
-                        "帮我处理红圈位置",
-                    ).forEach { preset ->
-                        ScreenPill(preset, Color.White.copy(alpha = 0.9f), PillBg) {
-                            annotPrompt = preset
+                    val bmp = frameBitmap
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = "电脑屏幕",
+                            contentScale = ContentScale.Fit,
+                            filterQuality = FilterQuality.High,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = zoomScale,
+                                    scaleY = zoomScale,
+                                    translationX = zoomOffset.x,
+                                    translationY = zoomOffset.y,
+                                ),
+                        )
+                    } else if (error != null) {
+                        StageMessage(error.orEmpty(), failed = true, action = "再试一次") {
+                            error = null
+                            lastHash = null
+                            scope.launch { refreshStatus() }
                         }
+                    } else if (sleeping) {
+                        StageMessage("电脑屏幕休眠了", action = if (showDisplayControls) "叫醒屏幕" else null) { onHostDisplayAction(HostDisplayAction.Wake) }
+                    } else {
+                        StageMessage("正在连接电脑屏幕", busy = true)
                     }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(PillBg)
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                    ) {
-                        if (annotPrompt.isEmpty()) {
-                            Text(
-                                "告诉 AI 红圈里要改什么（可留空直接发）",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.4f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+
+                    // Where the finger or pen just clicked, and where the pen is hovering.
+                    Canvas(Modifier.fillMaxSize()) {
+                        tapRipple?.let { (pos, isRight) ->
+                            drawCircle(color = (if (isRight) p.amber else p.accent).copy(alpha = 0.55f), radius = 9.dp.toPx(), center = pos)
                         }
-                        BasicTextField(
-                            value = annotPrompt,
-                            onValueChange = { annotPrompt = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
-                            cursorBrush = SolidColor(p.accent),
-                            modifier = Modifier.fillMaxWidth(),
+                        stylusHoverPos?.let { hp -> drawStylusReticle(pos = hp, isEraser = false, accentColor = if (nextStylusClickRight) p.amber else p.accent) }
+                    }
+                    if (nextStylusClickRight) {
+                        Text(
+                            "下一次点按是右键，双击笔杆取消",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.amber,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp).clip(CircleShape).background(p.amberSoft).padding(horizontal = 14.dp, vertical = 6.dp),
                         )
                     }
-                    ScreenPill(
-                        text = "填入聊天",
-                        color = p.accent,
-                        bg = p.accent.copy(alpha = 0.16f),
-                        onClick = { exportAndDispatchAnnotated(directSend = false) },
-                    )
-                    ScreenPill(
-                        text = if (exportingAnnot) "合成中…" else "直接发AI",
-                        color = Color.White,
-                        bg = Color(0xFFE53935),
-                        onClick = { exportAndDispatchAnnotated(directSend = true) },
-                    )
-                }
-            }
-        } else {
-            // Bottom primary action strip
-            val dispatchVoiceWav: (ByteArray) -> Unit = { wav ->
-                val transcriber = onTranscribeVoice
-                if (transcriber == null) {
-                    onToast("当前版本未连接语音转写服务")
-                } else {
-                    voiceTranscribing = true
-                    scope.launch {
-                        runCatching { transcriber(wav) }
-                            .onSuccess { rawText ->
-                                val cmd = rawText.trim()
-                                voiceTranscribing = false
-                                if (cmd.isEmpty()) {
-                                    haptics?.reject()
-                                    onToast("未识别到语音内容，请再试一次")
-                                } else {
-                                    val displayAction = if (showDisplayControls) matchVoiceDisplayCommand(cmd) else null
-                                    if (displayAction != null) {
-                                        lastVoiceCmd = cmd
-                                        haptics?.confirm()
-                                        onHostDisplayAction(displayAction)
-                                    } else {
-                                        lastVoiceCmd = cmd
-                                        haptics?.confirm()
-                                        val voiceToast = if (currentMode == "dry-run") {
-                                            "已语音下发（演练模式，真操控需在电脑开启实操）：$cmd"
-                                        } else {
-                                            "已语音下发：$cmd"
-                                        }
-                                        postAction(voiceToast) {
-                                            client.runTask(sessionId, cmd, currentMode)
-                                            refreshStatus()
-                                        }
-                                    }
-                                }
-                            }
-                            .onFailure { err ->
-                                voiceTranscribing = false
-                                haptics?.reject()
-                                onToast(com.bslab.dshmuscle.data.TextLocalization.localizeThrowable(err, "语音识别失败"))
-                            }
+                    if (zoomScale > 1.05f) {
+                        SoftButton("还原大小", ::resetZoom, Modifier.align(Alignment.TopEnd).padding(10.dp), icon = Icons.fit, height = 38.dp)
                     }
                 }
             }
-            val startVoiceCapture: () -> Unit = {
-                runCatching {
-                    voiceRecorder.start { autoWav ->
-                        voiceRecording = false
-                        dispatchVoiceWav(autoWav)
+            val trackpad: @Composable (Modifier) -> Unit = { mod ->
+                Trackpad(
+                    key = actionSerializer,
+                    modifier = mod,
+                    onMove = { dx, dy -> actionSerializer.addMoveDelta(dx * 2.2f, dy * 2.2f) },
+                    onClick = { postAction { client.clickCurrent(sessionId, rightClick = false, doubleTap = false) } },
+                    onDoubleClick = { postAction { client.clickCurrent(sessionId, rightClick = false, doubleTap = true) } },
+                    onRightClick = { postAction("右键") { client.clickCurrent(sessionId, rightClick = true, doubleTap = false) } },
+                )
+            }
+            if (!touchpadMode) {
+                picture(Modifier.fillMaxSize())
+                if (!side && frameBitmap != null && zoomScale <= 1.05f) {
+                    Text(
+                        "点画面就是点电脑，长按是右键，双指可以放大",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.muted,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(start = 20.dp, end = 20.dp, bottom = 10.dp),
+                    )
+                }
+            } else if (side) {
+                // A phone held sideways has room beside a 16:10 picture; use it instead of covering the picture.
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val spare = maxWidth - maxHeight * (screenW.toFloat() / screenH.coerceAtLeast(1))
+                    val padWidth = if (spare > 220.dp) minOf(spare, 340.dp) else 240.dp
+                    Row(Modifier.fillMaxSize()) {
+                        picture(Modifier.weight(1f).fillMaxHeight())
+                        trackpad(Modifier.width(padWidth).fillMaxHeight().padding(start = 8.dp, bottom = 6.dp))
                     }
-                    voiceRecording = true
-                    haptics?.click()
-                }.onFailure { err ->
-                    voiceRecording = false
-                    haptics?.reject()
-                    onToast(com.bslab.dshmuscle.data.TextLocalization.localizeThrowable(err, "无法启动麦克风"))
+                }
+            } else {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val pictureHeight = minOf(maxWidth * (screenH.toFloat() / screenW.coerceAtLeast(1)), maxHeight * 0.56f)
+                    Column(Modifier.fillMaxSize()) {
+                        picture(Modifier.fillMaxWidth().height(pictureHeight))
+                        trackpad(Modifier.weight(1f).fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp))
+                    }
                 }
             }
-            val audioPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-                if (granted) startVoiceCapture() else onToast("需要麦克风权限才能语音操控电脑")
-            }
+        }
 
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(BarBg)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (onTranscribeVoice != null) {
-                    ScreenPill(
-                        text = when {
-                            voiceRecording -> "停止并执行 ${voiceSec}s"
-                            voiceTranscribing -> "识别中…"
-                            else -> "语音控电脑"
-                        },
-                        color = Color.White,
-                        bg = when {
-                            voiceRecording -> Color(0xFFE53935)
-                            voiceTranscribing -> p.accent.copy(alpha = 0.55f)
-                            else -> p.mint.copy(alpha = 0.85f)
-                        },
-                        onClick = {
-                            if (voiceTranscribing) return@ScreenPill
-                            if (voiceRecording) {
-                                haptics?.click()
-                                voiceRecording = false
-                                scope.launch {
-                                    val wav = withContext(Dispatchers.IO) { voiceRecorder.stopAndBuildWav() }
-                                    if (wav == null) {
-                                        onToast("说话时间太短，请重试")
-                                    } else {
-                                        dispatchVoiceWav(wav)
-                                    }
-                                }
-                            } else {
-                                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                                if (granted) startVoiceCapture() else audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        },
-                    )
-                }
-                if (showDisplayControls) {
-                    ScreenPill(
-                        text = "息屏",
-                        color = Color.White.copy(alpha = 0.92f),
-                        bg = PillBg,
-                        onClick = { haptics?.click(); onHostDisplayAction(HostDisplayAction.Sleep) },
-                    )
-                    ScreenPill(
-                        text = "亮屏",
-                        color = p.mint,
-                        bg = p.mint.copy(alpha = 0.16f),
-                        onClick = { haptics?.click(); onHostDisplayAction(HostDisplayAction.Wake) },
-                    )
-                    ScreenPill(
-                        text = "锁屏",
-                        color = p.amber,
-                        bg = p.amber.copy(alpha = 0.16f),
-                        onClick = { haptics?.click(); onHostDisplayAction(HostDisplayAction.Lock) },
-                    )
-                }
-                ScreenPill(
-                    text = if (touchpadMode) "触控板" else "直触",
-                    color = if (touchpadMode) p.mint else p.accent,
-                    bg = (if (touchpadMode) p.mint else p.accent).copy(alpha = 0.16f),
-                    onClick = { touchpadMode = !touchpadMode },
-                )
-                if (!touchpadMode) {
-                    ScreenPill(
-                        text = if (doubleTapMode) "双击:开" else "单击",
-                        color = if (doubleTapMode) p.amber else Color.White.copy(alpha = 0.8f),
-                        bg = PillBg,
-                        onClick = { doubleTapMode = !doubleTapMode },
-                    )
-                }
-                ScreenPill("滚↑", Color.White, PillBg) {
-                    val (sx, sy) = scrollTargetPoint()
-                    postAction { client.scroll(sessionId, sx, sy, 4) }
-                }
-                ScreenPill("滚↓", Color.White, PillBg) {
-                    val (sx, sy) = scrollTargetPoint()
-                    postAction { client.scroll(sessionId, sx, sy, -4) }
-                }
-                ScreenPill("输入", Color.White, PillBg) { showTypeDialog = true }
-                ScreenPill(
-                    text = "快捷键",
-                    color = if (showKeysBar) p.accent else Color.White,
-                    bg = PillBg,
-                    onClick = { showKeysBar = !showKeysBar },
-                )
-                ScreenPill("窗口", Color.White, PillBg) {
-                    scope.launch {
-                        runCatching { client.listWindows(sessionId) }
-                            .onSuccess { windowsList = it }
-                            .onFailure { onToast(com.bslab.dshmuscle.data.TextLocalization.localizeThrowable(it, "读取窗口失败")) }
+        when (sheet) {
+            ScreenSheet.More -> ScreenMoreSheet(
+                quality = screenQuality,
+                onQuality = {
+                    screenQuality = it
+                    lastHash = null
+                    isSharp = false
+                },
+                display = currentDisplay,
+                displayCount = displays.size,
+                doubleTapMode = doubleTapMode,
+                onDoubleTapMode = { doubleTapMode = it },
+                showDisplayControls = showDisplayControls,
+                onDisplays = { sheet = ScreenSheet.Displays },
+                onWindows = ::loadWindows,
+                onScreenshot = { sheet = ScreenSheet.None; askWithScreenshot() },
+                onDisplayAction = onHostDisplayAction,
+                onDismiss = { sheet = ScreenSheet.None },
+            )
+            ScreenSheet.Mode -> Sheet({ sheet = ScreenSheet.None }, title = "AI 怎么操作电脑", subtitle = "只影响 AI 动手的时候；你自己点画面随时有效") {
+                Column(Modifier.padding(horizontal = 8.dp)) {
+                    ScreenModes.forEach { (mode, note) ->
+                        val open = mode in availableModes
+                        PickRow(
+                            title = freefallModeLabel(mode),
+                            subtitle = when {
+                                open -> note
+                                mode == "drive" && !driveConsent -> "$note，要先在电脑端 Freefall 的设置里打开 Allow Drive"
+                                else -> "$note，电脑上还没开放"
+                            },
+                            selected = mode == currentMode,
+                            enabled = open,
+                        ) {
+                            changeMode(mode)
+                            sheet = ScreenSheet.None
+                        }
                     }
                 }
-                ScreenPill("画圈问AI", Color.White, Color(0xFFE53935)) {
-                    enterAnnotateMode()
-                }
-                ScreenPill("截屏问AI", p.accent, p.accent.copy(alpha = 0.18f)) {
-                    val bytes = lastFrameBytes
-                    if (bytes == null || bytes.isEmpty()) {
-                        onToast("暂无画面可截取")
-                    } else {
-                        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                        onAskAiWithScreen(ImageAttachment("image/jpeg", b64, "mac-screen.jpg"))
-                    }
-                }
-                ScreenPill("AI操控", p.mint, p.mint.copy(alpha = 0.18f)) { showTaskDialog = true }
             }
+            ScreenSheet.Displays -> Sheet({ sheet = ScreenSheet.None }, title = "看哪块屏幕") {
+                Column(Modifier.padding(horizontal = 8.dp)) {
+                    displays.forEach { d ->
+                        PickRow(d.label, "${d.width} × ${d.height}", selected = d.displayId == selectedDisplayId, icon = Icons.screen) {
+                            showDisplay(d)
+                            sheet = ScreenSheet.None
+                        }
+                    }
+                }
+            }
+            ScreenSheet.Windows -> Sheet({ sheet = ScreenSheet.None }, title = "切到哪个窗口") {
+                Column(Modifier.padding(horizontal = 8.dp)) {
+                    val wins = windowsList
+                    when {
+                        wins == null -> Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            WaterRipple(width = 34.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Text("正在读取电脑上的窗口", style = MaterialTheme.typography.bodyMedium, color = p.text2)
+                        }
+                        wins.isEmpty() -> Text("电脑上没有打开的窗口", style = MaterialTheme.typography.bodyMedium, color = p.muted, modifier = Modifier.padding(16.dp))
+                        else -> wins.forEach { w ->
+                            PickRow(w.appName.ifBlank { w.title }, w.title.takeIf { it.isNotBlank() && it != w.appName }, selected = false, icon = Icons.window) {
+                                sheet = ScreenSheet.None
+                                postAction("已切到 ${w.appName.ifBlank { w.title }}") {
+                                    client.focusWindow(sessionId, w.pid, w.appName)
+                                    lastHash = null
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ScreenSheet.None -> Unit
         }
     }
 
-    // Type text to Mac dialog
-    if (showTypeDialog) {
-        var input by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showTypeDialog = false },
-            containerColor = BarBg,
-            title = { Text("输入文字到电脑", color = Color.White, style = MaterialTheme.typography.titleMedium) },
-            text = {
-                BasicTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.White),
-                    cursorBrush = SolidColor(p.accent),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(PillBg)
-                        .padding(12.dp),
-                )
+    annotBitmap?.let { bmp ->
+        DeliverableAnnotateOverlay(
+            bitmap = bmp,
+            target = DeliverableAnnotTarget(kind = DeliverableKind.Screen, displayName = currentDisplay?.label ?: "电脑屏幕"),
+            onClose = ::closeAnnotator,
+            onCloseAllToChat = {
+                closeAnnotator()
+                onClose()
             },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = {
-                        val t = input
-                        showTypeDialog = false
-                        if (t.isNotEmpty()) postAction("已输入到电脑") { client.typeText(sessionId, t, submit = false) }
-                    }) { Text("仅输入", color = p.accent) }
-                    TextButton(onClick = {
-                        val t = input
-                        showTypeDialog = false
-                        if (t.isNotEmpty()) postAction("已输入并回车") { client.typeText(sessionId, t, submit = true) }
-                    }) { Text("输入并回车", color = p.mint) }
-                }
-            },
-            dismissButton = { TextButton(onClick = { showTypeDialog = false }) { Text("取消", color = Color.White.copy(alpha = 0.6f)) } },
-        )
-    }
-
-    // Freefall AI task dialog
-    if (showTaskDialog) {
-        var taskText by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showTaskDialog = false },
-            containerColor = BarBg,
-            title = { Text("下达 Freefall 操控指令", color = Color.White, style = MaterialTheme.typography.titleMedium) },
-            text = {
-                BasicTextField(
-                    value = taskText,
-                    onValueChange = { taskText = it },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.White),
-                    cursorBrush = SolidColor(p.mint),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 64.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(PillBg)
-                        .padding(12.dp),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val t = taskText.trim()
-                    showTaskDialog = false
-                    if (t.isNotEmpty()) {
-                        postAction("已下发给 Freefall") {
-                            client.runTask(sessionId, t, currentMode)
-                            refreshStatus()
-                        }
-                    }
-                }) { Text("执行", color = p.mint) }
-            },
-            dismissButton = { TextButton(onClick = { showTaskDialog = false }) { Text("取消", color = Color.White.copy(alpha = 0.6f)) } },
-        )
-    }
-
-    // Mac window switcher dialog
-    windowsList?.let { wins ->
-        AlertDialog(
-            onDismissRequest = { windowsList = null },
-            containerColor = BarBg,
-            title = { Text("切换电脑窗口", color = Color.White, style = MaterialTheme.typography.titleMedium) },
-            text = {
-                if (wins.isEmpty()) {
-                    Text("未检测到可见窗口", color = Color.White.copy(alpha = 0.6f))
-                } else {
-                    LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(wins, key = { "${it.pid}-${it.title}" }) { w ->
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(PillBg)
-                                    .clickable {
-                                        windowsList = null
-                                        postAction("已切到 ${w.appName}") {
-                                            client.focusWindow(sessionId, w.pid, w.appName)
-                                            lastHash = null
-                                        }
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                            ) {
-                                Text(w.appName, style = MaterialTheme.typography.bodyMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (w.title.isNotBlank() && w.title != w.appName) {
-                                    Text(w.title, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { windowsList = null }) { Text("关闭", color = p.accent) } },
         )
     }
 }
 
 @Composable
-private fun ScreenPill(
-    text: String,
-    color: Color,
-    bg: Color,
-    modifier: Modifier = Modifier,
+private fun ScreenTool(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    modifier: Modifier,
+    tight: Boolean,
+    active: Boolean = false,
     onClick: () -> Unit,
 ) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelMedium,
-        color = color,
-        maxLines = 1,
-        softWrap = false,
-        modifier = modifier
-            .clip(CircleShape)
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+    val p = LocalPalette.current
+    Tool(
+        icon,
+        label,
+        modifier.semantics { selected = active },
+        tint = if (active) p.accent else p.text2,
+        iconTint = if (active) p.accent else p.text,
+        background = if (active) p.tint else Color.Transparent,
+        padding = if (tight) 4.dp else 7.dp,
+        onClick = onClick,
     )
 }
 
+/** The same box as in a chat, but what goes in here is done on the computer. */
 @Composable
-private fun ScreenActionBtn(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Box(
-        modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(PillBg)
-            .border(1.dp, BorderCol, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, style = MaterialTheme.typography.labelMedium, color = Color.White)
+private fun AskPanel(
+    text: String,
+    onText: (String) -> Unit,
+    mode: String,
+    recording: Boolean,
+    transcribing: Boolean,
+    seconds: Int,
+    canSpeak: Boolean,
+    onMode: () -> Unit,
+    onVoice: () -> Unit,
+    onCancelVoice: () -> Unit,
+    onSend: () -> Unit,
+) {
+    val p = LocalPalette.current
+    val haptics = LocalHaptics.current
+    val ready = text.isNotBlank() && !recording && !transcribing
+    PanelBox {
+        val style = MaterialTheme.typography.bodyLarge.copy(color = p.text, lineHeight = 23.fsp)
+        Row(Modifier.fillMaxWidth().heightIn(min = 34.dp).padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            when {
+                recording -> {
+                    Dot(p.danger, pulse = true, size = 9)
+                    Spacer(Modifier.width(11.dp))
+                    Text("正在听 $seconds 秒，说完点对勾", style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                transcribing -> {
+                    WaterRipple(width = 30.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("正在听懂你说的话", style = style, color = p.text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                else -> Box(Modifier.weight(1f)) {
+                    if (text.isEmpty()) Text("想让电脑做什么？", style = style, color = p.muted, maxLines = 1)
+                    BasicTextField(
+                        value = text,
+                        onValueChange = onText,
+                        maxLines = 3,
+                        textStyle = style,
+                        cursorBrush = SolidColor(p.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (recording) {
+                TextAction("取消", onCancelVoice, color = p.text2)
+            } else {
+                ComposerChip(
+                    if (mode == "background") "AI 后台操作" else "AI ${freefallModeLabel(mode)}",
+                    onMode,
+                    color = when (mode) {
+                        "drive" -> p.amber
+                        "dry-run" -> p.text2
+                        else -> p.text
+                    },
+                    chevron = true,
+                    label = "AI 操作方式：${freefallModeLabel(mode)}，点按更改",
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            if (canSpeak && !recording && !transcribing) IconBtn(Icons.mic, "说话", onVoice, tint = p.text2, size = 42.dp)
+            val live = ready || recording
+            Box(
+                Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(if (live) p.accent else p.tint)
+                    .clickable(enabled = live, role = Role.Button) { if (recording) onVoice() else { haptics?.click(); onSend() } }
+                    .semanticsLabel(if (recording) "说完了" else "交给电脑做"),
+                contentAlignment = Alignment.Center,
+            ) { Icon(if (recording) Icons.check else Icons.send, null, tint = if (live) p.onAccent else p.accent, modifier = Modifier.size(21.dp)) }
+        }
     }
 }
 
-private fun computeFittedRect(boxW: Float, boxH: Float, imgW: Int, imgH: Int): RectF? {
-    if (boxW <= 1f || boxH <= 1f || imgW <= 0 || imgH <= 0) return null
-    val scale = min(boxW / imgW.toFloat(), boxH / imgH.toFloat())
-    val drawnW = imgW * scale
-    val drawnH = imgH * scale
-    val left = (boxW - drawnW) / 2f
-    val top = (boxH - drawnH) / 2f
-    return RectF(left, top, left + drawnW, top + drawnH)
+/** Types into whatever has the focus on the computer. */
+@Composable
+private fun KeysPanel(text: String, onText: (String) -> Unit, onKey: (label: String, combo: String) -> Unit, onType: (submit: Boolean) -> Unit) {
+    val p = LocalPalette.current
+    val haptics = LocalHaptics.current
+    Row(
+        Modifier.widthIn(max = 640.dp).fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ScreenKeys.forEach { (label, combo) ->
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = p.text,
+                maxLines = 1,
+                modifier = Modifier.clip(Radius.small).background(p.card).clickable { haptics?.tick(); onKey(label, combo) }.padding(horizontal = 15.dp, vertical = 9.dp),
+            )
+        }
+    }
+    PanelBox {
+        val style = MaterialTheme.typography.bodyLarge.copy(color = p.text, lineHeight = 23.fsp)
+        Box(Modifier.fillMaxWidth().heightIn(min = 34.dp).padding(end = 10.dp), contentAlignment = Alignment.CenterStart) {
+            if (text.isEmpty()) Text("打到电脑上的字", style = style, color = p.muted, maxLines = 1)
+            BasicTextField(
+                value = text,
+                onValueChange = onText,
+                maxLines = 3,
+                textStyle = style,
+                cursorBrush = SolidColor(p.accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                keyboardActions = KeyboardActions.Default,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextAction("只输入", { onType(false) }, color = p.text2, enabled = text.isNotEmpty())
+            Spacer(Modifier.weight(1f))
+            SoftButton("输入并回车", { onType(true) }, tone = Tone.Primary, enabled = text.isNotEmpty(), height = 42.dp)
+        }
+    }
 }
 
-private fun toNormalizedPoint(pos: Offset, rect: RectF): Offset {
-    val nx = ((pos.x - rect.left) / rect.width().coerceAtLeast(1f)).coerceIn(0f, 1f)
-    val ny = ((pos.y - rect.top) / rect.height().coerceAtLeast(1f)).coerceIn(0f, 1f)
-    return Offset(nx, ny)
+@Composable
+private fun PanelBox(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier
+            .widthIn(max = 640.dp)
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+            .floating(RoundedCornerShape(24.dp))
+            .padding(start = 16.dp, end = 6.dp, top = 9.dp, bottom = 6.dp),
+        content = content,
+    )
 }
 
-private fun renderAnnotatedJpeg(sourceBytes: ByteArray, strokes: List<AnnotStroke>): ByteArray {
-    val decoded = BitmapFactory.decodeByteArray(sourceBytes, 0, sourceBytes.size)
-        ?: return sourceBytes
-    val canvasBmp = decoded.copy(Bitmap.Config.ARGB_8888, true)
-    decoded.recycle()
-    try {
-        val w = canvasBmp.width.toFloat()
-        val h = canvasBmp.height.toFloat()
-        val canvas = android.graphics.Canvas(canvasBmp)
-        val strokeW = (min(w, h) * 0.0095f).coerceIn(5f, 16f)
-
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = strokeW
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-        }
-
-        for (s in strokes) {
-            if (s.points.size < 2) continue
-            strokePaint.color = s.colorArgb
-            when (s.tool) {
-                AnnotTool.Oval -> {
-                    val a = s.points.first()
-                    val b = s.points.last()
-                    val left = min(a.x, b.x) * w
-                    val top = min(a.y, b.y) * h
-                    val right = max(a.x, b.x) * w
-                    val bottom = max(a.y, b.y) * h
-                    val oval = RectF(left, top, max(left + 12f, right), max(top + 12f, bottom))
-                    fillPaint.color = (s.colorArgb and 0x00FFFFFF) or (0x20 shl 24)
-                    canvas.drawOval(oval, fillPaint)
-                    canvas.drawOval(oval, strokePaint)
-                }
-                AnnotTool.Arrow -> {
-                    val ax = s.points.first().x * w
-                    val ay = s.points.first().y * h
-                    val bx = s.points.last().x * w
-                    val by = s.points.last().y * h
-                    canvas.drawLine(ax, ay, bx, by, strokePaint)
-                    val angle = atan2((by - ay).toDouble(), (bx - ax).toDouble())
-                    val headLen = (strokeW * 4.2f).coerceIn(22f, 52f)
-                    val spread = Math.toRadians(28.0)
-                    val x1 = (bx - headLen * cos(angle - spread)).toFloat()
-                    val y1 = (by - headLen * sin(angle - spread)).toFloat()
-                    val x2 = (bx - headLen * cos(angle + spread)).toFloat()
-                    val y2 = (by - headLen * sin(angle + spread)).toFloat()
-                    canvas.drawLine(bx, by, x1, y1, strokePaint)
-                    canvas.drawLine(bx, by, x2, y2, strokePaint)
-                }
-                AnnotTool.Freehand -> {
-                    val path = AndroidPath().apply {
-                        moveTo(s.points.first().x * w, s.points.first().y * h)
-                        for (i in 1 until s.points.size) {
-                            lineTo(s.points[i].x * w, s.points[i].y * h)
-                        }
+/** Slide to move the pointer; tap, double-tap and hold work like a laptop's. */
+@Composable
+private fun Trackpad(
+    key: Any,
+    modifier: Modifier,
+    onMove: (Float, Float) -> Unit,
+    onClick: () -> Unit,
+    onDoubleClick: () -> Unit,
+    onRightClick: () -> Unit,
+) {
+    val p = LocalPalette.current
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .heightIn(min = 96.dp)
+                .clip(Radius.large)
+                .background(p.card)
+                .pointerInput(key) { detectTapGestures(onTap = { onClick() }, onDoubleTap = { onDoubleClick() }, onLongPress = { onRightClick() }) }
+                .pointerInput(key) {
+                    detectDragGestures { change, drag ->
+                        change.consume()
+                        onMove(drag.x, drag.y)
                     }
-                    canvas.drawPath(path, strokePaint)
-                }
-                AnnotTool.Eraser -> Unit
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.touchpad, null, tint = p.muted, modifier = Modifier.size(24.dp))
+                Text("滑动移鼠标，长按是右键", style = MaterialTheme.typography.bodySmall, color = p.muted)
             }
         }
-        val out = ByteArrayOutputStream()
-        canvasBmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
-        return out.toByteArray()
-    } finally {
-        canvasBmp.recycle()
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SoftButton("左键", onClick, Modifier.weight(1f), height = 46.dp)
+            SoftButton("双击", onDoubleClick, Modifier.weight(1f), height = 46.dp)
+            SoftButton("右键", onRightClick, Modifier.weight(1f), height = 46.dp)
+        }
+    }
+}
+
+@Composable
+private fun ScreenMoreSheet(
+    quality: ScreenQuality,
+    onQuality: (ScreenQuality) -> Unit,
+    display: RemoteDisplay?,
+    displayCount: Int,
+    doubleTapMode: Boolean,
+    onDoubleTapMode: (Boolean) -> Unit,
+    showDisplayControls: Boolean,
+    onDisplays: () -> Unit,
+    onWindows: () -> Unit,
+    onScreenshot: () -> Unit,
+    onDisplayAction: (HostDisplayAction) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalPalette.current
+    Sheet(onDismiss, title = "电脑屏幕") {
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column {
+                SectionLabel("画面清晰度", Modifier.padding(start = 6.dp, bottom = 8.dp))
+                SegmentedBar(ScreenQuality.entries.toList(), quality, { it.label }, onQuality, Modifier.fillMaxWidth())
+            }
+            RowGroup(color = p.cardHigh, inset = 52.dp) {
+                row { ListRow("截下这一屏问 AI", icon = Icons.camera, chevron = true, onClick = onScreenshot) }
+                row { ListRow("切换电脑窗口", icon = Icons.window, chevron = true, onClick = onWindows) }
+                if (displayCount > 1) row { ListRow("换一块屏幕", icon = Icons.screen, value = display?.label, chevron = true, onClick = onDisplays) }
+                row { ToggleRow("点一下当作双击", doubleTapMode, onDoubleTapMode, icon = Icons.mouse) }
+            }
+            if (showDisplayControls) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionTile(Icons.screenOff, "息屏", Modifier.weight(1f)) { onDisplayAction(HostDisplayAction.Sleep) }
+                    ActionTile(Icons.screenOn, "亮屏", Modifier.weight(1f)) { onDisplayAction(HostDisplayAction.Wake) }
+                    ActionTile(Icons.lock, "锁屏", Modifier.weight(1f)) { onDisplayAction(HostDisplayAction.Lock) }
+                }
+            }
+        }
     }
 }

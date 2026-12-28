@@ -1,13 +1,7 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-
 package com.bslab.dshmuscle.ui
 
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,25 +12,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -45,70 +36,144 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.bslab.dshmuscle.data.DrivingBriefEngine
+import com.bslab.dshmuscle.data.Effort
+import com.bslab.dshmuscle.data.HostRequest
 import com.bslab.dshmuscle.data.ModelCatalog
 import com.bslab.dshmuscle.data.ModelChoice
 import com.bslab.dshmuscle.data.PermissionPreset
 import com.bslab.dshmuscle.data.Preset
-import com.bslab.dshmuscle.data.HostRequest
+import com.bslab.dshmuscle.data.ProviderGroup
+import com.bslab.dshmuscle.data.TextLocalization
 
+/** One line of a pick list: the current choice is tinted and ticked, the others are plain. */
 @Composable
-internal fun Sheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
-    val p = LocalPalette.current
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        sheetMaxWidth = LocalWindowLayout.current.sheetMaxWidthDp?.dp ?: BottomSheetDefaults.SheetMaxWidth,
-        containerColor = p.card,
-        contentColor = p.text,
-    ) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) { content() }
-    }
-}
-
-@Composable
-internal fun SheetTitle(title: String, subtitle: String? = null) {
-    val p = LocalPalette.current
-    Column(Modifier.padding(horizontal = 18.dp, vertical = 2.dp)) {
-        Text(title, style = MaterialTheme.typography.titleLarge, color = p.text)
-        if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.labelMedium, color = p.muted)
-    }
-    Spacer(Modifier.height(10.dp))
-}
-
-@Composable
-internal fun OptionRow(title: String, subtitle: String?, selected: Boolean, onClick: () -> Unit) {
+internal fun PickRow(
+    title: String,
+    subtitle: String?,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: ImageVector? = null,
+    subtitleColor: Color = LocalPalette.current.text2,
+    onClick: () -> Unit,
+) {
     val p = LocalPalette.current
     val haptics = LocalHaptics.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(12.dp)
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 3.dp)
-            .liquidPress(interactionSource)
-            .clip(shape)
-            .background(if (selected) p.accent.copy(alpha = 0.14f) else p.cardHigh.copy(alpha = 0.45f))
-            .border(1.dp, if (selected) p.accent.copy(alpha = 0.65f) else p.stroke, shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = LocalIndication.current,
-            ) { haptics?.tick(); onClick() }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .clip(Radius.medium)
+            .background(if (selected) p.tint else Color.Transparent)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton) { haptics?.tick(); onClick() }
+            .alpha(if (enabled) 1f else 0.5f)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = if (selected) p.accent else p.text)
-            if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 1)
+        if (icon != null) {
+            Icon(icon, null, tint = if (selected) p.accent else p.text2, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(12.dp))
         }
-        if (selected) Icon(Icons.check, null, tint = p.accent)
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                fontSize = 16.fsp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) p.accent else p.text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = subtitleColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (selected) {
+            Spacer(Modifier.width(10.dp))
+            Icon(Icons.check, null, tint = p.accent, modifier = Modifier.size(20.dp))
+        }
     }
 }
 
-/** Provider-tabbed model picker with segmented reasoning effort bar. */
+@Composable
+internal fun GroupTitle(text: String, modifier: Modifier = Modifier) {
+    SectionLabel(text, modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp))
+}
+
+@Composable
+private fun ProviderPicker(groups: List<ProviderGroup>, group: ProviderGroup, onSelect: (String) -> Unit) {
+    val p = LocalPalette.current
+    val haptics = LocalHaptics.current
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.fillMaxWidth().clip(Radius.small)
+                .clickable(role = Role.Button, onClickLabel = "切换通道") { haptics?.tick(); expanded = true }
+                .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(group.name, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = p.text)
+            Icon(Icons.expand, null, tint = p.text2, modifier = Modifier.size(20.dp))
+        }
+        AppMenu(expanded, { expanded = false }) {
+            groups.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.name, color = if (option == group) p.accent else p.text) },
+                    onClick = { onSelect(option.id); expanded = false },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EffortOptions(items: List<Effort>, selected: String?, onSelect: (String) -> Unit) {
+    val p = LocalPalette.current
+    val haptics = LocalHaptics.current
+    val active = items.firstOrNull { it.id == selected } ?: items.first()
+    Text("思考强度", style = MaterialTheme.typography.bodyMedium, color = p.text2)
+    FlowRow(
+        Modifier.fillMaxWidth().padding(top = 6.dp).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        items.forEach { item ->
+            val checked = item == active
+            Box(
+                Modifier
+                    .clip(Radius.small)
+                    .background(if (checked) p.accent else p.cardHigh)
+                    .selectable(selected = checked, role = Role.RadioButton) { haptics?.tick(); onSelect(item.id) }
+                    .widthIn(min = 64.dp)
+                    .heightIn(min = 42.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    effortLabel(item.id, item.name),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (checked) p.onAccent else p.text,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+/** Keep the apply button reachable even when the model has many effort levels. */
 @Composable
 fun ModelSheet(catalog: ModelCatalog?, current: ModelChoice?, onPick: (ModelChoice) -> Unit, onDismiss: () -> Unit) {
     val p = LocalPalette.current
@@ -119,66 +184,63 @@ fun ModelSheet(catalog: ModelCatalog?, current: ModelChoice?, onPick: (ModelChoi
     }
     var model by remember { mutableStateOf(initialModel) }
     var effort by remember { mutableStateOf(current?.effort) }
+    val layout = LocalWindowLayout.current
+    val group = groups.firstOrNull { it.id == selectedGroupId } ?: groups.firstOrNull()
+    val selected = group?.models?.firstOrNull { it.provider == model?.provider && it.id == model?.id }
+    val levels = selected?.efforts.orEmpty()
 
-    Sheet(onDismiss) {
-        SheetTitle("模型")
-        if (groups.isEmpty()) {
-            EmptyHint("无可用模型", "")
-            return@Sheet
-        }
-
-        // Provider tabs
-        if (groups.size > 1) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                groups.forEach { g ->
-                    val active = g.id == selectedGroupId
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (active) p.accent.copy(alpha = 0.18f) else p.cardHigh)
-                            .border(1.dp, if (active) p.accent else p.stroke, RoundedCornerShape(10.dp))
-                            .clickable { selectedGroupId = g.id }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
+    Sheet(
+        onDismiss,
+        title = "选择模型",
+        scroll = false,
+        footer = if (groups.isEmpty()) null else {
+            {
+                if (levels.isNotEmpty() && !layout.isCompactHeight) {
+                    // Reserve space for the model list and apply button at large font scales.
+                    Column(
+                        Modifier.padding(bottom = 12.dp)
+                            .heightIn(max = (layout.heightDp * 0.28f).dp)
+                            .verticalScroll(rememberScrollState()),
                     ) {
-                        Text(g.name, style = MaterialTheme.typography.labelMedium, color = if (active) p.accent else p.muted)
+                        EffortOptions(levels, effort) { effort = it }
                     }
                 }
+                SoftButton(
+                    "用这个模型",
+                    {
+                        selected?.let { onPick(ModelChoice(it.provider, it.id, effort.takeIf { levels.isNotEmpty() })) }
+                        onDismiss()
+                    },
+                    Modifier.fillMaxWidth(),
+                    tone = Tone.Primary,
+                    enabled = selected != null,
+                )
             }
-            Spacer(Modifier.height(8.dp))
+        },
+    ) {
+        if (group == null) {
+            Text("还没有读到可用模型，连上电脑后再试。", style = MaterialTheme.typography.bodyMedium, color = p.muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp))
+            return@Sheet
         }
-
-        val activeModels = groups.firstOrNull { it.id == selectedGroupId }?.models ?: groups.first().models
-        LazyColumn(Modifier.heightIn(max = 320.dp)) {
-            items(activeModels, key = { it.provider + "/" + it.id }) { m ->
-                OptionRow(m.name, m.description, model?.id == m.id && model?.provider == m.provider) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp).padding(horizontal = 8.dp)) {
+            if (groups.size > 1) {
+                item {
+                    ProviderPicker(groups, group) { selectedGroupId = it }
+                }
+            }
+            items(group.models, key = { it.provider + "/" + it.id }) { m ->
+                PickRow(m.name, m.description, selected == m) {
                     model = m
                     effort = if (m.efforts.any { it.id == effort }) effort else m.defaultEffort ?: m.efforts.firstOrNull()?.id
                 }
             }
-        }
-
-        model?.takeIf { it.efforts.isNotEmpty() }?.let { m ->
-            Spacer(Modifier.height(10.dp))
-            Text("思考强度", style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.padding(horizontal = 18.dp))
-            Spacer(Modifier.height(6.dp))
-            SegmentedBar(
-                items = m.efforts,
-                selected = m.efforts.firstOrNull { it.id == effort } ?: m.efforts.first(),
-                label = { effortLabel(it.id, it.name) },
-                onSelect = { effort = it.id },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-            )
-        }
-        Spacer(Modifier.height(14.dp))
-        PrimaryButton("应用", enabled = model != null) {
-            model?.let { onPick(ModelChoice(it.provider, it.id, effort.takeIf { _ -> it.efforts.isNotEmpty() })) }
-            onDismiss()
+            if (levels.isNotEmpty() && layout.isCompactHeight) {
+                item {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        EffortOptions(levels, effort) { effort = it }
+                    }
+                }
+            }
         }
     }
 }
@@ -226,45 +288,33 @@ fun PermissionSheet(
     onDismiss: () -> Unit,
 ) {
     val p = LocalPalette.current
-    Sheet(onDismiss) {
-        SheetTitle("权限、Plan 与沙箱模式")
-        // Plan mode quick switch
-        OptionRow(
-            title = if (planMode) "Plan 先规划模式：已开启" else "Plan 先规划模式：已关闭",
-            subtitle = "开启后 AI 先出方案再动手改文件（/plan）",
-            selected = planMode,
-        ) {
-            onTogglePlan()
-            onDismiss()
-        }
-        HorizontalDivider(color = p.stroke, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
-        val effectiveCurrent = sandboxMode?.takeIf { it.isNotBlank() } ?: current
-        Text(
-            "权限与沙箱级别",
-            style = MaterialTheme.typography.labelMedium,
-            color = p.muted,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-        )
-        if (presets.isNotEmpty()) {
-            presets.forEach { preset ->
-                val (label, desc) = com.bslab.dshmuscle.data.TextLocalization.localizePermissionPreset(
-                    preset.value, preset.name, preset.description,
-                )
-                OptionRow(label, desc, preset.value == effectiveCurrent) {
-                    onPick(preset)
-                    onDismiss()
+    val effectiveCurrent = sandboxMode?.takeIf { it.isNotBlank() } ?: current
+    Sheet(onDismiss, title = "电脑能做到哪一步") {
+        Column(Modifier.padding(horizontal = 8.dp)) {
+            if (presets.isNotEmpty()) {
+                presets.forEach { preset ->
+                    val (label, desc) = TextLocalization.localizePermissionPreset(preset.value, preset.name, preset.description)
+                    PickRow(label, desc, preset.value == effectiveCurrent) {
+                        onPick(preset)
+                        onDismiss()
+                    }
+                }
+            } else {
+                listOf(
+                    Triple("read-only", "只读", "只能看文件，不能改"),
+                    Triple("workspace-write", "工作区", "只能改当前项目里的文件"),
+                    Triple("danger-full-access", "完全访问", "可以读写电脑上任何位置"),
+                ).forEach { (value, name, desc) ->
+                    PickRow(name, desc, effectiveCurrent == value) {
+                        onPickSandbox(value)
+                        onDismiss()
+                    }
                 }
             }
-        } else {
-            listOf(
-                Triple("read-only", "只读沙箱", "仅允许查看文件，禁止写入或改动"),
-                Triple("workspace-write", "工作区可写", "仅允许修改当前工作区内的文件"),
-                Triple("danger-full-access", "完全访问", "解除沙箱限制，可访问本机任意路径"),
-            ).forEach { (value, name, desc) ->
-                OptionRow(name, desc, effectiveCurrent == value) {
-                    onPickSandbox(value)
-                    onDismiss()
-                }
+        }
+        RowGroup(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp), color = p.cardHigh) {
+            row {
+                ToggleRow("先规划再动手", planMode, { onTogglePlan(); onDismiss() }, subtitle = "先给出方案，你同意后才改文件")
             }
         }
     }
@@ -272,14 +322,13 @@ fun PermissionSheet(
 
 @Composable
 fun PresetSheet(presets: List<Preset>, onPick: (String?) -> Unit, onDismiss: () -> Unit) {
-    Sheet(onDismiss) {
-        SheetTitle("新建会话", "选择智能体预设")
-        if (presets.isEmpty()) {
-            OptionRow("默认", "使用电脑端默认预设", true) { onPick(null); onDismiss() }
-        }
-        LazyColumn(Modifier.heightIn(max = 480.dp)) {
+    Sheet(onDismiss, title = "用哪种智能体", scroll = false) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).padding(horizontal = 8.dp)) {
+            if (presets.isEmpty()) {
+                item { PickRow("默认", "使用电脑端的默认设置", true) { onPick(null); onDismiss() } }
+            }
             items(presets, key = { it.id }) { preset ->
-                OptionRow(presetDisplayName(preset), presetDisplayDesc(preset), preset.isDefault) {
+                PickRow(presetDisplayName(preset), presetDisplayDesc(preset), preset.isDefault) {
                     onPick(preset.id)
                     onDismiss()
                 }
@@ -288,7 +337,7 @@ fun PresetSheet(presets: List<Preset>, onPick: (String?) -> Unit, onDismiss: () 
     }
 }
 
-/** Answers an `ask_user_question` request: options per question plus free text. */
+/** Full answer form for `ask_user_question`: choices plus free text for every question. */
 @Composable
 fun QuestionSheet(
     req: HostRequest.Ask,
@@ -299,79 +348,64 @@ fun QuestionSheet(
     val p = LocalPalette.current
     val picked = remember { mutableStateMapOf<String, List<String>>() }
     val custom = remember { mutableStateMapOf<String, String>() }
-    Sheet(onDismiss) {
-        SheetTitle("电脑在问你", "回答后电脑会继续工作")
-        Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-            req.questions.forEach { q ->
-                q.header?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = p.accent) }
+    val ready = req.questions.all { q -> picked[q.id].orEmpty().isNotEmpty() || !custom[q.id].isNullOrBlank() }
+    Sheet(
+        onDismiss,
+        title = "电脑在问你",
+        subtitle = "可以选，也可以自己写",
+        footer = {
+            SoftButton(
+                "提交回答",
+                {
+                    onSubmit(req.questions.map { q -> Triple(q.id, picked[q.id].orEmpty(), custom[q.id]?.takeIf { it.isNotBlank() }) })
+                    onDismiss()
+                },
+                Modifier.fillMaxWidth(),
+                tone = Tone.Primary,
+                enabled = ready,
+            )
+            TextAction("跳过，不回答", { onDecline(); onDismiss() }, Modifier.fillMaxWidth().padding(top = 4.dp), color = p.text2)
+        },
+    ) {
+        Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            req.questions.forEachIndexed { index, q ->
+                if (index > 0) Spacer(Modifier.height(10.dp))
+                q.header?.takeIf { it.isNotBlank() }?.let { SectionLabel(it) }
                 Text(q.question, style = MaterialTheme.typography.titleMedium, color = p.text)
-                q.detail?.let {
-                    Spacer(Modifier.height(6.dp))
-                    Markdown(it, p.muted)
-                }
-                Spacer(Modifier.height(10.dp))
-                q.options.forEach { o ->
+                q.detail?.takeIf { it.isNotBlank() }?.let { Markdown(it, p.text2, compact = true) }
+                q.options.forEachIndexed { i, o ->
                     val sel = picked[q.id].orEmpty().contains(o.label)
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (sel) p.accent.copy(alpha = 0.14f) else p.cardHigh)
-                            .border(1.dp, if (sel) p.accent else p.stroke, RoundedCornerShape(14.dp))
-                            .clickable {
-                                val cur = picked[q.id].orEmpty()
-                                picked[q.id] = when {
-                                    q.multi && sel -> cur - o.label
-                                    q.multi -> cur + o.label
-                                    else -> listOf(o.label)
-                                }
-                            }
-                            .padding(14.dp),
+                    ChoiceRow(
+                        marker = "${i + 1}",
+                        label = questionOptionLabel(o.label),
+                        description = o.description,
+                        recommended = DrivingBriefEngine.isQuestionOptionRecommended(o),
+                        selected = sel,
+                        multi = q.multi,
+                        highlightRecommended = false,
+                        color = p.cardHigh,
                     ) {
-                        Text(o.label, style = MaterialTheme.typography.titleMedium, color = if (sel) p.accent else p.text)
-                        o.description?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = p.muted) }
+                        val cur = picked[q.id].orEmpty()
+                        picked[q.id] = when {
+                            q.multi && sel -> cur - o.label
+                            q.multi -> cur + o.label
+                            sel -> emptyList()
+                            else -> listOf(o.label)
+                        }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                Field(custom[q.id].orEmpty(), { custom[q.id] = it }, "其他回答（可选）", Modifier.fillMaxWidth(), KeyboardType.Text)
-                Spacer(Modifier.height(18.dp))
+                Field(custom[q.id].orEmpty(), { custom[q.id] = it }, "自己写（可不填）", Modifier.fillMaxWidth(), KeyboardType.Text)
             }
         }
-        val ready = req.questions.all { q -> picked[q.id].orEmpty().isNotEmpty() || !custom[q.id].isNullOrBlank() }
-        PrimaryButton("提交回答", enabled = ready) {
-            onSubmit(req.questions.map { q -> Triple(q.id, picked[q.id].orEmpty(), custom[q.id]?.takeIf { it.isNotBlank() }) })
-            onDismiss()
-        }
-        TextButton(onClick = { onDecline(); onDismiss() }, modifier = Modifier.fillMaxWidth()) { Text("不回答", color = p.muted) }
     }
-}
-
-@Composable
-fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    val p = LocalPalette.current
-    val haptics = LocalHaptics.current
-    val interactionSource = remember { MutableInteractionSource() }
-    Button(
-        onClick = { haptics?.click(); onClick() },
-        enabled = enabled,
-        interactionSource = interactionSource,
-        shape = RoundedCornerShape(16.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.ink, disabledContainerColor = p.cardHigh, disabledContentColor = p.muted),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .height(52.dp)
-            .liquidPress(interactionSource),
-    ) { Text(text, fontWeight = FontWeight.SemiBold) }
 }
 
 @Composable
 fun RenameDialog(
     initial: String,
     onConfirm: (String) -> Unit,
-    heading: String = "重命名会话",
-    label: String = "标题",
+    heading: String = "重命名",
+    label: String = "名称",
     action: String = "保存",
     onDismiss: () -> Unit,
 ) {
@@ -380,12 +414,15 @@ fun RenameDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = p.card,
-        title = { Text(heading, color = p.text) },
+        shape = Radius.large,
+        title = { Text(heading, style = MaterialTheme.typography.titleLarge, color = p.text) },
         text = { Field(text, { text = it }, label, Modifier.fillMaxWidth(), KeyboardType.Text) },
         confirmButton = {
-            TextButton(onClick = { onConfirm(text); onDismiss() }, enabled = text.isNotBlank()) { Text(action, color = p.accent) }
+            TextButton(onClick = { onConfirm(text); onDismiss() }, enabled = text.isNotBlank()) {
+                Text(action, style = MaterialTheme.typography.labelLarge, color = if (text.isNotBlank()) p.accent else p.muted)
+            }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = p.muted) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", style = MaterialTheme.typography.labelLarge, color = p.text2) } },
     )
 }
 
@@ -395,9 +432,14 @@ fun ConfirmDialog(title: String, body: String, action: String, danger: Boolean =
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = p.card,
-        title = { Text(title, color = p.text) },
-        text = { Text(body, color = p.muted) },
-        confirmButton = { TextButton(onClick = { onConfirm(); onDismiss() }) { Text(action, color = if (danger) p.danger else p.accent) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = p.muted) } },
+        shape = Radius.large,
+        title = { Text(title, style = MaterialTheme.typography.titleLarge, color = p.text) },
+        text = { Text(body, style = MaterialTheme.typography.bodyMedium, color = p.text2) },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(); onDismiss() }) {
+                Text(action, style = MaterialTheme.typography.labelLarge, color = if (danger) p.danger else p.accent)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", style = MaterialTheme.typography.labelLarge, color = p.text2) } },
     )
 }

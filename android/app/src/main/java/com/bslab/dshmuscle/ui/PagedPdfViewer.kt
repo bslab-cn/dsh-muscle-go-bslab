@@ -1,34 +1,27 @@
 package com.bslab.dshmuscle.ui
 
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.layout.widthIn
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,17 +37,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
@@ -184,7 +172,7 @@ internal fun rememberPdfLoad(
         } catch (t: Throwable) {
             state = PdfLoadState.Failed(
                 if (t is PdfPreviewMessage) t.message ?: failureFallback
-                else TextLocalization.localizeThrowable(t, failureFallback),
+                else TextLocalization.localizeLocalFailure(t, failureFallback),
             )
         }
     }
@@ -226,8 +214,8 @@ internal fun PagedPdfViewer(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(source.pageCount, key = { it }) { index ->
                 PdfPageItem(
@@ -267,7 +255,7 @@ private fun PdfPageItem(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            failures[index] = TextLocalization.localizeThrowable(t, "第 ${index + 1} 页渲染失败")
+            failures[index] = TextLocalization.localizeLocalFailure(t, "第 ${index + 1} 页显示不出来")
         }
     }
     Column(
@@ -279,7 +267,7 @@ private fun PdfPageItem(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio((ratios[index] ?: PdfPageSizing.DEFAULT_PAGE_RATIO).coerceIn(0.05f, 20f))
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(Color.White)
                 .let { mod ->
                     if (onStylusAnnotate != null) {
@@ -316,55 +304,8 @@ private fun PdfPageItem(
         Text(
             PdfPageSizing.pageLabel(index, source.pageCount),
             style = MaterialTheme.typography.labelMedium,
-            color = Color.White.copy(alpha = 0.55f),
+            color = LocalPalette.current.muted,
         )
-    }
-}
-
-@Composable
-internal fun PreviewPill(
-    label: String,
-    background: Color,
-    onClick: () -> Unit,
-    textColor: Color = Color.White,
-) {
-    Text(
-        label,
-        style = MaterialTheme.typography.labelMedium,
-        color = textColor,
-        maxLines = 1,
-        softWrap = false,
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(background)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-    )
-}
-
-/** WeChat / QQ direct buttons plus system share and open-with, on their own scrollable row so narrow screens never squeeze the title. */
-@Composable
-internal fun PreviewShareBar(
-    onShareWeChat: (() -> Unit)?,
-    onShareQQ: (() -> Unit)?,
-    onShare: (() -> Unit)?,
-    onOpenExternal: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-    leading: @Composable RowScope.() -> Unit = {},
-) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        leading()
-        if (onShareWeChat != null) PreviewPill("微信", Color(0xFF07C160), onShareWeChat)
-        if (onShareQQ != null) PreviewPill("QQ", Color(0xFF12B7F5), onShareQQ)
-        if (onShare != null) PreviewPill("分享", Color.White.copy(alpha = 0.14f), onShare)
-        if (onOpenExternal != null) PreviewPill("打开", Color.White.copy(alpha = 0.14f), onOpenExternal)
     }
 }
 
@@ -397,7 +338,7 @@ internal fun PdfPreviewScaffold(
             if (bmp != null) {
                 annotState = pageIndex to bmp
             } else {
-                annotHost.onToast("当前页尚未加载完成，请稍后重试")
+                annotHost.onToast("这一页还没加载完，请稍后再试")
             }
         }
     }
@@ -410,81 +351,35 @@ internal fun PdfPreviewScaffold(
         return best?.index ?: info.first().index
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Color(0xF0080A0F))
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+    val pages = (load as? PdfLoadState.Ready)?.source?.pageCount ?: 0
+    val current by remember(load) { derivedStateOf { centerVisiblePageIndex() + 1 } }
+    ViewerFrame(
+        title = name,
+        subtitle = when {
+            pages <= 0 -> null
+            pages == 1 -> "共 1 页"
+            else -> "第 ${current.coerceIn(1, pages)} 页，共 $pages 页"
+        },
+        onClose = onClose,
+        actions = buildList {
+            if (pages > 0) add(ViewerAction(Icons.pen, "圈批本页") { openPageAnnotation(centerVisiblePageIndex()) })
+            addAll(shareActions(onShareWeChat, onShareQQ, onShare, onOpenExternal))
+        },
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            IconButton(onClick = onClose, modifier = Modifier.size(38.dp)) {
-                Icon(Icons.close, "关闭", tint = Color.White)
-            }
-            Text(
-                name,
-                style = MaterialTheme.typography.titleMedium,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (load is PdfLoadState.Ready && load.source.pageCount > 0) {
-                Text(
-                    PdfPageSizing.totalLabel(load.source.pageCount),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.7f),
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-        }
-        PreviewShareBar(
-            onShareWeChat = onShareWeChat,
-            onShareQQ = onShareQQ,
-            onShare = onShare,
-            onOpenExternal = onOpenExternal,
-            leading = {
-                if (load is PdfLoadState.Ready && load.source.pageCount > 0) {
-                    PreviewPill("🖊️ 批注本页", Color(0xFFE53935), { openPageAnnotation(centerVisiblePageIndex()) })
+        when (load) {
+            PdfLoadState.Loading -> StageMessage(loadingText, busy = true)
+            is PdfLoadState.Failed -> StageMessage(load.message, failed = true, action = if (onOpenExternal != null) "用其他应用打开" else null, onAction = { onOpenExternal?.invoke() })
+            is PdfLoadState.Ready ->
+                if (pages <= 0) {
+                    StageMessage("这份文档没有内容")
+                } else {
+                    PagedPdfViewer(
+                        source = load.source,
+                        modifier = Modifier.widthIn(max = 900.dp).fillMaxSize(),
+                        listState = listState,
+                        onStylusAnnotatePage = { idx, bmp -> openPageAnnotation(idx, bmp) },
+                    )
                 }
-            },
-        )
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            when (load) {
-                PdfLoadState.Loading -> Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
-                    Text(loadingText, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.75f))
-                }
-                is PdfLoadState.Failed -> Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(horizontal = 24.dp),
-                ) {
-                    Text(load.message, style = MaterialTheme.typography.bodyMedium, color = Color(0xFFFF8A80))
-                    if (onOpenExternal != null) {
-                        PreviewPill("用其他应用打开", Color.White.copy(alpha = 0.16f), onOpenExternal)
-                    }
-                }
-                is PdfLoadState.Ready ->
-                    if (load.source.pageCount <= 0) {
-                        Text("文档为空", style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.7f))
-                    } else {
-                        PagedPdfViewer(
-                            source = load.source,
-                            modifier = Modifier.fillMaxSize(),
-                            listState = listState,
-                            onStylusAnnotatePage = { idx, bmp -> openPageAnnotation(idx, bmp) },
-                        )
-                    }
-            }
         }
     }
 

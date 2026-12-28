@@ -3,6 +3,7 @@ package com.bslab.dshmuscle.data
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -401,5 +402,35 @@ class DrivingBriefEngineTest {
             val intent = DrivingBriefEngine.parseDrivingVoiceIntent(bad, false, twoGroupDoc)
             assertTrue("expected SendFollowUp for '$bad', got $intent", intent is DrivingVoiceIntent.SendFollowUp)
         }
+    }
+
+    @Test
+    fun recommendationIsNeverInventedWhenAGroupMarksNone() {
+        val partly = NumberedChoicesParser.parse(
+            """
+            请定两件事。
+
+            **报价方式**
+            - [1] (推荐) 按到岸价
+            - [2] 按离岸价
+
+            **清理方式**
+            - [1] 全部删除旧文件再重建
+            - [2] 只补缺的部分
+            """.trimIndent(),
+        )
+        assertEquals(2, partly.groups.size)
+        assertNull(DrivingBriefEngine.recommendedSelections(partly))
+        assertEquals(
+            DrivingVoiceIntent.NoRecommendation,
+            DrivingBriefEngine.parseDrivingVoiceIntent("按推荐的做", false, partly),
+        )
+        assertTrue(
+            "the rest cannot be filled in without a recommendation",
+            DrivingBriefEngine.parseDrivingVoiceIntent("第一个选1，其余按推荐", false, partly) !is DrivingVoiceIntent.PickChoice,
+        )
+        // Naming every group explicitly still works.
+        val explicit = DrivingBriefEngine.parseDrivingVoiceIntent("第一个选1，第二个选2", false, partly)
+        assertTrue(explicit is DrivingVoiceIntent.PickChoice)
     }
 }

@@ -141,13 +141,13 @@ class MuscleWidgetProvider : AppWidgetProvider() {
 
         const val EXTRA_OPEN_REMOTE_SCREEN = "dsh_open_remote_screen"
 
-        private val COLOR_ONLINE = Color.parseColor("#FF22C55E")
-        private val COLOR_VERIFY = Color.parseColor("#FFF59E0B")
-        private val COLOR_OFFLINE = Color.parseColor("#FF64748B")
-        private val COLOR_PENDING_TEXT = Color.parseColor("#FFFDE68A")
-        private val COLOR_LIVE_TEXT = Color.parseColor("#FFCBD5E1")
-        private val COLOR_VERIFY_TEXT = Color.parseColor("#FFFCD34D")
-        private val COLOR_MUTED_TEXT = Color.parseColor("#FF94A3B8")
+        private val COLOR_ONLINE = Color.parseColor("#FF62D2C6")
+        private val COLOR_VERIFY = Color.parseColor("#FFF0BA70")
+        private val COLOR_OFFLINE = Color.parseColor("#FF93A7B9")
+        private val COLOR_PENDING_TEXT = Color.parseColor("#FFF0BA70")
+        private val COLOR_LIVE_TEXT = Color.parseColor("#FFC9D8E4")
+        private val COLOR_VERIFY_TEXT = Color.parseColor("#FFF0BA70")
+        private val COLOR_MUTED_TEXT = Color.parseColor("#FFA9BCCC")
 
         private fun readSnapshot(prefs: SharedPreferences): WidgetSnapshot = WidgetSnapshot(
             hostName = prefs.getString(KEY_HOST_NAME, null).orEmpty(),

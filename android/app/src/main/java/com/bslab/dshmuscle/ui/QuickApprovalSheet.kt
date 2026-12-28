@@ -1,5 +1,6 @@
 package com.bslab.dshmuscle.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -14,44 +15,30 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons as MatIcons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,18 +50,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.bslab.dshmuscle.R
+import com.bslab.dshmuscle.data.ApprovalCopy
+import com.bslab.dshmuscle.data.ApprovalRisk
 import com.bslab.dshmuscle.data.ApprovalToken
 import com.bslab.dshmuscle.data.QuickApprovalFeedState
 import com.bslab.dshmuscle.data.QuickApprovalItem
@@ -82,9 +70,9 @@ import com.bslab.dshmuscle.data.QuickApprovalPhase
 import com.bslab.dshmuscle.data.QuickApprovalPolicy
 
 /**
- * Lightweight floating rounded card rendered inside the non-exported [com.bslab.dshmuscle.NotificationConfirmActivity].
- * Uses the existing whale mark with calm float/ripple/amber waiting motion and shows a check mark
- * ONLY when the host explicitly confirms the approval receipt.
+ * Approval panel shown over other apps by the non-exported [com.bslab.dshmuscle.NotificationConfirmActivity].
+ * Same wording, order and full text as in a chat. A check mark appears ONLY when the computer has
+ * explicitly confirmed the receipt; there is no "always allow" here.
  */
 @Composable
 fun QuickApprovalSheet(
@@ -104,17 +92,8 @@ fun QuickApprovalSheet(
     onOpenApp: (String?, String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val bgScrim = Color(0x99080B12)
-    val cardBg = Color(0xFF151B26)
-    val surfaceHigh = Color(0xFF1E2636)
-    val stroke = Color(0x24FFFFFF)
-    val textPrimary = Color(0xFFEDF1F8)
-    val textMuted = Color(0xFF94A0B8)
-    val accent = Color(0xFF8EA2FF)
-    val mint = Color(0xFF56D9AE)
-    val amber = Color(0xFFF5C06B)
-    val danger = Color(0xFFFF7A85)
-
+    val p = LocalPalette.current
+    val layout = LocalWindowLayout.current
     var selectedKey by rememberSaveable(initialTokenKey) { mutableStateOf(initialTokenKey) }
     var modifyExpandedForKey by rememberSaveable(initialTokenKey, startInModifyMode) {
         mutableStateOf(if (startInModifyMode) initialTokenKey else null)
@@ -127,498 +106,263 @@ fun QuickApprovalSheet(
             selectedKey = selectedKey,
         )
     }
-    val activeItem = selection.activeItem
-    val visibleQueue = selection.listItems
-    LaunchedEffect(activeItem?.token?.stableKey(), startInModifyMode, initialTokenKey) {
-        val key = activeItem?.token?.stableKey()
+    val item = selection.activeItem
+    LaunchedEffect(item?.token?.stableKey(), startInModifyMode, initialTokenKey) {
+        val key = item?.token?.stableKey()
         if (initialTokenKey == null && selectedKey == null && key != null) selectedKey = key
         if (initialTokenKey != null && key != null && startInModifyMode && modifyExpandedForKey == null) {
             modifyExpandedForKey = key
         }
     }
+    LightStatusBarIcons(active = true)
 
     Box(
-        modifier = Modifier
+        Modifier
             .fillMaxSize()
-            .background(bgScrim)
+            .background(scrimColor())
+            .clickable(remember { MutableInteractionSource() }, null, onClick = onDismiss)
             .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .clickable(onClick = onDismiss),
+            .imePadding(),
         contentAlignment = Alignment.BottomCenter,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 14.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(cardBg)
-                .border(1.dp, stroke, RoundedCornerShape(24.dp))
-                .clickable(enabled = false) {}
-                .heightIn(max = 620.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (!unlocked) {
-                // Fail-closed: hide every approval detail and disable actions while locked.
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(MatIcons.Rounded.Lock, null, tint = amber, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "请解锁后查看审批详情",
-                        color = textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
-                        Icon(MatIcons.Rounded.Close, "关闭", tint = textMuted)
+        DockPanel(Modifier.widthIn(max = 600.dp).heightIn(max = (layout.heightDp * 0.92f).dp).pointerInput(Unit) {}) {
+            when {
+                // Fail-closed: no detail and no decision while the phone is locked.
+                !unlocked -> {
+                    SheetHead("解锁后才能看", "锁屏时不显示电脑要做什么，也不能批准。", Icons.lock, onDismiss)
+                    TwoButtons("关闭", onDismiss, "去解锁", onRequestUnlock)
+                }
+                !feed.hasActiveConsumer || !feed.linkOnline || selection.isInvalidTarget || item == null -> {
+                    val (title, body) = when {
+                        !feed.hasActiveConsumer -> "先打开应用" to "应用没有在运行，这里没法核对，也没法提交。"
+                        !feed.linkOnline -> "和电脑断开了" to "打开应用重新连上后，再看这一项还要不要批。"
+                        selection.isInvalidTarget -> "这一项已经失效" to "可能已经处理、撤回，或者连接换过了。为免批错，这里不会自动跳到别的待办。"
+                        else -> "没有要批准的事" to "电脑现在没有在等你。"
                     }
+                    SheetHead(title, body, Icons.info, onDismiss)
+                    TwoButtons("关闭", onDismiss, "打开应用", { onOpenApp(null, feed.hostId) })
                 }
-                Text(
-                    "已锁定隐藏操作内容与审批按钮，验证身份后才会展示当前待办。",
-                    color = textMuted,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
+                else -> ActiveApproval(
+                    item = item,
+                    feed = feed,
+                    // A finished or expired choice must never pass a tap on to the next request.
+                    queue = if (initialTokenKey == null && selection.listItems.any { it.token != item.token }) selection.listItems else emptyList(),
+                    animate = !reducedMotion,
+                    modifying = modifyExpandedForKey == item.token.stableKey(),
+                    onSelect = { selectedKey = it },
+                    onModifying = { open -> modifyExpandedForKey = if (open) item.token.stableKey() else null },
+                    onApproveOnce = onApproveOnce,
+                    onDeny = onDeny,
+                    onRejectForModify = onRejectForModify,
+                    onUpdateDraft = onUpdateDraft,
+                    onSetVerifiedNotExecuted = onSetVerifiedNotExecuted,
+                    onSendModifyPrompt = onSendModifyPrompt,
+                    onRefresh = onRefresh,
+                    onOpenApp = { onOpenApp(item.token.sessionId, item.token.hostId) },
+                    onDismiss = onDismiss,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f).height(44.dp),
-                    ) { Text("关闭", color = textMuted) }
-                    Button(
-                        onClick = onRequestUnlock,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = amber, contentColor = Color(0xFF151923)),
-                        modifier = Modifier.weight(1f).height(44.dp),
-                    ) { Text("解锁验证") }
-                }
-                return@Column
-            }
-
-            // Header with whale badge + status pill + refresh/close.
-            val phase = activeItem?.phase
-            val isWaiting = phase == QuickApprovalPhase.IDLE ||
-                phase == QuickApprovalPhase.SUBMITTING ||
-                phase == QuickApprovalPhase.SUBMITTED_UNCONFIRMED ||
-                phase == QuickApprovalPhase.MODIFY_REJECT_UNCONFIRMED ||
-                phase == QuickApprovalPhase.MODIFY_SENDING_PROMPT
-            val isExplicitlyConfirmed = phase == QuickApprovalPhase.CONFIRMED
-            val pillColor = when (phase) {
-                QuickApprovalPhase.CONFIRMED -> mint
-                QuickApprovalPhase.MODIFY_REJECT_CONFIRMED,
-                QuickApprovalPhase.MODIFY_PROMPT_SUBMITTED -> accent
-                QuickApprovalPhase.FAILED,
-                QuickApprovalPhase.MODIFY_PROMPT_FAILED,
-                QuickApprovalPhase.EXPIRED_OR_GONE -> danger
-                else -> amber
-            }
-            val pillLabel = when {
-                !feed.hasActiveConsumer -> "未连接到主界面"
-                !feed.linkOnline -> "当前离线"
-                activeItem == null -> "暂无待处理"
-                phase == QuickApprovalPhase.SUBMITTING -> "提交中…"
-                phase == QuickApprovalPhase.CONFIRMED -> "电脑已确认"
-                phase == QuickApprovalPhase.SUBMITTED_UNCONFIRMED -> "已提交待核实"
-                phase == QuickApprovalPhase.FAILED -> "处理失败"
-                phase == QuickApprovalPhase.MODIFY_REJECT_CONFIRMED -> "原操作已拒绝"
-                phase == QuickApprovalPhase.MODIFY_REJECT_UNCONFIRMED -> "拒绝待核实"
-                phase == QuickApprovalPhase.MODIFY_SENDING_PROMPT -> "正在提交新要求…"
-                phase == QuickApprovalPhase.MODIFY_PROMPT_SUBMITTED -> "新要求已提交"
-                phase == QuickApprovalPhase.MODIFY_PROMPT_FAILED -> "发送失败可重试"
-                phase == QuickApprovalPhase.EXPIRED_OR_GONE -> "已失效"
-                else -> "待确认"
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                WhaleStatusBadge(
-                    ringColor = pillColor,
-                    animate = !reducedMotion && (isWaiting || isExplicitlyConfirmed),
-                    showConfirmedCheck = isExplicitlyConfirmed,
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "快捷审批",
-                        color = textPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        pillLabel,
-                        color = pillColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-                IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
-                    Icon(MatIcons.Rounded.Refresh, "刷新状态", tint = textMuted)
-                }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
-                    Icon(MatIcons.Rounded.Close, "关闭", tint = textMuted)
-                }
-            }
-
-            // A completed or expired selection must never redirect a tap to the next request.
-            if (initialTokenKey == null && visibleQueue.any { it.token != activeItem?.token }) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    visibleQueue.forEachIndexed { idx, entry ->
-                        val key = entry.token.stableKey()
-                        val selected = key == activeItem?.token?.stableKey()
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (selected) accent.copy(alpha = 0.22f) else surfaceHigh)
-                                .border(1.dp, if (selected) accent else stroke, CircleShape)
-                                .clickable { selectedKey = key }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                "${idx + 1}. ${entry.tool.ifBlank { "待办" }}",
-                                color = if (selected) accent else textMuted,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (!feed.lastNotice.isNullOrBlank()) {
-                Text(
-                    feed.lastNotice,
-                    color = amber,
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(amber.copy(alpha = 0.12f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            }
-
-            if (!feed.hasActiveConsumer || !feed.linkOnline || selection.isInvalidTarget || activeItem == null) {
-                val emptyText = when {
-                    !feed.hasActiveConsumer -> "应用主界面未运行，无法直接核验或提交审批。请打开应用重新连接并核对。"
-                    !feed.linkOnline -> "当前与电脑连接已断开，请打开应用重连后再核对操作状态。"
-                    selection.isInvalidTarget -> "该审批已失效、已撤回或连接已更新。为避免误操作，这里不会切换到其他待办。"
-                    else -> "当前暂无待处理审批，请返回应用查看最新会话状态。"
-                }
-                Text(
-                    emptyText,
-                    color = textMuted,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(surfaceHigh)
-                        .padding(14.dp),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f).height(44.dp),
-                    ) { Text("关闭", color = textPrimary) }
-                    Button(
-                        onClick = { onOpenApp(null, feed.hostId) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF0D1017)),
-                        modifier = Modifier.weight(1f).height(44.dp),
-                    ) { Text("打开应用核对") }
-                }
-                return@Column
-            }
-
-            // Real host, session, tool, and reason details (never stored in intents or notifications).
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(surfaceHigh)
-                    .border(1.dp, stroke, RoundedCornerShape(16.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                MetaRow("电脑", activeItem.hostName.ifBlank { feed.hostName.ifBlank { "已连接主机" } }, textMuted, textPrimary)
-                MetaRow("会话", activeItem.sessionTitle.ifBlank { "当前会话" }, textMuted, textPrimary)
-                MetaRow("操作", activeItem.tool.ifBlank { "tool" }, textMuted, accent, mono = true)
-                Spacer(Modifier.height(2.dp))
-                Box(modifier = Modifier.heightIn(max = 140.dp).verticalScroll(rememberScrollState())) {
-                    Text(
-                        activeItem.reason.ifBlank { "请求执行敏感操作，请确认是否放行。" },
-                        color = textPrimary,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                    )
-                }
-            }
-
-            if (!activeItem.statusNote.isNullOrBlank()) {
-                val noteColor = when (activeItem.phase) {
-                    QuickApprovalPhase.CONFIRMED -> mint
-                    QuickApprovalPhase.FAILED,
-                    QuickApprovalPhase.MODIFY_PROMPT_FAILED,
-                    QuickApprovalPhase.EXPIRED_OR_GONE -> danger
-                    else -> amber
-                }
-                Text(
-                    activeItem.statusNote,
-                    color = noteColor,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(noteColor.copy(alpha = 0.12f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            }
-
-            val itemKey = activeItem.token.stableKey()
-            val showModifyPanel = modifyExpandedForKey == itemKey ||
-                activeItem.phase == QuickApprovalPhase.MODIFY_REJECT_CONFIRMED ||
-                activeItem.phase == QuickApprovalPhase.MODIFY_REJECT_UNCONFIRMED ||
-                activeItem.phase == QuickApprovalPhase.MODIFY_SENDING_PROMPT ||
-                activeItem.phase == QuickApprovalPhase.MODIFY_PROMPT_SUBMITTED ||
-                activeItem.phase == QuickApprovalPhase.MODIFY_PROMPT_FAILED
-
-            // Primary action row: Allow Once / Deny / Modify (NO Always Allow).
-            if (activeItem.phase != QuickApprovalPhase.CONFIRMED &&
-                activeItem.phase != QuickApprovalPhase.SUBMITTED_UNCONFIRMED &&
-                activeItem.phase != QuickApprovalPhase.MODIFY_PROMPT_SUBMITTED &&
-                activeItem.phase != QuickApprovalPhase.EXPIRED_OR_GONE
-            ) {
-                if (!showModifyPanel) {
-                    val busy = activeItem.phase == QuickApprovalPhase.SUBMITTING
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = { onDeny(activeItem.token) },
-                            enabled = !busy && activeItem.canActDecision,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = danger),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier.weight(0.95f).height(46.dp),
-                        ) { Text("拒绝", maxLines = 1) }
-                        Button(
-                            onClick = { onApproveOnce(activeItem.token) },
-                            enabled = !busy && activeItem.canActDecision,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = mint, contentColor = Color(0xFF0D1017)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier.weight(1.2f).height(46.dp),
-                        ) {
-                            if (busy) {
-                                CircularProgressIndicator(Modifier.size(16.dp), color = Color(0xFF0D1017), strokeWidth = 2.dp)
-                            } else {
-                                Text("同意一次", maxLines = 1, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = { modifyExpandedForKey = itemKey },
-                            enabled = !busy && activeItem.canStartModifyReject,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = accent),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier.weight(0.95f).height(46.dp),
-                        ) { Text("修改", maxLines = 1) }
-                    }
-                }
-            }
-
-            AnimatedVisibility(visible = showModifyPanel) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(surfaceHigh.copy(alpha = 0.72f))
-                        .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        "两步修改：先拒绝原操作，确认后再手动发送新要求",
-                        color = amber,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                    )
-                    val inputEditable = activeItem.phase != QuickApprovalPhase.SUBMITTING &&
-                        activeItem.phase != QuickApprovalPhase.MODIFY_SENDING_PROMPT &&
-                        activeItem.phase != QuickApprovalPhase.MODIFY_PROMPT_SUBMITTED
-                    OutlinedTextField(
-                        value = activeItem.draftInstruction,
-                        onValueChange = { next -> onUpdateDraft(activeItem.token, next) },
-                        enabled = inputEditable,
-                        label = { Text("输入新的执行要求") },
-                        placeholder = { Text("例如：先只检查差异，不要直接修改文件") },
-                        minLines = 2,
-                        maxLines = 5,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = textPrimary,
-                            unfocusedTextColor = textPrimary,
-                            disabledTextColor = textMuted,
-                            focusedContainerColor = Color(0xFF0E131D),
-                            unfocusedContainerColor = Color(0xFF0E131D),
-                            disabledContainerColor = surfaceHigh,
-                            cursorColor = accent,
-                            focusedBorderColor = accent,
-                            unfocusedBorderColor = stroke,
-                            disabledBorderColor = stroke,
-                            focusedLabelColor = accent,
-                            unfocusedLabelColor = textMuted,
-                            focusedPlaceholderColor = textMuted,
-                            unfocusedPlaceholderColor = textMuted,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    if (activeItem.phase == QuickApprovalPhase.MODIFY_REJECT_UNCONFIRMED) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(amber.copy(alpha = 0.12f))
-                                .clickable {
-                                    onSetVerifiedNotExecuted(activeItem.token, !activeItem.userVerifiedNotExecuted)
-                                }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = activeItem.userVerifiedNotExecuted,
-                                onCheckedChange = { checked ->
-                                    onSetVerifiedNotExecuted(activeItem.token, checked)
-                                },
-                                colors = CheckboxDefaults.colors(checkedColor = amber),
-                            )
-                            Text(
-                                "已核实原操作未执行（仅勾选后可手动发送新要求）",
-                                color = textPrimary,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (activeItem.canStartModifyReject) {
-                            TextButton(
-                                onClick = { modifyExpandedForKey = null },
-                                modifier = Modifier.height(44.dp),
-                            ) { Text("取消", color = textMuted) }
-                            Button(
-                                onClick = { onRejectForModify(activeItem.token, activeItem.draftInstruction) },
-                                enabled = activeItem.draftInstruction.trim().isNotEmpty(),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = danger, contentColor = Color(0xFF0D1017)),
-                                modifier = Modifier.weight(1f).height(44.dp),
-                            ) { Text("先拒绝原操作", maxLines = 1, fontWeight = FontWeight.SemiBold) }
-                        } else if (activeItem.phase == QuickApprovalPhase.SUBMITTING) {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().height(44.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    CircularProgressIndicator(Modifier.size(16.dp), color = amber, strokeWidth = 2.dp)
-                                    Text("正在提交拒绝…", color = amber, fontSize = 13.sp)
-                                }
-                            }
-                        } else if (activeItem.phase == QuickApprovalPhase.MODIFY_SENDING_PROMPT) {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().height(44.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    CircularProgressIndicator(Modifier.size(16.dp), color = accent, strokeWidth = 2.dp)
-                                    Text("正在提交新要求…", color = accent, fontSize = 13.sp)
-                                }
-                            }
-                        } else if (activeItem.phase == QuickApprovalPhase.MODIFY_PROMPT_SUBMITTED) {
-                            Text(
-                                "新要求已提交（电脑尚未确认执行）",
-                                color = accent,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            )
-                        } else {
-                            Button(
-                                onClick = { onSendModifyPrompt(activeItem.token, activeItem.draftInstruction) },
-                                enabled = activeItem.canSendModifyPrompt,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF0D1017)),
-                                modifier = Modifier.fillMaxWidth().height(44.dp),
-                            ) {
-                                Text(
-                                    if (activeItem.phase == QuickApprovalPhase.MODIFY_PROMPT_FAILED) "重试发送新要求" else "发送新要求",
-                                    maxLines = 1,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(
-                    onClick = { onOpenApp(activeItem.token.sessionId, activeItem.token.hostId) },
-                ) { Text("打开应用核对", color = textMuted, fontSize = 12.sp) }
-                TextButton(onClick = onDismiss) {
-                    Text("收起", color = accent, fontSize = 12.sp)
-                }
             }
         }
     }
 }
 
 @Composable
-private fun MetaRow(
-    label: String,
-    value: String,
-    labelColor: Color,
-    valueColor: Color,
-    mono: Boolean = false,
+private fun SheetHead(title: String, body: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = p.accent, modifier = Modifier.size(23.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(title, style = MaterialTheme.typography.titleLarge, color = p.text, modifier = Modifier.weight(1f))
+        IconBtn(Icons.close, "关闭", onDismiss, tint = p.text2, size = 40.dp, iconSize = 19.dp)
+    }
+    Text(body, style = MaterialTheme.typography.bodyMedium, color = p.text2, modifier = Modifier.padding(top = 6.dp, bottom = 18.dp))
+}
+
+@Composable
+private fun TwoButtons(quiet: String, onQuiet: () -> Unit, main: String, onMain: () -> Unit, mainEnabled: Boolean = true, mainTone: Tone = Tone.Primary) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        SoftButton(quiet, onQuiet, Modifier.weight(1f))
+        SoftButton(main, onMain, Modifier.weight(1f), tone = mainTone, enabled = mainEnabled)
+    }
+}
+
+private fun phaseLabel(phase: QuickApprovalPhase): String? = when (phase) {
+    QuickApprovalPhase.IDLE -> null
+    QuickApprovalPhase.SUBMITTING -> "正在提交"
+    QuickApprovalPhase.CONFIRMED -> "电脑已确认"
+    QuickApprovalPhase.SUBMITTED_UNCONFIRMED -> "已提交，电脑还没确认"
+    QuickApprovalPhase.FAILED -> "没处理成功"
+    QuickApprovalPhase.MODIFY_REJECT_CONFIRMED -> "原来的操作已拒绝"
+    QuickApprovalPhase.MODIFY_REJECT_UNCONFIRMED -> "拒绝已提交，电脑还没确认"
+    QuickApprovalPhase.MODIFY_SENDING_PROMPT -> "正在发新要求"
+    QuickApprovalPhase.MODIFY_PROMPT_SUBMITTED -> "新要求已提交"
+    QuickApprovalPhase.MODIFY_PROMPT_FAILED -> "新要求没发出去"
+    QuickApprovalPhase.EXPIRED_OR_GONE -> "已失效"
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.ActiveApproval(
+    item: QuickApprovalItem,
+    feed: QuickApprovalFeedState,
+    queue: List<QuickApprovalItem>,
+    animate: Boolean,
+    modifying: Boolean,
+    onSelect: (String) -> Unit,
+    onModifying: (Boolean) -> Unit,
+    onApproveOnce: (ApprovalToken) -> Unit,
+    onDeny: (ApprovalToken) -> Unit,
+    onRejectForModify: (ApprovalToken, String) -> Unit,
+    onUpdateDraft: (ApprovalToken, String) -> Unit,
+    onSetVerifiedNotExecuted: (ApprovalToken, Boolean) -> Unit,
+    onSendModifyPrompt: (ApprovalToken, String) -> Unit,
+    onRefresh: () -> Unit,
+    onOpenApp: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    val p = LocalPalette.current
+    val layout = LocalWindowLayout.current
+    val phase = item.phase
+    val key = item.token.stableKey()
+    val report = remember(item.tool, item.reason) { ApprovalRisk.analyze(item.tool, item.reason) }
+    val armed = rememberArmed(key)
+    val confirmed = phase == QuickApprovalPhase.CONFIRMED
+    val waiting = phase == QuickApprovalPhase.IDLE || phase == QuickApprovalPhase.SUBMITTING ||
+        phase == QuickApprovalPhase.SUBMITTED_UNCONFIRMED || phase == QuickApprovalPhase.MODIFY_REJECT_UNCONFIRMED ||
+        phase == QuickApprovalPhase.MODIFY_SENDING_PROMPT
+    val stateColor = when (phase) {
+        QuickApprovalPhase.CONFIRMED -> p.mint
+        QuickApprovalPhase.MODIFY_REJECT_CONFIRMED, QuickApprovalPhase.MODIFY_PROMPT_SUBMITTED -> p.accent
+        QuickApprovalPhase.FAILED, QuickApprovalPhase.MODIFY_PROMPT_FAILED, QuickApprovalPhase.EXPIRED_OR_GONE -> p.danger
+        else -> p.amber
+    }
+    val modifyPanel = modifying || phase == QuickApprovalPhase.MODIFY_REJECT_CONFIRMED ||
+        phase == QuickApprovalPhase.MODIFY_REJECT_UNCONFIRMED || phase == QuickApprovalPhase.MODIFY_SENDING_PROMPT ||
+        phase == QuickApprovalPhase.MODIFY_PROMPT_SUBMITTED || phase == QuickApprovalPhase.MODIFY_PROMPT_FAILED
+    BackHandler(enabled = modifyPanel && item.canStartModifyReject) { onModifying(false) }
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        WhaleStatusBadge(ringColor = stateColor, animate = animate && (waiting || confirmed), showConfirmedCheck = confirmed)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                if (phase == QuickApprovalPhase.IDLE || phase == QuickApprovalPhase.SUBMITTING) ApprovalCopy.headline(item.tool) else phaseLabel(phase).orEmpty(),
+                style = MaterialTheme.typography.titleMedium,
+                color = if (confirmed) p.mint else p.text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                listOf(item.hostName.ifBlank { feed.hostName }, item.sessionTitle).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "当前会话" },
+                style = MaterialTheme.typography.bodySmall,
+                color = p.text2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        IconBtn(Icons.refresh, "刷新", onRefresh, tint = p.text2, size = 40.dp, iconSize = 18.dp)
+        IconBtn(Icons.close, "关闭", onDismiss, tint = p.text2, size = 40.dp, iconSize = 19.dp)
+    }
+
+    Column(
+        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(top = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(label, color = labelColor, fontSize = 12.sp, modifier = Modifier.width(34.dp))
-        Text(
-            value,
-            color = valueColor,
-            fontSize = 12.sp,
-            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+        if (queue.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                queue.forEachIndexed { idx, entry ->
+                    val entryKey = entry.token.stableKey()
+                    val on = entryKey == key
+                    Text(
+                        "${idx + 1}. ${entry.sessionTitle.ifBlank { "待批" }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (on) p.accent else p.text2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 180.dp).clip(CircleShape).background(if (on) p.tint else p.cardHigh).clickable { onSelect(entryKey) }.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
+        if (!feed.lastNotice.isNullOrBlank()) NoticeBar(feed.lastNotice, tone = Tone.Wait, lines = 6)
+        ApprovalDetail(item.tool, item.reason, report, (layout.heightDp * if (layout.isCompactHeight || modifyPanel) 0.24f else 0.36f).dp)
+        if (!item.statusNote.isNullOrBlank()) {
+            NoticeBar(
+                item.statusNote,
+                tone = when (phase) {
+                    QuickApprovalPhase.CONFIRMED -> Tone.Soft
+                    QuickApprovalPhase.FAILED, QuickApprovalPhase.MODIFY_PROMPT_FAILED, QuickApprovalPhase.EXPIRED_OR_GONE -> Tone.Danger
+                    else -> Tone.Wait
+                },
+                lines = 6,
+            )
+        }
+        AnimatedVisibility(visible = modifyPanel) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("先拒绝这一步，等电脑确认后，再把新要求发过去。", style = MaterialTheme.typography.bodySmall, color = p.text2)
+                ModifyField(
+                    value = item.draftInstruction,
+                    onChange = { onUpdateDraft(item.token, it) },
+                    enabled = phase != QuickApprovalPhase.SUBMITTING && phase != QuickApprovalPhase.MODIFY_SENDING_PROMPT && phase != QuickApprovalPhase.MODIFY_PROMPT_SUBMITTED,
+                )
+                if (phase == QuickApprovalPhase.MODIFY_REJECT_UNCONFIRMED) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(Radius.medium).background(p.amberSoft).clickable { onSetVerifiedNotExecuted(item.token, !item.userVerifiedNotExecuted) }.padding(end = 14.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = item.userVerifiedNotExecuted,
+                            onCheckedChange = { onSetVerifiedNotExecuted(item.token, it) },
+                            colors = CheckboxDefaults.colors(checkedColor = p.amber, uncheckedColor = p.amber, checkmarkColor = p.amberSoft),
+                        )
+                        Text("我看过了，原来的操作没有执行（勾上才能发新要求）", style = MaterialTheme.typography.bodySmall, color = p.text)
+                    }
+                }
+            }
+        }
+    }
+    Spacer(Modifier.padding(top = 14.dp))
+
+    when {
+        modifyPanel && item.canStartModifyReject ->
+            TwoButtons("返回", { onModifying(false) }, "先拒绝这一步", { if (armed) onRejectForModify(item.token, item.draftInstruction) }, item.draftInstruction.isNotBlank(), Tone.Danger)
+        modifyPanel && (phase == QuickApprovalPhase.SUBMITTING || phase == QuickApprovalPhase.MODIFY_SENDING_PROMPT) ->
+            SoftButton(if (phase == QuickApprovalPhase.SUBMITTING) "正在拒绝" else "正在发送", {}, Modifier.fillMaxWidth(), busy = true)
+        modifyPanel && phase != QuickApprovalPhase.MODIFY_PROMPT_SUBMITTED ->
+            SoftButton(
+                if (phase == QuickApprovalPhase.MODIFY_PROMPT_FAILED) "再发一次" else "发送新要求",
+                { onSendModifyPrompt(item.token, item.draftInstruction) },
+                Modifier.fillMaxWidth(),
+                tone = Tone.Primary,
+                enabled = item.canSendModifyPrompt,
+            )
+        phase == QuickApprovalPhase.IDLE || phase == QuickApprovalPhase.FAILED || phase == QuickApprovalPhase.SUBMITTING ->
+            ApprovalButtons(
+                risky = report.risky,
+                busy = phase == QuickApprovalPhase.SUBMITTING,
+                onAnswer = { allow -> if (armed) (if (allow) onApproveOnce(item.token) else onDeny(item.token)) },
+            )
+        else -> SoftButton("好", onDismiss, Modifier.fillMaxWidth())
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        if (!modifyPanel && item.canStartModifyReject) TextAction("拒绝并换个要求", { onModifying(true) }, icon = Icons.edit) else Spacer(Modifier.width(1.dp))
+        TextAction("打开应用看", onOpenApp, color = p.text2)
+    }
+}
+
+@Composable
+private fun ModifyField(value: String, onChange: (String) -> Unit, enabled: Boolean) {
+    val p = LocalPalette.current
+    val style = MaterialTheme.typography.bodyLarge.copy(color = if (enabled) p.text else p.text2, lineHeight = 23.fsp)
+    Box(Modifier.fillMaxWidth().heightIn(min = 76.dp).clip(Radius.medium).background(p.cardHigh).padding(horizontal = 16.dp, vertical = 13.dp)) {
+        if (value.isEmpty()) Text("新的要求，例如：先只检查差异，不要改文件", style = style, color = p.muted)
+        BasicTextField(
+            value = value,
+            onValueChange = onChange,
+            enabled = enabled,
+            maxLines = 5,
+            textStyle = style,
+            cursorBrush = SolidColor(p.accent),
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
@@ -689,45 +433,19 @@ private fun WhaleStatusBadge(
         rippleAlpha = settleRippleAlpha.value
     }
 
-    Box(
-        modifier = Modifier.size(46.dp),
-        contentAlignment = Alignment.Center,
-    ) {
+    val p = LocalPalette.current
+    Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
         if (rippleAlpha > 0.01f) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .scale(rippleScale)
-                    .alpha(rippleAlpha)
-                    .clip(CircleShape)
-                    .border(1.5.dp, ringColor, CircleShape),
-            )
+            Box(Modifier.size(42.dp).scale(rippleScale).alpha(rippleAlpha).clip(CircleShape).border(1.5.dp, ringColor, CircleShape))
         }
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(ringColor.copy(alpha = 0.16f))
-                .border(1.dp, ringColor.copy(alpha = 0.55f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
+        Box(Modifier.size(42.dp).clip(CircleShape).drawBehind { drawHeroLight(p.hero) }, contentAlignment = Alignment.Center) {
             if (showConfirmedCheck && checkScale.value > 0.05f) {
-                Icon(
-                    imageVector = MatIcons.Rounded.Check,
-                    contentDescription = "电脑已确认",
-                    tint = ringColor,
-                    modifier = Modifier.size(22.dp).scale(checkScale.value),
-                )
+                Icon(Icons.check, "电脑已确认", tint = Color(0xFF62D2C6), modifier = Modifier.size(23.dp).scale(checkScale.value))
             } else {
                 Image(
-                    painter = painterResource(id = R.drawable.ic_launcher_whale_fg),
-                    contentDescription = "鲸尾状态",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .graphicsLayer { translationY = floatY }
-                        .rotate(tilt),
+                    painter = painterResource(id = R.drawable.whale_tail),
+                    contentDescription = null,
+                    modifier = Modifier.size(30.dp).graphicsLayer { translationY = floatY }.rotate(tilt),
                 )
             }
         }

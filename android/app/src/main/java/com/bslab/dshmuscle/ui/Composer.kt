@@ -12,38 +12,38 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.MediaStore
 import android.util.Base64
-import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
-import androidx.compose.runtime.mutableIntStateOf
-import com.bslab.dshmuscle.data.VoiceRecorder
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -52,8 +52,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,6 +60,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,21 +69,31 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.bslab.dshmuscle.data.AttachmentBitmap
 import com.bslab.dshmuscle.data.FailedSendRecord
 import com.bslab.dshmuscle.data.FailedSendRestore
@@ -94,17 +103,23 @@ import com.bslab.dshmuscle.data.HostDisplayAction
 import com.bslab.dshmuscle.data.ImageAttachment
 import com.bslab.dshmuscle.data.SlashCommand
 import com.bslab.dshmuscle.data.StagedFile
+import com.bslab.dshmuscle.data.VoiceRecorder
 import com.bslab.dshmuscle.data.canSendPrompt
 import com.bslab.dshmuscle.data.estimatePcm16WavSeconds
 import com.bslab.dshmuscle.data.formatFileSize
 import com.bslab.dshmuscle.data.isAudioFileName
 import com.bslab.dshmuscle.data.isVideoFileName
 import com.bslab.dshmuscle.data.uniqueVoiceFileName
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class PickedImage(val attachment: ImageAttachment, val preview: ImageBitmap)
 
@@ -128,6 +143,14 @@ data class ComposerProps(
     val ghostSuggestion: GhostSuggestionItem? = null,
     val ghostRegenerating: Boolean = false,
     val failedSend: FailedSendRecord? = null,
+    /** Another panel (approval, question) owns the bottom edge; state is kept, nothing is drawn. */
+    val hidden: Boolean = false,
+    /** Home page: no conversation exists yet, so only what fits into a first message is offered. */
+    val firstMessage: Boolean = false,
+    val busy: Boolean = false,
+    val placeholder: String? = null,
+    /** Picked pictures; owned outside the composition so settings, rotation or panels never drop them. */
+    val images: SnapshotStateList<PickedImage>? = null,
 )
 
 @Stable
@@ -245,13 +268,18 @@ fun Composer(
     props: ComposerProps,
     actions: ComposerActions,
     remoteCommands: SharedFlow<RemoteComposerCommand>? = null,
+    /** Left part of the tool row: the model, or on the home page the project. */
+    model: ComposerPick? = null,
+    access: ComposerAccess? = null,
+    /** Stays next to the voice button, whole, whatever else has to shrink. */
+    quota: (@Composable () -> Unit)? = null,
+    status: List<ComposerStatus> = emptyList(),
 ) {
     val sessionId = props.sessionId
     val running = props.running
     val enabled = props.enabled
     val collapsed = props.collapsed
     val p = LocalPalette.current
-    val glass = LocalGlassStyle.current
     val haptics = LocalHaptics.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -259,7 +287,6 @@ fun Composer(
     var pendingFocus by remember { mutableStateOf(false) }
     val draft = remember(sessionId) { ComposerDraftHolder(props.initialDraft) }
     val currentActions by rememberUpdatedState(actions)
-    val glassBorderBrush = remember(glass, p) { glass.glassBorderBrush(p) }
     LaunchedEffect(draft, sessionId) {
         snapshotFlow { draft.value.text }
             .distinctUntilChanged()
@@ -277,7 +304,7 @@ fun Composer(
     var showAttachMenu by remember(sessionId) { mutableStateOf(false) }
     LaunchedEffect(running) { if (!running) steerMode = false }
     LaunchedEffect(collapsed) { if (collapsed) showAttachMenu = false }
-    val images = remember(sessionId) { mutableStateListOf<PickedImage>() }
+    val images = props.images ?: remember(sessionId) { mutableStateListOf<PickedImage>() }
     val currentSessionId by rememberUpdatedState(sessionId)
     var sessionGeneration by remember { mutableIntStateOf(0) }
     var voiceGeneration by remember { mutableIntStateOf(0) }
@@ -696,17 +723,75 @@ fun Composer(
         if (slashQuery == null) emptyList()
         else props.commands.filter { it.name.startsWith(slashQuery, ignoreCase = true) }.take(8)
     }
+    val voiceBusy = recordingVoice || finishingVoice || pendingVoice != null || props.transcribingVoice
 
-    Column(Modifier.navigationBarsPadding()) {
-        // Slim single-box collapsed mode when the user is scrolling/reading chat & thinking text.
-        if (collapsed) {
+    fun toggleRecording() {
+        if (recordingVoice) {
+            stopVoiceIntoChoice()
+            return
+        }
+        val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) beginVoiceRecord() else {
+            pickerOwner = sessionId
+            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun trySend() {
+        if (props.uploadingFile) {
+            haptics?.reject()
+            currentActions.onError("附件仍在上传，请等待完成后再发送")
+            return
+        }
+        if (encodingImagesCount > 0) {
+            haptics?.reject()
+            currentActions.onError("图片仍在处理中，请稍候再发送")
+            return
+        }
+        val total = images.sumOf { it.attachment.base64.length }
+        if (total > MAX_TOTAL_BYTES * 4 / 3) {
+            haptics?.reject()
+            currentActions.onError("图片太大，请减少张数")
+            return
+        }
+        val cur = draft.value
+        val accepted = submit(cur.text, images.map { it.attachment }, steerMode, cur.selection.end)
+        if (!accepted) {
+            // On the home page the message leaves only once its conversation exists, so nothing is cleared yet.
+            if (!props.firstMessage) haptics?.reject()
+            return
+        }
+        haptics?.click()
+        replaceTextAndMoveCursor("")
+        currentActions.onDraftChange("")
+        steerMode = false
+        currentActions.onClearFileRefs()
+        images.clear()
+    }
+
+    val canSend = !props.busy && canSendPrompt(
+        enabled = (enabled || props.offlineQueueEnabled) && !voiceBusy,
+        uploadingFile = props.uploadingFile,
+        encodingImages = encodingImagesCount > 0,
+        text = if (draft.hasNonBlankText) "x" else "",
+        imageCount = images.size,
+        stagedFileCount = props.stagedFiles.size,
+    )
+    val hasContent = draft.hasNonBlankText || images.isNotEmpty() || props.stagedFiles.isNotEmpty()
+
+    // Hidden means a request panel is docked instead, and that panel already keeps clear of the gesture bar.
+    val away = props.hidden && !voiceBusy
+    Column(if (away) Modifier else Modifier.navigationBarsPadding()) {
+        if (away) return@Column
+        // Slim bar while reading earlier messages.
+        if (collapsed && !voiceBusy) {
             CollapsedComposerBar(
+                status = status,
                 draft = draft,
                 running = running,
                 enabled = enabled,
                 offlineQueueEnabled = props.offlineQueueEnabled,
                 attachCount = images.size + props.stagedFiles.size,
-                glassBorderBrush = glassBorderBrush,
                 onExpand = {
                     pendingFocus = true
                     currentActions.onExpand()
@@ -743,25 +828,27 @@ fun Composer(
         AnimatedVisibility(showAttachMenu, enter = fadeIn(), exit = fadeOut()) {
             ComposerAttachMenu(
                 enabled = enabled,
-                showHostControls = props.showHostControls,
+                picturesOnly = props.firstMessage,
+                showHostControls = props.showHostControls && !props.firstMessage,
                 onTakePhoto = {
-                    haptics?.tick()
                     showAttachMenu = false
                     launchCameraCapture()
                 },
                 onRecordVideo = {
-                    haptics?.tick()
                     showAttachMenu = false
                     launchVideoCapture()
                 },
                 onPickMedia = {
-                    haptics?.tick()
                     showAttachMenu = false
                     pickerOwner = sessionId
-                    mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                    mediaPicker.launch(
+                        PickVisualMediaRequest(
+                            if (props.firstMessage) ActivityResultContracts.PickVisualMedia.ImageOnly
+                            else ActivityResultContracts.PickVisualMedia.ImageAndVideo,
+                        ),
+                    )
                 },
                 onPickFile = {
-                    haptics?.tick()
                     showAttachMenu = false
                     pickerOwner = sessionId
                     filePicker.launch(arrayOf("*/*"))
@@ -772,7 +859,6 @@ fun Composer(
                     currentActions.onHostDisplayAction(action)
                 },
                 onOpenHostOps = {
-                    haptics?.tick()
                     showAttachMenu = false
                     currentActions.onOpenHostOps()
                 },
@@ -780,21 +866,17 @@ fun Composer(
         }
 
         props.failedSend?.takeIf { it.sessionId == sessionId }?.let { record ->
-            ComposerFailedSendBanner(
-                record = record,
-                restoring = restoringFailedSend,
-                onRestore = {
-                    haptics?.tick()
-                    restoreFailedSend(record)
-                },
-                onDiscard = {
-                    haptics?.tick()
-                    currentActions.onConsumeFailedSend(record)
-                },
-            )
+            NoticeBar(
+                title = FailedSendRestore.notice(record),
+                body = FailedSendRestore.preview(record).takeIf { it.isNotEmpty() },
+                tone = Tone.Danger,
+                modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp),
+            ) {
+                TextAction(if (restoringFailedSend) "找回中" else "找回", { restoreFailedSend(record) }, enabled = !restoringFailedSend)
+                TextAction("丢弃", { currentActions.onConsumeFailedSend(record) }, color = p.text2, enabled = !restoringFailedSend)
+            }
         }
 
-        val voiceBusy = recordingVoice || finishingVoice || pendingVoice != null || props.transcribingVoice
         val showGhostCapsule = enabled && !voiceBusy && !props.uploadingFile &&
             encodingImagesCount == 0 && images.isEmpty() && props.stagedFiles.isEmpty() &&
             !running &&
@@ -818,27 +900,70 @@ fun Composer(
                     haptics?.confirm()
                     submit(item.text, emptyList(), false, -1)
                 },
-                onRegen = {
-                    haptics?.tick()
-                    currentActions.onRegenGhost(item.text)
-                },
-                onDismiss = {
-                    haptics?.tick()
-                    currentActions.onDismissGhost(item.key)
-                },
+                onRegen = { currentActions.onRegenGhost(item.text) },
+                onDismiss = { currentActions.onDismissGhost(item.key) },
             )
         }
 
-        val composerShape = RoundedCornerShape(22.dp)
+        val placeholder = props.placeholder?.takeIf { enabled } ?: when {
+            !enabled && props.offlineQueueEnabled -> "已断开，发送会先暂存"
+            !enabled -> "电脑未连接"
+            running && steerMode -> "插话，马上生效"
+            running -> "接着说，会排队发送"
+            else -> "发消息"
+        }
+        val oneLine = LocalWindowLayout.current.isCompactHeight
+        val attachButton: @Composable () -> Unit = {
+            IconBtn(
+                if (showAttachMenu) Icons.close else Icons.add,
+                if (showAttachMenu) "收起附件" else "添加附件",
+                { showAttachMenu = !showAttachMenu },
+                tint = if (showAttachMenu) p.accent else p.text2,
+                enabled = enabled,
+                size = 40.dp,
+                iconSize = 23.dp,
+            )
+        }
+        val input: @Composable (Modifier) -> Unit = { m ->
+            ComposerTextInput(
+                draft = draft,
+                placeholder = placeholder,
+                focusRequester = focusRequester,
+                onFocusChanged = actions.onInputFocusChanged,
+                maxLines = if (oneLine) 3 else 7,
+                modifier = m,
+            )
+        }
+        val buttons: @Composable RowScope.() -> Unit = {
+            quota?.invoke()
+            if (running && hasContent) {
+                SteerToggle(steerMode) { steerMode = !steerMode }
+                Spacer(Modifier.width(2.dp))
+            }
+            if (!(running && hasContent)) {
+                IconBtn(
+                    if (recordingVoice) Icons.stop else Icons.mic,
+                    if (recordingVoice) "结束录音" else "语音输入",
+                    ::toggleRecording,
+                    tint = if (recordingVoice) p.danger else p.text2,
+                    enabled = enabled && !props.busy && !finishingVoice && !props.transcribingVoice && !stagingVoice && (recordingVoice || pendingVoice == null),
+                    size = 40.dp,
+                    iconSize = 21.dp,
+                )
+                Spacer(Modifier.width(2.dp))
+            }
+            if (running) {
+                StopButton(filled = !hasContent) { currentActions.onStop() }
+                if (hasContent) Spacer(Modifier.width(4.dp))
+            }
+            if (!running || hasContent) SendButton(enabled = canSend, busy = props.busy, onClick = ::trySend)
+        }
+
         Column(
             Modifier
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-                .clip(composerShape)
-                .background(p.card.copy(alpha = if (glass.active) glass.barAlpha else 1f))
-                .let {
-                    if (running) it.border(1.dp, p.mint.copy(alpha = 0.4f), composerShape)
-                    else it.border(1.dp, glassBorderBrush, composerShape)
-                },
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp)
+                .floating(Radius.large),
         ) {
             ComposerAttachmentStrips(
                 images = images,
@@ -854,6 +979,7 @@ fun Composer(
                     pendingVoice = pendingVoice,
                     stagingVoice = stagingVoice,
                     transcribingVoice = props.transcribingVoice,
+                    allowAttach = !props.firstMessage,
                     enabled = enabled,
                     onCancelRecord = {
                         voiceGeneration++
@@ -886,213 +1012,158 @@ fun Composer(
                     },
                 )
             }
-            Row(
-                Modifier.padding(start = 6.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                IconButton(
-                    onClick = { haptics?.tick(); showAttachMenu = !showAttachMenu },
-                    enabled = enabled,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        if (showAttachMenu) Icons.close else Icons.add,
-                        "添加附件",
-                        tint = if (showAttachMenu) p.accent else if (enabled) p.muted else p.stroke,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                val placeholder = when {
-                    !enabled && props.offlineQueueEnabled -> "已断开，发送将暂存"
-                    !enabled -> "已断开"
-                    running && steerMode -> "插话（立即生效）…"
-                    running -> "排队发送…"
-                    else -> "发消息…"
-                }
-                ComposerTextInput(
-                    draft = draft,
-                    placeholder = placeholder,
-                    focusRequester = focusRequester,
-                    onFocusChanged = actions.onInputFocusChanged,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.size(2.dp))
-                if (running) {
-                    val modeColor = if (steerMode) p.amber else p.muted
-                    Text(
-                        if (steerMode) "插话" else "排队",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = modeColor,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier
-                            .padding(end = 4.dp, bottom = 7.dp)
-                            .clip(CircleShape)
-                            .background(if (steerMode) p.amber.copy(alpha = 0.16f) else p.cardHigh)
-                            .border(1.dp, if (steerMode) p.amber.copy(alpha = 0.6f) else p.stroke, CircleShape)
-                            .clickable { steerMode = !steerMode }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-                if (!running) {
-                    IconButton(
-                        onClick = {
-                            haptics?.click()
-                            if (recordingVoice) {
-                                stopVoiceIntoChoice()
-                            } else {
-                                val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                                    PackageManager.PERMISSION_GRANTED
-                                if (hasPerm) beginVoiceRecord() else {
-                                    pickerOwner = sessionId
-                                    micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                }
-                            }
-                        },
-                        enabled = enabled && !finishingVoice && !props.transcribingVoice && !stagingVoice && (recordingVoice || pendingVoice == null),
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(
-                            if (recordingVoice) Icons.stop else Icons.mic,
-                            "语音输入",
-                            tint = if (recordingVoice) p.danger else if (enabled && !props.transcribingVoice && !stagingVoice && pendingVoice == null) p.muted else p.stroke,
-                            modifier = Modifier.size(20.dp),
-                        )
+            if (oneLine) {
+                // Phone held sideways: one row, the rest of the height belongs to the conversation.
+                ComposerStatusLine(status, Modifier.padding(top = 2.dp))
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val choiceRoom = maxWidth * 0.36f
+                    Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        attachButton()
+                        input(Modifier.weight(1f).padding(horizontal = 4.dp))
+                        ComposerChoices(model, access, Modifier.widthIn(max = choiceRoom))
+                        buttons()
                     }
                 }
-                AnimatedVisibility(running, enter = fadeIn(), exit = fadeOut()) {
-                    IconButton(
-                        onClick = { haptics?.reject(); currentActions.onStop() },
-                        colors = IconButtonDefaults.iconButtonColors(containerColor = p.danger.copy(alpha = 0.16f), contentColor = p.danger),
-                        modifier = Modifier.padding(end = 4.dp).size(40.dp),
-                    ) { Icon(Icons.stop, "中断", modifier = Modifier.size(18.dp)) }
+            } else {
+                input(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 10.dp))
+                ComposerStatusLine(status)
+                Row(Modifier.padding(start = 3.dp, end = 6.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    attachButton()
+                    ComposerChoices(model, access, Modifier.weight(1f))
+                    buttons()
                 }
-                val canSend = canSendPrompt(
-                    enabled = (enabled || props.offlineQueueEnabled) && !voiceBusy,
-                    uploadingFile = props.uploadingFile,
-                    encodingImages = encodingImagesCount > 0,
-                    text = if (draft.hasNonBlankText) "x" else "",
-                    imageCount = images.size,
-                    stagedFileCount = props.stagedFiles.size,
-                )
-                IconButton(
-                    onClick = {
-                        if (props.uploadingFile) {
-                            haptics?.reject()
-                            currentActions.onError("附件仍在上传，请等待完成后再发送")
-                            return@IconButton
-                        }
-                        if (encodingImagesCount > 0) {
-                            haptics?.reject()
-                            currentActions.onError("图片仍在处理中，请稍候再发送")
-                            return@IconButton
-                        }
-                        val total = images.sumOf { it.attachment.base64.length }
-                        if (total > MAX_TOTAL_BYTES * 4 / 3) {
-                            haptics?.reject()
-                            currentActions.onError("图片太大，请减少张数")
-                            return@IconButton
-                        }
-                        haptics?.click()
-                        val cur = draft.value
-                        val accepted = submit(cur.text, images.map { it.attachment }, steerMode, cur.selection.end)
-                        if (!accepted) {
-                            haptics?.reject()
-                            return@IconButton
-                        }
-                        replaceTextAndMoveCursor("")
-                        currentActions.onDraftChange("")
-                        steerMode = false
-                        currentActions.onClearFileRefs()
-                        images.clear()
-                    },
-                    enabled = canSend,
-                    colors = IconButtonDefaults.iconButtonColors(
-                        containerColor = p.accent,
-                        contentColor = p.ink,
-                        disabledContainerColor = p.cardHigh,
-                        disabledContentColor = p.muted,
-                    ),
-                    modifier = Modifier.size(40.dp),
-                ) { Icon(Icons.send, "发送", modifier = Modifier.size(18.dp)) }
             }
         }
     }
 }
 
+/** Card that floats above the page: soft shadow in the light, a hairline in the dark. */
+@Composable
+internal fun Modifier.floating(shape: Shape): Modifier {
+    val p = LocalPalette.current
+    return when {
+        LocalGlassStyle.current.active -> panel(shape, bar = true)
+        p.isDark -> this.clip(shape).background(p.card).border(1.dp, p.stroke, shape)
+        else -> this
+            .shadow(9.dp, shape, clip = false, ambientColor = ShadowTint.copy(alpha = 0.55f), spotColor = ShadowTint.copy(alpha = 0.55f))
+            .clip(shape)
+            .background(p.card)
+    }
+}
+
+@Composable
+private fun SendButton(enabled: Boolean, busy: Boolean, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    val source = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .liquidPress(source, Motion.PRESS_SCALE)
+            .size(42.dp)
+            .clip(CircleShape)
+            .background(if (enabled || busy) p.accent else p.tint)
+            .clickable(source, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = "发送" },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = p.onAccent, strokeWidth = 2.dp)
+        else Icon(Icons.send, null, tint = if (enabled) p.onAccent else p.accent.copy(alpha = 0.7f), modifier = Modifier.size(21.dp))
+    }
+}
+
+/** Takes the place of the send button, so it ignores the second half of a double tap on send. */
+@Composable
+private fun StopButton(filled: Boolean, onStop: () -> Unit) {
+    val p = LocalPalette.current
+    val haptics = LocalHaptics.current
+    val armed = rememberArmed(Unit)
+    val source = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .liquidPress(source, Motion.PRESS_SCALE)
+            .size(42.dp)
+            .clip(CircleShape)
+            .background(if (filled) p.accent else p.cardHigh)
+            .clickable(source, LocalIndication.current, role = Role.Button) { if (armed) { haptics?.reject(); onStop() } }
+            .semantics { contentDescription = "中断" },
+        contentAlignment = Alignment.Center,
+    ) { Icon(Icons.stop, null, tint = if (filled) p.onAccent else p.danger, modifier = Modifier.size(23.dp)) }
+}
+
+/** What happens to text sent while the computer is busy: wait in line, or cut in right away. */
+@Composable
+private fun SteerToggle(steer: Boolean, onToggle: () -> Unit) {
+    val p = LocalPalette.current
+    val haptics = LocalHaptics.current
+    Text(
+        if (steer) "插话" else "排队",
+        style = MaterialTheme.typography.labelLarge,
+        color = if (steer) p.accent else p.text2,
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier
+            .heightIn(min = 38.dp)
+            .clip(Radius.small)
+            .background(if (steer) p.tint else p.cardHigh)
+            .clickable { haptics?.tick(); onToggle() }
+            .wrapContentHeight()
+            .padding(horizontal = 9.dp),
+    )
+}
+
 @Composable
 private fun CollapsedComposerBar(
+    status: List<ComposerStatus>,
     draft: ComposerDraftHolder,
     running: Boolean,
     enabled: Boolean,
     offlineQueueEnabled: Boolean,
     attachCount: Int,
-    glassBorderBrush: androidx.compose.ui.graphics.Brush,
     onExpand: () -> Unit,
     onStop: () -> Unit,
 ) {
     val p = LocalPalette.current
-    val glass = LocalGlassStyle.current
-    val collapsedShape = RoundedCornerShape(20.dp)
     val collapsedText = draft.value.text
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp)
+            .floating(RoundedCornerShape(24.dp)),
+    ) {
+    ComposerStatusLine(status, Modifier.padding(top = 2.dp))
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-            .clip(collapsedShape)
-            .background(p.card.copy(alpha = if (glass.active) glass.barAlpha else 1f))
-            .let {
-                if (running) it.border(1.dp, p.mint.copy(alpha = 0.45f), collapsedShape)
-                else it.border(1.dp, glassBorderBrush, collapsedShape)
-            }
             .clickable(onClick = onExpand)
-            .padding(start = 14.dp, end = if (running) 8.dp else 14.dp, top = 8.dp, bottom = 8.dp)
-            .heightIn(min = 28.dp),
+            .padding(start = 18.dp, end = if (running) 5.dp else 18.dp)
+            .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (running) {
-            Dot(p.mint, pulse = true, size = 7)
+            WaterRipple(width = 30.dp)
+            Spacer(Modifier.width(10.dp))
         }
         Text(
-            collapsedText.ifBlank {
+            collapsedText.replace('\n', ' ').ifBlank {
                 when {
-                    !enabled && offlineQueueEnabled -> "已断开 · 点此暂存消息…"
-                    !enabled -> "已断开"
-                    running -> "运行中 · 点此输入或插话…"
-                    attachCount > 0 -> "已选 $attachCount 个附件 · 点此输入…"
-                    else -> "点此输入…"
+                    !enabled && offlineQueueEnabled -> "已断开，点这里写好先存着"
+                    !enabled -> "电脑未连接"
+                    running -> "电脑正在处理，点这里补充"
+                    attachCount > 0 -> "已选 $attachCount 个附件"
+                    else -> "发消息"
                 }
             },
             style = MaterialTheme.typography.bodyMedium,
+            fontSize = 15.5.fsp,
             color = if (collapsedText.isBlank()) p.muted else p.text,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         if (attachCount > 0 && collapsedText.isNotBlank()) {
-            Text(
-                "附件 $attachCount",
-                style = MaterialTheme.typography.labelSmall,
-                color = p.accent,
-                maxLines = 1,
-                softWrap = false,
-            )
+            Text("$attachCount 个附件", style = MaterialTheme.typography.labelMedium, color = p.accent, maxLines = 1, softWrap = false)
         }
-        if (running) {
-            Text(
-                "中断",
-                style = MaterialTheme.typography.labelMedium,
-                color = p.danger,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(p.danger.copy(alpha = 0.14f))
-                    .clickable(onClick = onStop)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            )
-        }
+        if (running) IconBtn(Icons.stop, "中断", onStop, tint = p.danger, size = 40.dp, iconSize = 23.dp)
+    }
     }
 }
 
@@ -1104,22 +1175,23 @@ private fun SlashSuggestionsList(
     val p = LocalPalette.current
     LazyColumn(
         Modifier
+            .fillMaxWidth()
             .padding(horizontal = 12.dp)
-            .heightIn(max = 260.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(p.card)
-            .border(1.dp, p.stroke, RoundedCornerShape(18.dp)),
+            .padding(bottom = 8.dp)
+            .heightIn(max = 280.dp)
+            .floating(RoundedCornerShape(20.dp)),
+        contentPadding = PaddingValues(vertical = 6.dp),
     ) {
         items(suggestions, key = { it.name }) { c ->
             Column(
                 Modifier
                     .fillMaxWidth()
                     .clickable { onPick(c) }
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 18.dp, vertical = 9.dp),
             ) {
-                Text("/" + c.name, style = MaterialTheme.typography.titleMedium.copy(fontFamily = Mono), color = p.accent)
+                Text("/" + c.name, style = MaterialTheme.typography.titleSmall.copy(fontFamily = Mono), color = p.accent)
                 val desc = com.bslab.dshmuscle.data.TextLocalization.localizeSlashCommandDescription(c.name, c.description)
-                desc?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 2) }
+                desc?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.text2, maxLines = 2) }
             }
         }
     }
@@ -1133,23 +1205,25 @@ private fun FileRefSuggestionsList(
     val p = LocalPalette.current
     LazyColumn(
         Modifier
-            .padding(horizontal = 10.dp)
-            .heightIn(max = 220.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(p.card)
-            .border(1.dp, p.stroke, RoundedCornerShape(14.dp)),
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 8.dp)
+            .heightIn(max = 240.dp)
+            .floating(RoundedCornerShape(20.dp)),
+        contentPadding = PaddingValues(vertical = 6.dp),
     ) {
         items(fileRefs, key = { it.path }) { ref ->
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 42.dp)
                     .clickable { onPick(ref) }
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(if (ref.isDir) Icons.folder else Icons.file, null, tint = if (ref.isDir) p.accent else p.muted, modifier = Modifier.size(16.dp))
-                Text(ref.path, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono), color = p.text, maxLines = 1)
+                Icon(if (ref.isDir) Icons.folder else fileIcon(ref.path), null, tint = if (ref.isDir) p.accent else p.text2, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(ref.path, style = MaterialTheme.typography.bodyMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -1158,6 +1232,7 @@ private fun FileRefSuggestionsList(
 @Composable
 private fun ComposerAttachMenu(
     enabled: Boolean,
+    picturesOnly: Boolean,
     showHostControls: Boolean,
     onTakePhoto: () -> Unit,
     onRecordVideo: () -> Unit,
@@ -1170,141 +1245,29 @@ private fun ComposerAttachMenu(
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(p.card)
-            .border(1.dp, p.stroke, RoundedCornerShape(16.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 8.dp)
+            .floating(RoundedCornerShape(20.dp))
+            .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            AttachMenuTile(
-                icon = Icons.camera,
-                label = "拍照",
-                enabled = enabled,
-                modifier = Modifier.weight(1f),
-                onLongClick = onRecordVideo,
-                onClick = onTakePhoto,
-            )
-            AttachMenuTile(
-                icon = Icons.video,
-                label = "录像",
-                enabled = enabled,
-                modifier = Modifier.weight(1f),
-                onClick = onRecordVideo,
-            )
-            AttachMenuTile(
-                icon = Icons.photo,
-                label = "相册",
-                enabled = enabled,
-                modifier = Modifier.weight(1f),
-                onClick = onPickMedia,
-            )
-            AttachMenuTile(
-                icon = Icons.file,
-                label = "文件",
-                enabled = enabled,
-                modifier = Modifier.weight(1f),
-                onClick = onPickFile,
-            )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionTile(Icons.camera, "拍照", Modifier.weight(1f), enabled = enabled, onLongClick = if (picturesOnly) null else onRecordVideo, onClick = onTakePhoto)
+            ActionTile(Icons.photo, "相册", Modifier.weight(1f), enabled = enabled, onClick = onPickMedia)
+            if (!picturesOnly) {
+                ActionTile(Icons.video, "录像", Modifier.weight(1f), enabled = enabled, onClick = onRecordVideo)
+                ActionTile(Icons.file, "文件", Modifier.weight(1f), enabled = enabled, onClick = onPickFile)
+            }
         }
         if (showHostControls) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                AttachMenuTile(
-                    icon = Icons.screenOff,
-                    label = "息屏",
-                    enabled = enabled,
-                    modifier = Modifier.weight(1f),
-                ) { onHostDisplayAction(HostDisplayAction.Sleep) }
-                AttachMenuTile(
-                    icon = Icons.screenOn,
-                    label = "亮屏",
-                    enabled = enabled,
-                    modifier = Modifier.weight(1f),
-                ) { onHostDisplayAction(HostDisplayAction.Wake) }
-                AttachMenuTile(
-                    icon = Icons.lock,
-                    label = "锁屏",
-                    enabled = enabled,
-                    modifier = Modifier.weight(1f),
-                ) { onHostDisplayAction(HostDisplayAction.Lock) }
-                AttachMenuTile(
-                    icon = Icons.computer,
-                    label = "维护",
-                    enabled = enabled,
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenHostOps,
-                )
+            Text("控制电脑屏幕", style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionTile(Icons.screenOff, "息屏", Modifier.weight(1f), enabled = enabled) { onHostDisplayAction(HostDisplayAction.Sleep) }
+                ActionTile(Icons.screenOn, "亮屏", Modifier.weight(1f), enabled = enabled) { onHostDisplayAction(HostDisplayAction.Wake) }
+                ActionTile(Icons.lock, "锁屏", Modifier.weight(1f), enabled = enabled) { onHostDisplayAction(HostDisplayAction.Lock) }
+                ActionTile(Icons.computer, "维护", Modifier.weight(1f), enabled = enabled, onClick = onOpenHostOps)
             }
         }
-    }
-}
-
-@Composable
-private fun ComposerFailedSendBanner(
-    record: FailedSendRecord,
-    restoring: Boolean,
-    onRestore: () -> Unit,
-    onDiscard: () -> Unit,
-) {
-    val p = LocalPalette.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(p.danger.copy(alpha = 0.12f))
-            .border(1.dp, p.danger.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                FailedSendRestore.notice(record),
-                style = MaterialTheme.typography.bodySmall,
-                color = p.text,
-            )
-            val preview = FailedSendRestore.preview(record)
-            if (preview.isNotEmpty()) {
-                Text(
-                    "原文：$preview",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = p.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        Text(
-            if (restoring) "找回中…" else "找回",
-            style = MaterialTheme.typography.labelMedium,
-            color = if (restoring) p.muted else p.accent,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(p.accent.copy(alpha = 0.16f))
-                .clickable(enabled = !restoring, onClick = onRestore)
-                .padding(horizontal = 9.dp, vertical = 4.dp),
-        )
-        Text(
-            "丢弃",
-            style = MaterialTheme.typography.labelMedium,
-            color = p.muted,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier
-                .clip(CircleShape)
-                .clickable(enabled = !restoring, onClick = onDiscard)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-        )
     }
 }
 
@@ -1318,41 +1281,35 @@ private fun ComposerGhostSuggestionBanner(
     onDismiss: () -> Unit,
 ) {
     val p = LocalPalette.current
-    val glass = LocalGlassStyle.current
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(p.card.copy(alpha = if (glass.active) glass.barAlpha else 0.96f))
-            .border(1.dp, p.accent.copy(alpha = 0.36f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 8.dp)
+            .panel(Radius.medium, p.tint)
             .combinedClickable(onClick = onFill, onLongClick = onSendDirect)
-            .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(Icons.model, null, tint = p.accent, modifier = Modifier.size(15.dp))
+        Icon(Icons.model, null, tint = p.accent, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(9.dp))
         Text(
             item.text,
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodyMedium,
             color = p.text,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        IconButton(onClick = onSendDirect, modifier = Modifier.size(28.dp)) {
-            Icon(Icons.send, "直接发送建议", tint = p.accent, modifier = Modifier.size(15.dp))
-        }
-        IconButton(onClick = onRegen, enabled = !regenerating, modifier = Modifier.size(28.dp)) {
-            if (regenerating) {
-                CircularProgressIndicator(Modifier.size(13.dp), color = p.accent, strokeWidth = 1.6.dp)
-            } else {
-                Icon(Icons.refresh, "换一条建议", tint = p.muted, modifier = Modifier.size(15.dp))
+        IconBtn(Icons.send, "直接发送建议", onSendDirect, tint = p.accent, size = 36.dp, iconSize = 18.dp)
+        if (regenerating) {
+            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(15.dp), color = p.accent, strokeWidth = 1.8.dp)
             }
+        } else {
+            IconBtn(Icons.refresh, "换一条建议", onRegen, tint = p.text2, size = 36.dp, iconSize = 16.dp)
         }
-        IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
-            Icon(Icons.close, "关闭建议", tint = p.muted, modifier = Modifier.size(14.dp))
-        }
+        IconBtn(Icons.close, "关闭建议", onDismiss, tint = p.text2, size = 36.dp, iconSize = 16.dp)
     }
 }
 
@@ -1367,43 +1324,45 @@ private fun ComposerAttachmentStrips(
     val p = LocalPalette.current
     if (images.isNotEmpty()) {
         Row(
-            Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 12.dp),
+            Modifier.horizontalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, top = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             images.forEachIndexed { i, img ->
                 Box {
-                    Image(img.preview, null, contentScale = ContentScale.Crop, modifier = Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)))
+                    Image(img.preview, "已选图片 ${i + 1}", contentScale = ContentScale.Crop, modifier = Modifier.size(72.dp).clip(Radius.small))
                     Box(
-                        Modifier.align(Alignment.TopEnd).padding(3.dp).size(20.dp).clip(CircleShape).background(p.ink.copy(alpha = 0.7f))
-                            .clickable { onRemoveImage(i) },
+                        Modifier.align(Alignment.TopEnd).size(32.dp).clip(CircleShape).clickable { onRemoveImage(i) }.padding(5.dp),
                         contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.close, "移除", tint = p.text, modifier = Modifier.size(14.dp)) }
+                    ) {
+                        Box(Modifier.size(22.dp).clip(CircleShape).background(Color(0xA6091420)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.close, "移除", tint = Color.White, modifier = Modifier.size(13.dp))
+                        }
+                    }
                 }
             }
         }
     }
     if (stagedFiles.isNotEmpty() || uploadingFile) {
         Row(
-            Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.horizontalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, top = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (uploadingFile) {
-                Text("上传中…", style = MaterialTheme.typography.labelMedium, color = p.accent)
+                CircularProgressIndicator(Modifier.size(15.dp), color = p.accent, strokeWidth = 1.8.dp)
+                Text("上传中", style = MaterialTheme.typography.bodySmall, color = p.text2)
             }
             stagedFiles.forEach { f ->
                 Row(
-                    Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(p.cardHigh)
-                        .border(1.dp, p.stroke, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    Modifier.heightIn(min = 38.dp).clip(Radius.small).background(p.cardHigh).padding(start = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Icon(Icons.file, null, tint = p.accent, modifier = Modifier.size(14.dp))
-                    Text("${f.name} (${formatFileSize(f.bytes)})", style = MaterialTheme.typography.labelMedium, color = p.text, maxLines = 1)
-                    Icon(Icons.close, "移除", tint = p.muted, modifier = Modifier.size(14.dp).clickable { onRemoveStagedFile(f.receiptId) })
+                    Icon(fileIcon(f.name), null, tint = p.accent, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text(f.name, style = MaterialTheme.typography.bodySmall, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(formatFileSize(f.bytes), style = MaterialTheme.typography.labelMedium, color = p.muted, maxLines = 1)
+                    IconBtn(Icons.close, "移除", { onRemoveStagedFile(f.receiptId) }, tint = p.muted, size = 36.dp, iconSize = 14.dp)
                 }
             }
         }
@@ -1417,6 +1376,7 @@ private fun ComposerVoiceBar(
     pendingVoice: PendingVoice?,
     stagingVoice: Boolean,
     transcribingVoice: Boolean,
+    allowAttach: Boolean,
     enabled: Boolean,
     onCancelRecord: () -> Unit,
     onFinishRecord: () -> Unit,
@@ -1425,111 +1385,38 @@ private fun ComposerVoiceBar(
     onAttachPending: (PendingVoice) -> Unit,
 ) {
     val p = LocalPalette.current
+    fun clock(total: Int) = "%02d:%02d".format(total / 60, total % 60)
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (recordingVoice) p.danger.copy(alpha = 0.14f) else p.accent.copy(alpha = 0.14f))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 12.dp)
+            .heightIn(min = 46.dp)
+            .clip(Radius.small)
+            .background(if (recordingVoice) p.dangerSoft else p.cardHigh)
+            .padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (recordingVoice) {
             Dot(p.danger, pulse = true, size = 8)
-            val m = recordSeconds / 60
-            val s = recordSeconds % 60
-            Text(
-                "录音中 %02d:%02d".format(m, s),
-                style = MaterialTheme.typography.labelMedium,
-                color = p.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                "取消",
-                style = MaterialTheme.typography.labelMedium,
-                color = p.muted,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier
-                    .clickable(onClick = onCancelRecord)
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-            )
-            Text(
-                "完成",
-                style = MaterialTheme.typography.labelMedium,
-                color = p.accent,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(p.accent.copy(alpha = 0.18f))
-                    .clickable(onClick = onFinishRecord)
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-            )
+            Spacer(Modifier.width(10.dp))
+            Text("录音 ${clock(recordSeconds)}", style = MaterialTheme.typography.bodyMedium, color = p.text, maxLines = 1, modifier = Modifier.weight(1f))
+            TextAction("取消", onCancelRecord, color = p.text2)
+            TextAction("完成", onFinishRecord)
         } else if (pendingVoice != null) {
-            Icon(Icons.mic, null, tint = p.accent, modifier = Modifier.size(15.dp))
-            val m = pendingVoice.durationSeconds / 60
-            val s = pendingVoice.durationSeconds % 60
             Text(
-                if (stagingVoice) "暂存中 %02d:%02d".format(m, s) else "已录 %02d:%02d".format(m, s),
-                style = MaterialTheme.typography.labelMedium,
+                if (stagingVoice) "正在存 ${clock(pendingVoice.durationSeconds)}" else "已录 ${clock(pendingVoice.durationSeconds)}",
+                style = MaterialTheme.typography.bodyMedium,
                 color = p.text,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Text(
-                "丢弃",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (stagingVoice) p.muted.copy(alpha = 0.5f) else p.muted,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier
-                    .clickable(enabled = !stagingVoice, onClick = onDiscardPending)
-                    .padding(horizontal = 5.dp, vertical = 3.dp),
-            )
-            Text(
-                "转文字",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (enabled && !stagingVoice && !transcribingVoice) p.text else p.muted.copy(alpha = 0.5f),
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(p.cardHigh)
-                    .border(1.dp, p.stroke, CircleShape)
-                    .clickable(enabled = enabled && !stagingVoice && !transcribingVoice) {
-                        onTranscribePending(pendingVoice)
-                    }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-            Text(
-                if (stagingVoice) "暂存中…" else "原声附件",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (enabled && !stagingVoice) p.ink else p.muted,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (enabled && !stagingVoice) p.accent else p.cardHigh)
-                    .clickable(enabled = enabled && !stagingVoice) {
-                        onAttachPending(pendingVoice)
-                    }
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-            )
+            TextAction("丢弃", onDiscardPending, color = p.text2, enabled = !stagingVoice)
+            if (allowAttach) TextAction("发原声", { onAttachPending(pendingVoice) }, color = p.text2, enabled = enabled && !stagingVoice)
+            TextAction("转文字", { onTranscribePending(pendingVoice) }, enabled = enabled && !stagingVoice && !transcribingVoice)
         } else {
-            Dot(p.accent, pulse = true, size = 8)
-            Text(
-                "正在通过电脑端转写语音…",
-                style = MaterialTheme.typography.labelMedium,
-                color = p.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            WaterRipple(width = 30.dp)
+            Spacer(Modifier.width(10.dp))
+            Text("电脑正在把语音转成文字", style = MaterialTheme.typography.bodyMedium, color = p.text2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
     }
 }
@@ -1540,10 +1427,11 @@ private fun ComposerTextInput(
     placeholder: String,
     focusRequester: FocusRequester,
     onFocusChanged: (Boolean) -> Unit = {},
+    maxLines: Int = 7,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
-    val baseStyle = MaterialTheme.typography.bodyLarge
+    val baseStyle = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.fsp)
     val textStyle = remember(baseStyle, p.text) { baseStyle.copy(color = p.text) }
     val cursorBrush = remember(p.accent) { SolidColor(p.accent) }
     val current = draft.value
@@ -1552,7 +1440,7 @@ private fun ComposerTextInput(
         onValueChange = draft.onValueChange,
         textStyle = textStyle,
         cursorBrush = cursorBrush,
-        maxLines = 6,
+        maxLines = maxLines,
         modifier = modifier
             .focusRequester(focusRequester)
             .onFocusChanged { onFocusChanged(it.isFocused) },
@@ -1561,17 +1449,11 @@ private fun ComposerTextInput(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 40.dp)
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                    .padding(vertical = 7.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (current.text.isEmpty()) {
-                    Text(
-                        placeholder,
-                        color = p.muted,
-                        style = baseStyle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Text(placeholder, color = p.muted, style = baseStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 innerTextField()
             }
@@ -1579,46 +1461,43 @@ private fun ComposerTextInput(
     )
 }
 
+/** A choice shown inside the composer: plain text, optionally opening a picker. */
 @Composable
-private fun AttachMenuTile(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    compactVertical: Boolean = false,
-    onLongClick: (() -> Unit)? = null,
+internal fun ComposerChip(
+    text: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    color: Color = LocalPalette.current.text,
+    strong: Boolean = false,
+    chevron: Boolean = false,
+    close: Boolean = false,
+    label: String? = null,
+    maxTextWidth: Dp = 168.dp,
 ) {
     val p = LocalPalette.current
-    val baseModifier = modifier
-        .clip(RoundedCornerShape(12.dp))
-        .background(p.cardHigh)
-        .let {
-            if (onLongClick != null) {
-                it.combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
-            } else {
-                it.clickable(enabled = enabled, onClick = onClick)
-            }
-        }
-    if (compactVertical) {
-        Column(
-            baseModifier.padding(horizontal = 4.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Icon(icon, label, tint = if (enabled) p.accent else p.stroke, modifier = Modifier.size(19.dp))
-            Spacer(Modifier.size(3.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium, color = if (enabled) p.text else p.muted, maxLines = 1)
-        }
-    } else {
-        Row(
-            baseModifier.padding(horizontal = 10.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Icon(icon, label, tint = if (enabled) p.accent else p.stroke, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.size(6.dp))
-            Text(label, style = MaterialTheme.typography.labelLarge, color = if (enabled) p.text else p.muted, maxLines = 1)
+    val haptics = LocalHaptics.current
+    Row(
+        modifier
+            .heightIn(min = 38.dp)
+            .clip(Radius.small)
+            .clickable(role = Role.Button) { haptics?.tick(); onClick() }
+            .let { m -> if (label != null) m.semantics { contentDescription = label } else m }
+            .padding(horizontal = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodySmall,
+            fontSize = 13.5.fsp,
+            fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = maxTextWidth),
+        )
+        if (chevron || close) {
+            Spacer(Modifier.width(3.dp))
+            Icon(if (close) Icons.close else Icons.expand, null, tint = p.muted, modifier = Modifier.size(if (close) 13.dp else 15.dp))
         }
     }
 }

@@ -1,12 +1,8 @@
 package com.bslab.dshmuscle.ui
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -14,17 +10,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -46,16 +42,18 @@ data class GlassStyle(
     private val t: Float get() = translucency.coerceIn(0f, 1f)
 
     val cardAlpha: Float
-        get() = if (active) lerpFloat(0.82f, 0.42f, t) else 0.88f
+        get() = if (active) lerpFloat(0.82f, 0.42f, t) else 1f
 
+    /** Replies sit straight on the page; only over a wallpaper do they keep a veil for legibility. */
     val aiBubbleAlpha: Float
-        get() = if (active) lerpFloat(0.86f, 0.48f, t) else 0.94f
+        get() = if (active) lerpFloat(0.86f, 0.52f, t) else 0f
 
+    /** White on a see-through coloured bubble fades out over a bright wallpaper, so only dark themes let it through. */
     val userBubbleAlpha: Float
-        get() = if (active) lerpFloat(0.90f, 0.62f, t) else 1.0f
+        get() = if (active && dark) lerpFloat(0.90f, 0.62f, t) else 1.0f
 
     val barAlpha: Float
-        get() = if (active) lerpFloat(0.78f, 0.34f, t) else 0.95f
+        get() = if (active) lerpFloat(0.78f, 0.34f, t) else 1f
 
     /**
      * Vertical gradient stroke simulating Apple Liquid Glass refraction:
@@ -81,6 +79,18 @@ data class GlassStyle(
 }
 
 val LocalGlassStyle = staticCompositionLocalOf { GlassStyle() }
+
+/** Raised surface: solid by default, translucent with a light edge when a wallpaper theme is on. */
+@Composable
+fun Modifier.panel(shape: Shape, color: Color = LocalPalette.current.card, bar: Boolean = false): Modifier {
+    val glass = LocalGlassStyle.current
+    val p = LocalPalette.current
+    if (!glass.active) return this.clip(shape).background(color)
+    return this
+        .clip(shape)
+        .background(color.copy(alpha = color.alpha * if (bar) glass.barAlpha else glass.cardAlpha))
+        .border(1.dp, glass.glassBorderBrush(p), shape)
+}
 
 private class TouchRipple(
     val origin: Offset,
@@ -182,24 +192,13 @@ fun Modifier.touchRippleOverlay(
 }
 
 /**
- * Restrained Apple-style spring scale micro-compression when pressed.
+ * Spring scale micro-compression when pressed.
  * Pass the same [interactionSource] to `clickable`/`combinedClickable`/`Button` so press state syncs.
  */
 fun Modifier.liquidPress(
     interactionSource: MutableInteractionSource,
     scaleDown: Float = 0.955f,
-): Modifier = composed {
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) scaleDown else 1f,
-        animationSpec = spring(dampingRatio = 0.48f, stiffness = 480f),
-        label = "liquidPress",
-    )
-    graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }
-}
+): Modifier = pressScale(interactionSource, scaleDown)
 
 /**
  * Convenience overload for call sites that do not share an external [MutableInteractionSource].

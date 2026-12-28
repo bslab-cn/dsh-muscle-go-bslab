@@ -1,11 +1,10 @@
 package com.bslab.dshmuscle.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,8 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,6 +28,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +38,16 @@ import androidx.compose.ui.unit.sp
 import com.bslab.dshmuscle.Link
 import com.bslab.dshmuscle.UiState
 import uniffi.dsh_ffi.FfiHostSummary
+
+/** What one computer is up to, from the live link when connected, otherwise from its last report. */
+private class HostActivity(state: UiState, host: FfiHostSummary) {
+    val active = host.deviceId == state.host?.deviceId
+    val connected = active && state.link == Link.Online
+    private val d = host.attentionDigest
+    val running = if (connected) state.sessions.count { it.running } else if (host.online) d?.runningSessions?.toInt() ?: 0 else 0
+    val waiting = if (connected) state.requests.size else if (host.online) (d?.pendingApprovals?.toInt() ?: 0) + (d?.pendingQuestions?.toInt() ?: 0) else 0
+    val finished = if (host.online) d?.completedUnread?.toInt() ?: 0 else 0
+}
 
 @Composable
 fun HostsScreen(
@@ -49,290 +59,78 @@ fun HostsScreen(
 ) {
     val p = LocalPalette.current
     val layout = LocalWindowLayout.current
-    val onlineCount = state.hosts.count { it.online }
-    val totalCount = state.hosts.size
-    val activeHostId = state.host?.deviceId
-    val isLinkOnline = state.link == Link.Online
-    val liveRunningCount = state.sessions.count { it.running }
-    val livePendingCount = state.requests.size
-    val totalRunningCount = state.hosts.sumOf { host ->
-        if (!host.online) 0
-        else if (host.deviceId == activeHostId && isLinkOnline) liveRunningCount
-        else host.attentionDigest?.runningSessions?.toInt() ?: 0
-    }
-    val totalPendingCount = state.hosts.sumOf { host ->
-        if (!host.online) 0
-        else if (host.deviceId == activeHostId && isLinkOnline) livePendingCount
-        else {
-            val d = host.attentionDigest
-            (d?.pendingApprovals?.toInt() ?: 0) + (d?.pendingQuestions?.toInt() ?: 0)
-        }
-    }
+    val rows = state.hosts.map { it to HostActivity(state, it) }.sortedWith(compareByDescending<Pair<FfiHostSummary, HostActivity>> { it.first.online }.thenByDescending { it.second.waiting })
+    val waiting = rows.sumOf { it.second.waiting }
+    val running = rows.sumOf { it.second.running }
+    val online = state.hosts.count { it.online }
 
     Column(Modifier.fillMaxSize()) {
-        TopBar(
-            title = "多机总控",
-            subtitle = listOfNotNull(state.account, state.server.removePrefix("https://")).joinToString(" · "),
-        ) {
-            BarIcon(Icons.refresh, "刷新", onRefresh)
+        Row(Modifier.fillMaxWidth().statusBarsPadding().height(52.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.weight(1f))
+            IconBtn(Icons.refresh, "刷新", onRefresh, size = 46.dp, iconSize = 19.dp)
             Box {
-                BarIcon(Icons.settings, "设置", onSettings)
-                if (state.availableUpdate != null) {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 10.dp, end = 10.dp)
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(p.accent),
-                    )
-                }
+                IconBtn(Icons.settings, "设置", onSettings, size = 46.dp, iconSize = 23.dp)
+                if (state.availableUpdate != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 9.dp)) { Dot(p.accent, size = 7) }
             }
         }
-        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = p.ink)
-        else Spacer(Modifier.height(2.dp))
-
-        if (state.hosts.isEmpty() && !state.busy) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                EmptyHint("还没有电脑", "在电脑端 DSH 装好远程插件并登录同一账号，再下拉刷新")
-            }
-            return
+        Box(Modifier.fillMaxWidth().height(2.dp)) {
+            if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = Color.Transparent)
         }
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .navigationBarsPadding(),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-        LazyColumn(
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .constrainMaxWidth(layout.contentMaxWidthDp)
-                .fillMaxWidth(),
-        ) {
-            state.pairingExpectation?.let { pin ->
-                item(key = "pairing-pin") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(p.accent.copy(alpha = 0.12f))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "配对指纹校验已开启",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = p.text,
-                            )
-                            Text(
-                                "首次信任只接受指纹为 ${pin.fingerprint} 的电脑，匹配后仍需你手动确认。",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = p.muted,
-                            )
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.constrainMaxWidth(layout.contentMaxWidthDp).fillMaxWidth().navigationBarsPadding(),
+            ) {
+                item(key = "title") {
+                    Column(Modifier.padding(start = 6.dp, bottom = 8.dp)) {
+                        Text("我的电脑", style = MaterialTheme.typography.displaySmall, color = p.text)
+                        if (state.hosts.isNotEmpty()) {
+                            val summary = buildList {
+                                add(if (online > 0) "$online 台在线" else "都不在线")
+                                if (running > 0) add("正在处理 $running 件事")
+                                if (waiting > 0) add("$waiting 项等你处理")
+                            }.joinToString(" · ")
+                            Text(summary, style = MaterialTheme.typography.bodyMedium, color = p.text2)
                         }
-                        TextButton(onClick = onCancelPairingPin) { Text("取消校验", color = p.muted) }
                     }
                 }
-            }
-            item(key = "overview") {
-                OverviewBar(
-                    onlineCount = onlineCount,
-                    totalCount = totalCount,
-                    activeHostName = state.host?.name,
-                    runningCount = totalRunningCount,
-                    pendingApprovalCount = totalPendingCount,
-                )
-            }
-            items(state.hosts, key = { it.deviceId }) { host ->
-                val isActive = host.deviceId == activeHostId
-                val isConnected = isActive && isLinkOnline
-                val digest = host.attentionDigest
-                HostCard(
-                    host = host,
-                    isActive = isActive,
-                    isConnected = isConnected,
-                    runningCount = when {
-                        isConnected -> liveRunningCount
-                        host.online -> digest?.runningSessions?.toInt() ?: 0
-                        else -> 0
-                    },
-                    pendingApprovalCount = when {
-                        isConnected -> livePendingCount
-                        host.online -> digest?.pendingApprovals?.toInt() ?: 0
-                        else -> 0
-                    },
-                    pendingQuestionCount = when {
-                        isConnected -> 0
-                        host.online -> digest?.pendingQuestions?.toInt() ?: 0
-                        else -> 0
-                    },
-                    completedUnreadCount = when {
-                        !host.online -> 0
-                        else -> digest?.completedUnread?.toInt() ?: 0
-                    },
-                    clickable = host.online && !state.busy,
-                    onClick = { onPick(host) },
-                )
-            }
-        }
-        }
-    }
-}
-
-@Composable
-private fun OverviewBar(
-    onlineCount: Int,
-    totalCount: Int,
-    activeHostName: String?,
-    runningCount: Int,
-    pendingApprovalCount: Int,
-) {
-    val p = LocalPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(p.card)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OverviewStat(
-            label = "在线主机",
-            value = "$onlineCount/$totalCount",
-            dotColor = if (onlineCount > 0) p.mint else p.muted,
-            modifier = Modifier.weight(1f),
-        )
-        OverviewStat(
-            label = "当前连接",
-            value = activeHostName ?: "未连接",
-            dotColor = if (activeHostName != null) p.accent else p.muted,
-            modifier = Modifier.weight(1.3f),
-        )
-        OverviewStat(
-            label = "待审批",
-            value = "$pendingApprovalCount",
-            dotColor = if (pendingApprovalCount > 0) p.danger else p.muted,
-            highlight = pendingApprovalCount > 0,
-            modifier = Modifier.weight(0.85f),
-        )
-        OverviewStat(
-            label = "运行中",
-            value = "$runningCount",
-            dotColor = if (runningCount > 0) p.accent else p.muted,
-            modifier = Modifier.weight(0.85f),
-        )
-    }
-}
-
-@Composable
-private fun OverviewStat(
-    label: String,
-    value: String,
-    dotColor: Color,
-    highlight: Boolean = false,
-    modifier: Modifier = Modifier,
-) {
-    val p = LocalPalette.current
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Dot(dotColor)
-            Spacer(Modifier.width(5.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = p.muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = if (highlight) p.danger else p.text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun HostCard(
-    host: FfiHostSummary,
-    isActive: Boolean,
-    isConnected: Boolean,
-    runningCount: Int,
-    pendingApprovalCount: Int,
-    pendingQuestionCount: Int = 0,
-    completedUnreadCount: Int = 0,
-    clickable: Boolean,
-    onClick: () -> Unit,
-) {
-    val p = LocalPalette.current
-    Card(onClick = onClick.takeIf { clickable }) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
-                        .background(if (host.online) p.accent.copy(alpha = 0.16f) else p.cardHigh),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.computer, null, tint = if (host.online) p.accent else p.muted)
+                state.pairingExpectation?.let { pin ->
+                    item(key = "pairing-pin") {
+                        NoticeBar(
+                            title = "正在核对配对指纹",
+                            body = "第一次只信任指纹为 ${pin.fingerprint} 的电脑，对上后仍要你手动确认。",
+                            tone = Tone.Soft,
+                            icon = Icons.lock,
+                        ) { TextAction("取消核对", onCancelPairingPin, color = p.text2) }
+                    }
                 }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(host.name, style = MaterialTheme.typography.titleMedium, color = p.text)
-                    Text(
-                        listOfNotNull(
-                            platformName(host.platform),
-                            host.harnessVersion?.let { "DSH $it" },
-                        ).joinToString(" · "),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.muted,
-                    )
+                items(rows, key = { it.first.deviceId }) { (host, act) ->
+                    HostCard(host, act, enabled = host.online && !state.busy) { onPick(host) }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Dot(if (host.online) p.mint else p.muted)
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (host.online) "在线" else "离线",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (host.online) p.mint else p.muted,
-                    )
+                if (state.hosts.isEmpty() && !state.busy) {
+                    item(key = "empty") {
+                        Column(Modifier.fillMaxWidth().panel(RoundedCornerShape(20.dp)).padding(20.dp)) {
+                            Text("还没有电脑", style = MaterialTheme.typography.titleMedium, color = p.text)
+                            Text(
+                                "在电脑的 DSH 里装好远程插件，用同一个账号登录，然后点刷新。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = p.text2,
+                                modifier = Modifier.padding(top = 4.dp, bottom = 16.dp),
+                            )
+                            SoftButton("刷新", onRefresh, tone = Tone.Primary, icon = Icons.refresh, height = 46.dp)
+                        }
+                    }
                 }
-            }
-
-            if (isActive || runningCount > 0 || pendingApprovalCount > 0 || pendingQuestionCount > 0 || completedUnreadCount > 0) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (isActive) {
-                        StatusCapsule(
-                            if (isConnected) "当前连接" else "上次连接",
-                            p.accent,
-                            p.accent.copy(alpha = 0.14f),
+                state.account?.let { account ->
+                    item(key = "account") {
+                        Text(
+                            listOf(account, state.server.removePrefix("https://").removePrefix("http://")).filter { it.isNotBlank() }.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.muted,
+                            modifier = Modifier.padding(start = 6.dp, top = 6.dp),
                         )
                     }
-                    if (runningCount > 0) {
-                        StatusCapsule("运行中 $runningCount", p.mint, p.mint.copy(alpha = 0.14f))
-                    }
-                    if (pendingApprovalCount > 0) {
-                        StatusCapsule("待审批 $pendingApprovalCount", p.danger, p.danger.copy(alpha = 0.14f))
-                    }
-                    if (pendingQuestionCount > 0) {
-                        StatusCapsule("待提问 $pendingQuestionCount", p.amber, p.amber.copy(alpha = 0.14f))
-                    }
-                    if (completedUnreadCount > 0) {
-                        StatusCapsule("新完成 $completedUnreadCount", p.accent, p.accent.copy(alpha = 0.14f))
-                    }
                 }
             }
         }
@@ -340,19 +138,44 @@ private fun HostCard(
 }
 
 @Composable
-private fun StatusCapsule(text: String, textColor: Color, bgColor: Color) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(bgColor)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+private fun HostCard(host: FfiHostSummary, act: HostActivity, enabled: Boolean, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    val haptics = LocalHaptics.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .alpha(if (host.online) 1f else 0.62f)
+            .panel(RoundedCornerShape(20.dp))
+            .clickable(enabled = enabled) { haptics?.tick(); onClick() }
+            .padding(start = 16.dp, end = 14.dp, top = 15.dp, bottom = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
-            color = textColor,
-        )
+        Box(
+            Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(if (host.online) p.tint else p.cardHigh),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.computer, null, tint = if (host.online) p.accent else p.muted, modifier = Modifier.size(23.dp)) }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(host.name, style = MaterialTheme.typography.titleMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (act.running > 0) WaterRipple(width = 22.dp) else Dot(if (host.online) p.mint else p.muted, size = 7)
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    listOfNotNull(
+                        if (!host.online) "不在线" else if (act.running > 0) "正在处理 ${act.running} 件事" else if (act.connected) "已连接" else "在线",
+                        if (act.finished > 0) "${act.finished} 个新结果" else null,
+                        platformName(host.platform).ifBlank { null },
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.text2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        if (act.waiting > 0) Tag("${act.waiting} 项等你", Tone.Wait)
+        if (host.online) Icon(Icons.chevron, null, tint = p.muted, modifier = Modifier.padding(start = 6.dp).size(18.dp))
     }
 }
 
@@ -370,25 +193,26 @@ fun TrustDialog(host: FfiHostSummary, changed: Boolean, onTrust: () -> Unit, onC
     AlertDialog(
         onDismissRequest = onCancel,
         containerColor = p.card,
+        shape = Radius.large,
         icon = { Icon(if (changed) Icons.warning else Icons.lock, null, tint = if (changed) p.danger else p.accent) },
-        title = { Text(if (changed) "电脑身份变了" else "确认这台电脑", color = p.text) },
+        title = { Text(if (changed) "电脑身份变了" else "确认这台电脑", style = MaterialTheme.typography.titleLarge, color = p.text) },
         text = {
             Column {
                 Text(
                     if (changed) "「${host.name}」的身份密钥和上次不同。只有在你重装过电脑端远程插件时才继续，否则可能有人冒充。"
                     else "首次连接「${host.name}」。请核对下面的指纹与电脑端远程插件显示的一致。",
-                    color = p.muted,
+                    color = p.text2,
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(16.dp))
                 Text(
                     host.fingerprint.orEmpty(),
                     fontFamily = Mono,
-                    fontSize = 22.sp,
+                    fontSize = 21.fsp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 2.sp,
                     color = if (changed) p.danger else p.text,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.cardHigh).padding(14.dp),
+                    modifier = Modifier.fillMaxWidth().clip(Radius.small).background(p.cardHigh).padding(14.dp),
                 )
             }
         },
