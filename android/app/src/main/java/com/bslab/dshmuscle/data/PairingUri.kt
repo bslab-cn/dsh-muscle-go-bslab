@@ -1,5 +1,6 @@
 package com.bslab.dshmuscle.data
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
@@ -14,7 +15,14 @@ data class PairingPayload(
     val fingerprint: String? = null,
     val email: String? = null,
     val hostName: String? = null,
+    val hostId: String? = null,
+    val token: String? = null,
+    val directEndpoints: List<String> = emptyList(),
+    val protocol: String? = null,
 )
+
+const val MISSING_RELAY_SERVER_MESSAGE =
+    "配对链接缺少中转服务器地址，请先填写服务器地址或在电脑端配置 --relay-url"
 
 /**
  * 解析用户粘贴的配对链接、二维码内容或直接服务器地址。
@@ -23,19 +31,21 @@ data class PairingPayload(
  * 1. `dshmuscle://pair?server=...&fingerprint=...&email=...&name=...`
  * 2. JSON 文本，例如 `{"server":"https://...","fingerprint":"...","email":"...","name":"..."}`
  * 3. 直接的 `https://...` 或 `http://...` 地址
+ *
+ * 若 `mlnk` 直连配对内容省略了 `server`，仅在提供有效 [fallbackServer] 时借用其作为账号认证服务器地址。
  */
-fun parsePairingInput(raw: String): PairingPayload? {
+fun parsePairingInput(raw: String, fallbackServer: String? = null): PairingPayload? {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return null
 
     // 1. 自定义配对 URI: dshmuscle://pair?...
     if (trimmed.startsWith("dshmuscle://", ignoreCase = true)) {
-        return parsePairingUri(trimmed)
+        return parsePairingUri(trimmed, fallbackServer)
     }
 
     // 2. JSON 文本
     if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-        return parsePairingJson(trimmed)
+        return parsePairingJson(trimmed, fallbackServer)
     }
 
     // 3. 直接 URL
@@ -47,6 +57,14 @@ fun parsePairingInput(raw: String): PairingPayload? {
     }
 
     return null
+}
+
+/** 判断原始输入是否为缺少 `server` 字段的直连型 `mlnk` 配对内容。 */
+fun isMissingRelayServerPairing(raw: String?): Boolean {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return false
+    if (parsePairingInput(trimmed) != null) return false
+    return parsePairingInput(trimmed, fallbackServer = "https://fallback.invalid") != null
 }
 
 /**
@@ -80,36 +98,53 @@ fun isLocalDirectUrl(url: String): Boolean {
 @Deprecated("Use isLocalDirectUrl instead", ReplaceWith("isLocalDirectUrl(url)"))
 fun isLanOrTailscaleUrl(url: String): Boolean = isLocalDirectUrl(url)
 
-private fun parsePairingUri(raw: String): PairingPayload? {
+private fun parsePairingUri(raw: String, fallbackServer: String?): PairingPayload? {
     val uri = runCatching { URI(raw) }.getOrNull() ?: return null
     val query = uri.rawQuery ?: return null
     val params = mutableMapOf<String, String>()
+    val directEndpoints = mutableListOf<String>()
     for (pair in query.split('&')) {
         if (pair.isBlank()) continue
         val idx = pair.indexOf('=')
         if (idx <= 0) continue
         val key = decode(pair.substring(0, idx)).lowercase()
         val value = decode(pair.substring(idx + 1)).trim()
-        if (value.isNotEmpty()) {
+        if (value.isEmpty()) continue
+        if (key == "direct") {
+            value.split(',').forEach { part ->
+                val trimmed = part.trim()
+                if (trimmed.isNotEmpty() && trimmed !in directEndpoints) {
+                    directEndpoints.add(trimmed)
+                }
+            }
+        } else {
             params[key] = value
         }
     }
 
-    val rawServer = params["server"] ?: return null
-    val server = normalizeServerUrl(rawServer) ?: return null
+    val protocol = params["proto"] ?: params["protocol"]
+    val rawServer = params["server"]
+    val server = if (!rawServer.isNullOrBlank()) {
+        normalizeServerUrl(rawServer) ?: return null
+    } else if (protocol != null && protocol.startsWith("mlnk", ignoreCase = true) && directEndpoints.isNotEmpty()) {
+        fallbackServer?.let(::normalizeServerUrl) ?: return null
+    } else {
+        return null
+    }
     return PairingPayload(
         server = server,
-        fingerprint = params["fingerprint"],
+        fingerprint = params["fp"] ?: params["fingerprint"],
         email = params["email"],
         hostName = params["name"] ?: params["hostname"],
+        hostId = params["host"] ?: params["hostid"],
+        token = params["token"],
+        directEndpoints = directEndpoints,
+        protocol = protocol,
     )
 }
 
-private fun parsePairingJson(raw: String): PairingPayload? {
+private fun parsePairingJson(raw: String, fallbackServer: String?): PairingPayload? {
     val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-    val rawServer = json.optString("server").trim()
-    if (rawServer.isEmpty()) return null
-    val server = normalizeServerUrl(rawServer) ?: return null
 
     fun optNonBlank(vararg keys: String): String? {
         for (key in keys) {
@@ -119,11 +154,41 @@ private fun parsePairingJson(raw: String): PairingPayload? {
         return null
     }
 
+    val directEndpoints = mutableListOf<String>()
+    when (val rawDirect = json.opt("direct")) {
+        is JSONArray -> {
+            for (i in 0 until rawDirect.length()) {
+                val ep = rawDirect.optString(i).trim()
+                if (ep.isNotEmpty() && ep !in directEndpoints) directEndpoints.add(ep)
+            }
+        }
+        is String -> {
+            rawDirect.split(',').forEach { part ->
+                val ep = part.trim()
+                if (ep.isNotEmpty() && ep !in directEndpoints) directEndpoints.add(ep)
+            }
+        }
+    }
+
+    val protocol = optNonBlank("proto", "protocol")
+    val rawServer = json.optString("server").trim()
+    val server = if (rawServer.isNotEmpty()) {
+        normalizeServerUrl(rawServer) ?: return null
+    } else if (protocol != null && protocol.startsWith("mlnk", ignoreCase = true) && directEndpoints.isNotEmpty()) {
+        fallbackServer?.let(::normalizeServerUrl) ?: return null
+    } else {
+        return null
+    }
+
     return PairingPayload(
         server = server,
-        fingerprint = optNonBlank("fingerprint"),
+        fingerprint = optNonBlank("fp", "fingerprint"),
         email = optNonBlank("email"),
         hostName = optNonBlank("name", "hostName", "host_name"),
+        hostId = optNonBlank("host", "hostId", "host_id"),
+        token = optNonBlank("token"),
+        directEndpoints = directEndpoints,
+        protocol = protocol,
     )
 }
 

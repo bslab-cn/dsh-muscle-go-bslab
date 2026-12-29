@@ -56,6 +56,7 @@ fun HostsScreen(
     onPick: (FfiHostSummary) -> Unit,
     onSettings: () -> Unit,
     onCancelPairingPin: () -> Unit = {},
+    canTapOffline: (FfiHostSummary) -> Boolean = { false },
 ) {
     val p = LocalPalette.current
     val layout = LocalWindowLayout.current
@@ -106,7 +107,7 @@ fun HostsScreen(
                     }
                 }
                 items(rows, key = { it.first.deviceId }) { (host, act) ->
-                    HostCard(host, act, enabled = host.online && !state.busy) { onPick(host) }
+                    HostCard(host, act, enabled = (host.online || canTapOffline(host)) && !state.busy) { onPick(host) }
                 }
                 if (state.hosts.isEmpty() && !state.busy) {
                     item(key = "empty") {

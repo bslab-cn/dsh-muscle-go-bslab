@@ -29,6 +29,7 @@ class DownloadIntegrityException(
 /** Active transport route shown in the download progress banner. */
 enum class DownloadRoute {
     Probing,
+    LanDirectOpening,
     LanHttp,
     LanRpc,
     Relay,
@@ -103,6 +104,9 @@ data class LanTicket(
 
 /** Classifies `/dsh-host lan-ticket` execution failures and formats human-readable route labels. */
 object DownloadRouteFormatter {
+    fun isDirectTransportRoute(route: String?): Boolean =
+        route == "direct_lan" || route == "direct_ipv6" || route == "direct_quic_lan" || route == "direct_quic_ipv6"
+
     fun classifyTicketError(error: Throwable): String {
         val msg = error.message.orEmpty().lowercase()
         return when {
@@ -124,11 +128,15 @@ object DownloadRouteFormatter {
         total: Long?,
         bytesPerSec: Long,
     ): String {
+        if (route == DownloadRoute.LanDirectOpening && received <= 0L && reusedBytes <= 0L) {
+            return "局域网直连 · 正在打开电脑文件…"
+        }
         if (route == DownloadRoute.Probing && received <= 0L && reusedBytes <= 0L) {
             return "正在探测局域网直连…"
         }
         return buildString {
             when (route) {
+                DownloadRoute.LanDirectOpening -> append("局域网直连 · ")
                 DownloadRoute.LanHttp -> append("局域网直连 · ")
                 DownloadRoute.LanRpc -> append("局域网通道 · ")
                 DownloadRoute.Relay -> {

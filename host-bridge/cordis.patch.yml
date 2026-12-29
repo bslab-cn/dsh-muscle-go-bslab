@@ -1,0 +1,7 @@
+# dsh-muscle-link-bslab bundle patch
+- insert:
+    - id: muscle-link
+      name: "dsh-muscle-link-bslab"
+      config:
+        enabled: true
+        registerLegacyPhoneBridge: true

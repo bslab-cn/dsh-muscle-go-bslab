@@ -12,7 +12,7 @@ const val MAX_QR_TEXT_CHARS = 4096
  * 不接受裸网址、其他协议或带用户信息的服务器地址，避免被恶意二维码诱导。
  * 本函数只做解析，不登录、不信任，也不记录任何内容。
  */
-fun parseScannedPairing(raw: String?): PairingPayload? {
+fun parseScannedPairing(raw: String?, fallbackServer: String? = null): PairingPayload? {
     val text = raw?.trim().orEmpty()
     if (text.isEmpty() || text.length > MAX_QR_TEXT_CHARS) return null
     if (text.any { it == '\u0000' }) return null
@@ -27,7 +27,7 @@ fun parseScannedPairing(raw: String?): PairingPayload? {
     }
     if (!acceptable) return null
 
-    return parsePairingInput(text)
+    return parsePairingInput(text, fallbackServer = fallbackServer)
 }
 
 /**

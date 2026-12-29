@@ -1,0 +1,110 @@
+{
+  "name": "dsh-muscle-link-bslab",
+  "version": "2.6.2",
+  "description": "DSH 桌面端加密桥接插件（BSLab Muscle Link / MLNK v1），配套 dsh-hostd 与安卓端 DSH Muscle Go · BSLab，支持零云端纯局域网直连、按需 QUIC 双向穿墙、扫码配对、审计与一键熔断。 | Desktop encrypted bridge plugin for BSLab Muscle Link (MLNK v1), pairing dsh-hostd with DSH Muscle Go · BSLab Android app for LAN direct, on-demand QUIC hole-punching, QR pairing, audit logging, and one-click lockdown.",
+  "author": "BSLab <https://bslab.cn>",
+  "icon": "./assets/icon.svg",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bslab-cn/dsh-muscle-go-bslab.git",
+    "directory": "host-bridge"
+  },
+  "homepage": "https://github.com/bslab-cn/dsh-muscle-go-bslab#readme",
+  "bugs": {
+    "url": "https://github.com/bslab-cn/dsh-muscle-go-bslab/issues"
+  },
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": {
+      "import": "./index.js",
+      "default": "./index.js"
+    },
+    "./client": "./client.js",
+    "./ipc-client": "./ipc-client.mjs",
+    "./gateway-adapter": "./gateway-adapter.mjs",
+    "./session-slimmer": "./session-slimmer.mjs",
+    "./attention-tracker": "./attention-tracker.mjs",
+    "./phone-push-server": "./phone-push-server.mjs",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./icon": "./assets/icon.svg",
+    "./icon.svg": "./assets/icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "ipc-client.mjs",
+    "gateway-adapter.mjs",
+    "session-slimmer.mjs",
+    "attention-tracker.mjs",
+    "phone-push-server.mjs",
+    "cordis.patch.yml",
+    "assets/icon.svg",
+    "launchd/com.bslab.dsh-hostd.plist.template",
+    "LICENSE",
+    "README.md",
+    "README.en.md"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.4.0-rc.1"
+  },
+  "dsh": {
+    "icon": "./assets/icon.svg",
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": ["slots"],
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-commands": "*",
+    "react": "^18.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-commands": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "bslab",
+    "muscle-link",
+    "muscle-go",
+    "mlnk",
+    "mobile",
+    "android",
+    "remote",
+    "lan-direct",
+    "quic",
+    "noise-ik",
+    "e2ee",
+    "encrypted",
+    "qr-pairing",
+    "手机端",
+    "安卓",
+    "局域网直连",
+    "端到端加密",
+    "扫码配对",
+    "远程控制",
+    "穿墙直连",
+    "安全审计",
+    "一键熔断"
+  ],
+  "license": "AGPL-3.0-only"
+}

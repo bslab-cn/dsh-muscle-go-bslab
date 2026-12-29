@@ -70,4 +70,50 @@ class PairingScanTest {
         assertTrue((12000 / s) <= 2048 && (9000 / s) <= 2048)
         assertTrue((12000 / s).toLong() * (9000 / s) <= 4_000_000L)
     }
+
+    @Test
+    fun acceptsMuscleLinkV1UriAndJson() {
+        val uri = "dshmuscle://pair?server=https%3A%2F%2Frelay.example.com" +
+            "&host=mac-01&fp=ABCD+EF01+2345&token=pair_xyz" +
+            "&direct=192.168.1.10%3A9443%2C%5B240e%3A%3A1%5D%3A9443" +
+            "&direct=192.168.1.10%3A9443&proto=mlnk1&hostName=Mac%20Studio"
+        val p = parseScannedPairing(uri)
+        assertNotNull(p)
+        assertEquals("https://relay.example.com", p!!.server)
+        assertEquals("mac-01", p.hostId)
+        assertEquals("ABCD EF01 2345", p.fingerprint)
+        assertEquals("pair_xyz", p.token)
+        assertEquals(listOf("192.168.1.10:9443", "[240e::1]:9443"), p.directEndpoints)
+        assertEquals("mlnk1", p.protocol)
+        assertEquals("Mac Studio", p.hostName)
+
+        val directOnlyUri =
+            "dshmuscle://pair?host=mac-02&fp=111122223333&token=tok2&direct=192.168.1.20%3A9443&proto=mlnk1"
+        assertNull(parseScannedPairing(directOnlyUri))
+        assertTrue(isMissingRelayServerPairing(directOnlyUri))
+        assertTrue(!isMissingRelayServerPairing(uri))
+        assertTrue(!isMissingRelayServerPairing("hello world"))
+
+        val directWithFallback = parseScannedPairing(
+            directOnlyUri,
+            fallbackServer = "https://relay.example.com",
+        )
+        assertNotNull(directWithFallback)
+        assertEquals("https://relay.example.com", directWithFallback!!.server)
+        assertEquals("mac-02", directWithFallback.hostId)
+        assertEquals(listOf("192.168.1.20:9443"), directWithFallback.directEndpoints)
+        val importResult = PairingTrustPolicy.importPayload(directWithFallback)
+        assertTrue(importResult is PairingImportResult.Accepted)
+
+        val json = parseScannedPairing(
+            """{"server":"https://relay.example.com","hostId":"mac-03","fp":"AABBCCDDEEFF","token":"t3","direct":["10.0.0.5:9443","[::1]:9443"],"proto":"mlnk1","hostName":"Office"}"""
+        )
+        assertNotNull(json)
+        assertEquals("mac-03", json!!.hostId)
+        assertEquals("AABBCCDDEEFF", json.fingerprint)
+        assertEquals("t3", json.token)
+        assertEquals(listOf("10.0.0.5:9443", "[::1]:9443"), json.directEndpoints)
+        assertEquals("mlnk1", json.protocol)
+        assertEquals("Office", json.hostName)
+    }
 }

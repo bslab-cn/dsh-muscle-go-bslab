@@ -240,6 +240,7 @@ class MainActivity : ComponentActivity() {
                                     { vm.chooseHost(it) },
                                     { vm.openSettings() },
                                     onCancelPairingPin = vm::clearPairingExpectation,
+                                    canTapOffline = { vm.isHostPinned(it.deviceId) },
                                 )
                                 Screen.Workspace -> WorkspaceShell(s, vm)
                             } }

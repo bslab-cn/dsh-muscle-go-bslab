@@ -14,10 +14,16 @@ import java.net.URL
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
+data class NativeBlobDownloadResult(
+    val totalBytes: Long,
+    val sha256: String,
+    val route: String,
+)
+
 /**
- * Executes workspace file downloads with LAN-HTTP-first streaming (`Proxy.NO_PROXY`),
- * automatic `/dsh-host` capability re-probing, resilient chunked fallback with resume
- * verification, atomic commit, and bounded cache pruning.
+ * Executes workspace file downloads with native Muscle Link binary streaming (when active),
+ * LAN-HTTP-first streaming (`Proxy.NO_PROXY`), automatic `/dsh-host` capability re-probing,
+ * resilient chunked fallback with resume verification, atomic commit, and bounded cache pruning.
  */
 class WorkspaceDownloadCoordinator(
     private val resumeStore: WorkspaceResumeStore,
@@ -31,10 +37,17 @@ class WorkspaceDownloadCoordinator(
     private val isLanRpcActive: () -> Boolean,
     private val commitAtomically: (tempFile: File, destFile: File) -> Boolean,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val isNativeDirectActive: () -> Boolean = { false },
+    private val nativeBinaryDownloader: (suspend (cleanPath: String, tmpFile: File, resumeOffset: Long, onProgress: (Long, Long) -> Unit) -> NativeBlobDownloadResult?)? = null,
 ) {
     sealed interface LanDirectAttempt {
         data object Succeeded : LanDirectAttempt
         data class Fallback(val reason: String) : LanDirectAttempt
+    }
+
+    private sealed interface NativeDownloadOutcome {
+        data object Succeeded : NativeDownloadOutcome
+        data class Fallback(val reason: String? = null) : NativeDownloadOutcome
     }
 
     suspend fun downloadToDestination(
@@ -49,6 +62,31 @@ class WorkspaceDownloadCoordinator(
         isCurrent: () -> Boolean,
         onProgress: (FileDownload) -> Unit,
     ) {
+        val nativeDl = nativeBinaryDownloader
+        var nativeFallbackReason: String? = null
+        if (nativeDl != null && !cleanPath.endsWith("/")) {
+            when (val nativeOutcome = tryNativeBinaryDownload(
+                nativeDl = nativeDl,
+                cleanPath = cleanPath,
+                fileName = fileName,
+                tmpFile = tmpFile,
+                startedAtMs = startedAtMs,
+                isCurrent = isCurrent,
+                onProgress = onProgress,
+            )) {
+                NativeDownloadOutcome.Succeeded -> {
+                    if (!commitAtomically(tmpFile, destFile)) {
+                        throw CancellationException("Download superseded or host changed before commit")
+                    }
+                    pruneDownloadCache(cacheBaseDir, keep = destFile, nowMs = clock())
+                    return
+                }
+                is NativeDownloadOutcome.Fallback -> {
+                    nativeFallbackReason = nativeOutcome.reason
+                }
+            }
+        }
+
         val lanAttempt = tryLanDirectDownload(
             sid = sessionId,
             cleanPath = cleanPath,
@@ -58,6 +96,9 @@ class WorkspaceDownloadCoordinator(
             onProgress = onProgress,
         )
         if (lanAttempt is LanDirectAttempt.Fallback) {
+            val combinedReason = listOfNotNull(nativeFallbackReason, lanAttempt.reason)
+                .filter { it.isNotBlank() }
+                .joinToString("，")
             downloadViaChunks(
                 hostId = hostId,
                 currentSid = sessionId,
@@ -66,7 +107,7 @@ class WorkspaceDownloadCoordinator(
                 tmpFile = tmpFile,
                 destFile = destFile,
                 startedAt = startedAtMs,
-                fallbackReason = lanAttempt.reason,
+                fallbackReason = combinedReason,
                 isCurrent = isCurrent,
                 onProgress = onProgress,
             )
@@ -76,6 +117,107 @@ class WorkspaceDownloadCoordinator(
             }
         }
         pruneDownloadCache(cacheBaseDir, keep = destFile, nowMs = clock())
+    }
+
+    private suspend fun tryNativeBinaryDownload(
+        nativeDl: suspend (cleanPath: String, tmpFile: File, resumeOffset: Long, onProgress: (Long, Long) -> Unit) -> NativeBlobDownloadResult?,
+        cleanPath: String,
+        fileName: String,
+        tmpFile: File,
+        startedAtMs: Long,
+        isCurrent: () -> Boolean,
+        onProgress: (FileDownload) -> Unit,
+    ): NativeDownloadOutcome {
+        val sidecarFile = File("${tmpFile.absolutePath}.mlnk-meta")
+        val initialDirect = isNativeDirectActive()
+        var attempt = 0
+        val maxRetries = 3
+        var activeRoute = "relay_mlnk"
+        var forceFresh = false
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            if (!isCurrent()) {
+                throw CancellationException("Download superseded or host changed")
+            }
+            val resumeOffset = if (attempt > 0 && !forceFresh && tmpFile.exists() && tmpFile.length() > 0L) {
+                tmpFile.length()
+            } else {
+                0L
+            }
+            forceFresh = false
+            val lastUiMs = AtomicLong(0L)
+            try {
+                val res = nativeDl(cleanPath, tmpFile, resumeOffset) { received, total ->
+                    val now = clock()
+                    val prev = lastUiMs.get()
+                    if (now - prev >= 60L || (total > 0L && received >= total)) {
+                        lastUiMs.set(now)
+                        val elapsed = (now - startedAtMs).coerceAtLeast(1L)
+                        val netBytes = (received - resumeOffset).coerceAtLeast(0L)
+                        val bps = (netBytes * 1000L) / elapsed
+                        val isDirect = initialDirect || activeRoute == "direct_lan" || activeRoute == "direct_ipv6" || activeRoute == "direct_quic_lan" || activeRoute == "direct_quic_ipv6"
+                        onProgress(
+                            FileDownload(
+                                name = fileName,
+                                received = received,
+                                total = total.takeIf { it >= 0L },
+                                bytesPerSec = bps,
+                                lanDirect = isDirect,
+                                reusedBytes = resumeOffset,
+                                route = if (isDirect) DownloadRoute.LanHttp else DownloadRoute.Relay,
+                            ),
+                        )
+                    }
+                } ?: run {
+                    sidecarFile.delete()
+                    return NativeDownloadOutcome.Fallback()
+                }
+                activeRoute = res.route
+                sidecarFile.delete()
+                val isDirect = DownloadRouteFormatter.isDirectTransportRoute(res.route)
+                val elapsed = (clock() - startedAtMs).coerceAtLeast(1L)
+                val netBytes = (res.totalBytes - resumeOffset).coerceAtLeast(0L)
+                onProgress(
+                    FileDownload(
+                        name = fileName,
+                        received = res.totalBytes,
+                        total = res.totalBytes,
+                        bytesPerSec = (netBytes * 1000L) / elapsed,
+                        lanDirect = isDirect,
+                        reusedBytes = resumeOffset,
+                        route = if (isDirect) DownloadRoute.LanHttp else DownloadRoute.Relay,
+                    ),
+                )
+                return NativeDownloadOutcome.Succeeded
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (pf: PocketFailure) {
+                if (pf.code in NATIVE_FALLBACK_CODES) {
+                    if (tmpFile.exists()) tmpFile.delete()
+                    if (sidecarFile.exists()) sidecarFile.delete()
+                    val reason = when (pf.code) {
+                        "PERMISSION_DENIED" -> "原生通道无权限或打开超时"
+                        "TIMEOUT" -> "原生通道打开超时"
+                        "NOT_FOUND" -> "原生通道未找到文件"
+                        else -> null
+                    }
+                    return NativeDownloadOutcome.Fallback(reason)
+                }
+                val mustResetFromZero = pf.code in NATIVE_RESET_FROM_ZERO_CODES
+                if (mustResetFromZero && attempt < maxRetries) {
+                    if (tmpFile.exists()) tmpFile.delete()
+                    if (sidecarFile.exists()) sidecarFile.delete()
+                    forceFresh = true
+                    attempt++
+                    kotlinx.coroutines.delay(200L * attempt)
+                    continue
+                }
+                val retryable = pf.code in transientErrorCodes || pf.code == "DISCONNECTED" || pf.code == "IO_ERROR"
+                if (!retryable || attempt >= maxRetries) throw pf
+                attempt++
+                kotlinx.coroutines.delay(200L * attempt)
+            }
+        }
     }
 
     suspend fun tryLanDirectDownload(
@@ -343,6 +485,15 @@ class WorkspaceDownloadCoordinator(
 
     companion object {
         private val HOST_OPS_COMMANDS = setOf("dsh-host", "screen-off", "screen-on")
+        private val NATIVE_FALLBACK_CODES = setOf("BLOB_UNSUPPORTED", "PERMISSION_DENIED", "NOT_FOUND", "TIMEOUT")
+        private val NATIVE_RESET_FROM_ZERO_CODES = setOf(
+            "OFFSET_OUT_OF_RANGE",
+            "RESUME_OFFSET_INVALID",
+            "OFFSET_MISMATCH",
+            "BLOB_MODIFIED",
+            "LENGTH_MISMATCH",
+            "CHECKSUM_MISMATCH",
+        )
         private const val STALE_PART_TTL_MS = 60L * 60_000L
         private const val MAX_CACHED_EXTRA_FILES = 11
         private const val MAX_CACHE_BYTES = 150L * 1024 * 1024

@@ -1,13 +1,21 @@
 use std::time::Duration;
 
+use dsh_link_proto::{
+    DirectEndpoint, IdentityKeyPair as LinkIdentityKeyPair, MLNK_PROTOCOL_LABEL,
+    compute_device_challenge_proof, open_device_challenge,
+};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
+use crate::crypto::IdentityKeyPair;
 use crate::error::{DshError, Result};
 
-/// Normalizes a self-hosted server origin (no trailing slash, no path/query).
+const SUBPATH_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+const MLNK_SUBPATH: &str = "/mlnk";
+
+/// Normalizes a self-hosted server URL (no trailing slash, allowing pure origin or `/mlnk` subpath).
 pub fn normalize_server_url(input: &str) -> Result<String> {
     let mut text = input.trim().trim_end_matches('/').to_string();
     if text.is_empty() {
@@ -18,14 +26,15 @@ pub fn normalize_server_url(input: &str) -> Result<String> {
     }
     let parsed = Url::parse(&text)
         .map_err(|e| DshError::InvalidServerUrl(format!("URL 格式无效: {e}")))?;
+    let trimmed_path = parsed.path().trim_end_matches('/');
     if !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.query().is_some()
         || parsed.fragment().is_some()
-        || (parsed.path() != "" && parsed.path() != "/")
+        || (!trimmed_path.is_empty() && trimmed_path != MLNK_SUBPATH)
     {
         return Err(DshError::InvalidServerUrl(
-            "只支持纯域名或 IP 源地址（不含路径或参数）".into(),
+            "只支持纯域名/IP 源地址或 /mlnk 子路径（不含其他路径或参数）".into(),
         ));
     }
     let scheme = parsed.scheme();
@@ -35,22 +44,50 @@ pub fn normalize_server_url(input: &str) -> Result<String> {
     let host = parsed
         .host_str()
         .ok_or_else(|| DshError::InvalidServerUrl("缺少主机名".into()))?;
+    let path_suffix = if trimmed_path == MLNK_SUBPATH {
+        MLNK_SUBPATH
+    } else {
+        ""
+    };
     Ok(match parsed.port() {
-        Some(port) => format!("{scheme}://{host}:{port}"),
-        None => format!("{scheme}://{host}"),
+        Some(port) => format!("{scheme}://{host}:{port}{path_suffix}"),
+        None => format!("{scheme}://{host}{path_suffix}"),
     })
 }
 
+/// Returns the bare scheme://host[:port] origin with any trailing `/mlnk` subpath removed.
+pub fn bare_server_origin(input: &str) -> Result<String> {
+    let normalized = normalize_server_url(input)?;
+    Ok(normalized
+        .strip_suffix(MLNK_SUBPATH)
+        .unwrap_or(&normalized)
+        .to_string())
+}
+
 pub fn control_ws_url(server_origin: &str) -> Result<String> {
-    let origin = normalize_server_url(server_origin)?;
-    let ws_origin = if let Some(rest) = origin.strip_prefix("https://") {
-        format!("wss://{rest}")
-    } else if let Some(rest) = origin.strip_prefix("http://") {
-        format!("ws://{rest}")
-    } else {
-        return Err(DshError::InvalidServerUrl(origin));
-    };
+    let origin = bare_server_origin(server_origin)?;
+    let ws_origin = http_origin_to_ws(&origin)?;
     Ok(format!("{ws_origin}/ws/v1/connect"))
+}
+
+pub fn relay_v2_connect_ws_url(server_origin: &str, host_device_id: &str) -> Result<String> {
+    let origin = normalize_server_url(server_origin)?;
+    let ws_origin = http_origin_to_ws(&origin)?;
+    let mut url = Url::parse(&format!("{ws_origin}/ws/v2/connect"))
+        .map_err(|e| DshError::InvalidServerUrl(format!("URL 格式无效: {e}")))?;
+    url.query_pairs_mut()
+        .append_pair("hostDeviceId", host_device_id);
+    Ok(url.to_string())
+}
+
+fn http_origin_to_ws(origin: &str) -> Result<String> {
+    if let Some(rest) = origin.strip_prefix("https://") {
+        Ok(format!("wss://{rest}"))
+    } else if let Some(rest) = origin.strip_prefix("http://") {
+        Ok(format!("ws://{rest}"))
+    } else {
+        Err(DshError::InvalidServerUrl(origin.to_string()))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,6 +115,7 @@ pub struct DeviceTokenPair {
     pub access_token: String,
     pub access_token_expires_at: u64,
     pub refresh_token: String,
+    #[serde(default)]
     pub refresh_token_expires_at: u64,
 }
 
@@ -109,6 +147,7 @@ pub struct ServerHostListing {
     pub device_id: String,
     pub name: String,
     pub platform: String,
+    #[serde(default)]
     pub membership_id: String,
     #[serde(default)]
     pub online: bool,
@@ -117,6 +156,10 @@ pub struct ServerHostListing {
     pub last_seen_at: Option<u64>,
     #[serde(default)]
     pub attention_digest: Option<AttentionDigest>,
+    #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
+    pub direct_endpoints: Vec<DirectEndpoint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,13 +170,19 @@ pub struct AuthorizedPeer {
     pub role: String,
     pub platform: String,
     pub identity_key: String,
+    #[serde(default)]
     pub membership_id: String,
+    #[serde(default)]
     pub online: bool,
     pub last_seen_at: Option<u64>,
     pub client_version: Option<String>,
     pub harness_version: Option<String>,
     #[serde(default)]
     pub attention_digest: Option<AttentionDigest>,
+    #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
+    pub direct_endpoints: Vec<DirectEndpoint>,
 }
 
 #[derive(Debug, Clone)]
@@ -160,15 +209,19 @@ impl RemoteServerApi {
         &self.server_origin
     }
 
-    async fn request_json(
+    async fn request_json_with_timeout(
         &self,
         method: reqwest::Method,
         path: &str,
         bearer: Option<&str>,
         body: Option<Value>,
+        timeout: Option<Duration>,
     ) -> Result<Value> {
         let url = format!("{}{path}", self.server_origin);
         let mut req = self.http.request(method, &url);
+        if let Some(t) = timeout {
+            req = req.timeout(t);
+        }
         if let Some(token) = bearer {
             req = req.bearer_auth(token);
         }
@@ -217,11 +270,28 @@ impl RemoteServerApi {
         Ok(json)
     }
 
-    pub async fn health(&self) -> Result<()> {
+    async fn request_json(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        bearer: Option<&str>,
+        body: Option<Value>,
+    ) -> Result<Value> {
+        self.request_json_with_timeout(method, path, bearer, body, None)
+            .await
+    }
+
+    async fn health_protocol_at(&self, path: &str, timeout: Option<Duration>) -> Result<Option<String>> {
         let body = self
-            .request_json(reqwest::Method::GET, "/health", None, None)
+            .request_json_with_timeout(reqwest::Method::GET, path, None, None, timeout)
             .await?;
-        if body.get("status").and_then(Value::as_str) != Some("ok") {
+        let proto = body
+            .get("protocol")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let ok = body.get("ok").and_then(Value::as_bool) == Some(true)
+            || body.get("status").and_then(Value::as_str) == Some("ok");
+        if !ok {
             return Err(DshError::Api {
                 code: "HEALTH_FAILED".into(),
                 message: format!("健康检查异常: {body}"),
@@ -229,7 +299,244 @@ impl RemoteServerApi {
                 retryable: true,
             });
         }
-        Ok(())
+        Ok(proto.filter(|p| p == MLNK_PROTOCOL_LABEL))
+    }
+
+    pub async fn health_protocol(&self) -> Result<Option<String>> {
+        self.health_protocol_at("/health", None).await
+    }
+
+    /// Detects `mlnk-v1` vs Legacy v1 protocol and returns `(protocol, effective_mlnk_origin)`.
+    /// For bare origins (e.g. `https://relay.example.com`), probes `/mlnk/health` FIRST with a fast 4s timeout
+    /// so Caddy subpath coexistence works transparently without changing the user-visible server URL.
+    pub async fn detect_server_protocol(&self) -> Result<(Option<String>, String)> {
+        if self.server_origin.ends_with(MLNK_SUBPATH) {
+            let proto = self
+                .health_protocol_at("/health", Some(SUBPATH_PROBE_TIMEOUT))
+                .await?;
+            if proto.as_deref() == Some(MLNK_PROTOCOL_LABEL) {
+                return Ok((proto, self.server_origin.clone()));
+            }
+            let bare = bare_server_origin(&self.server_origin)?;
+            return Ok((None, bare));
+        }
+
+        match self
+            .health_protocol_at("/mlnk/health", Some(SUBPATH_PROBE_TIMEOUT))
+            .await
+        {
+            Ok(Some(proto)) if proto == MLNK_PROTOCOL_LABEL => {
+                return Ok((
+                    Some(MLNK_PROTOCOL_LABEL.to_string()),
+                    format!("{}{}", self.server_origin, MLNK_SUBPATH),
+                ));
+            }
+            Ok(_)
+            | Err(DshError::Api {
+                status: Some(400 | 401 | 403 | 404 | 405),
+                ..
+            }) => {}
+            Err(DshError::Api {
+                ref code,
+                status: None,
+                ..
+            }) if code == "HEALTH_FAILED" => {}
+            Err(transient_err) => return Err(transient_err),
+        }
+
+        let proto = self.health_protocol_at("/health", None).await?;
+        Ok((proto, self.server_origin.clone()))
+    }
+
+    /// Authenticates an already-registered/pre-seeded device using its local Curve25519
+    /// identity private key via one-way `Noise_N` challenge/verify (zero password required).
+    pub async fn authenticate_with_device_key(
+        &self,
+        device_id: &str,
+        kp: &IdentityKeyPair,
+    ) -> Result<DeviceTokenPair> {
+        let ch_body = self
+            .request_json(
+                reqwest::Method::POST,
+                "/api/v1/auth/device-challenge",
+                None,
+                Some(serde_json::json!({ "deviceId": device_id })),
+            )
+            .await?;
+        let challenge_id = ch_body
+            .get("challengeId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DshError::Protocol {
+                code: "INVALID_MESSAGE".into(),
+                message: "device-challenge 响应缺少 challengeId".into(),
+            })?;
+        let sealed_nonce = ch_body
+            .get("sealedNonce")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DshError::Protocol {
+                code: "INVALID_MESSAGE".into(),
+                message: "device-challenge 响应缺少 sealedNonce".into(),
+            })?;
+
+        let link_kp = LinkIdentityKeyPair::from_base64url(
+            &kp.private_key_b64(),
+            &kp.public_key_b64(),
+        )
+        .map_err(|e| DshError::Crypto {
+            code: "INVALID_KEY".into(),
+            message: e.to_string(),
+        })?;
+        let nonce32 = open_device_challenge(&link_kp, device_id, sealed_nonce).map_err(|e| {
+            DshError::Crypto {
+                code: "CHALLENGE_OPEN_FAILED".into(),
+                message: e.to_string(),
+            }
+        })?;
+        let proof = compute_device_challenge_proof(&nonce32, challenge_id, device_id);
+
+        let verify_body = self
+            .request_json(
+                reqwest::Method::POST,
+                "/api/v1/auth/device-verify",
+                None,
+                Some(serde_json::json!({
+                    "deviceId": device_id,
+                    "challengeId": challenge_id,
+                    "proof": proof,
+                })),
+            )
+            .await?;
+        let tokens = verify_body.get("tokens").cloned().unwrap_or(verify_body);
+        serde_json::from_value(tokens).map_err(|e| DshError::Protocol {
+            code: "INVALID_MESSAGE".into(),
+            message: format!("解析设备密钥认证响应失败: {e}"),
+        })
+    }
+
+    pub async fn health(&self) -> Result<()> {
+        self.detect_server_protocol().await.map(|_| ())
+    }
+
+    pub async fn login_with_password_mlnk(
+        &self,
+        email: &str,
+        password: &str,
+    ) -> Result<AccountLogin> {
+        let body = self
+            .request_json(
+                reqwest::Method::POST,
+                "/api/v1/auth/password/login",
+                None,
+                Some(serde_json::json!({
+                    "email": email.trim(),
+                    "password": password,
+                })),
+            )
+            .await?;
+        let token = body
+            .get("sessionToken")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DshError::Protocol {
+                code: "INVALID_MESSAGE".into(),
+                message: "mlnk 登录响应缺少 sessionToken".into(),
+            })?
+            .to_string();
+        let account = body
+            .get("user")
+            .and_then(|u| u.get("email"))
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| email.trim())
+            .to_string();
+        Ok(AccountLogin {
+            token,
+            account,
+            expires_at: None,
+        })
+    }
+
+    pub async fn register_device_mlnk(
+        &self,
+        device: &DeviceDescriptor,
+        account_token: &str,
+    ) -> Result<DeviceTokenPair> {
+        let body = self
+            .request_json(
+                reqwest::Method::POST,
+                "/api/v1/devices/register",
+                Some(account_token),
+                Some(serde_json::json!({
+                    "device": device,
+                })),
+            )
+            .await?;
+        let tokens = body.get("tokens").cloned().unwrap_or(body);
+        serde_json::from_value(tokens).map_err(|e| DshError::Protocol {
+            code: "INVALID_MESSAGE".into(),
+            message: format!("解析 mlnk 设备注册响应失败: {e}"),
+        })
+    }
+
+    pub async fn refresh_mlnk(
+        &self,
+        device_id: &str,
+        refresh_token: &str,
+    ) -> Result<DeviceTokenPair> {
+        let body = self
+            .request_json(
+                reqwest::Method::POST,
+                "/api/v1/devices/token/refresh",
+                None,
+                Some(serde_json::json!({
+                    "deviceId": device_id,
+                    "refreshToken": refresh_token,
+                })),
+            )
+            .await?;
+        let tokens = body.get("tokens").cloned().unwrap_or(body);
+        serde_json::from_value(tokens).map_err(|e| DshError::Protocol {
+            code: "INVALID_MESSAGE".into(),
+            message: format!("解析 mlnk 续期响应失败: {e}"),
+        })
+    }
+
+    pub async fn list_hosts_mlnk(&self, access_token: &str) -> Result<Vec<ServerHostListing>> {
+        let body = self
+            .request_json(reqwest::Method::GET, "/api/v1/hosts", Some(access_token), None)
+            .await?;
+        let items = body
+            .get("devices")
+            .or_else(|| body.get("items"))
+            .and_then(Value::as_array)
+            .ok_or_else(|| DshError::Protocol {
+                code: "INVALID_MESSAGE".into(),
+                message: "主机列表缺少 devices 字段".into(),
+            })?;
+        let mut hosts = Vec::new();
+        for item in items {
+            if let Ok(listing) = serde_json::from_value::<ServerHostListing>(item.clone()) {
+                hosts.push(listing);
+            }
+        }
+        Ok(hosts)
+    }
+
+    pub async fn get_peer_mlnk(
+        &self,
+        access_token: &str,
+        host_device_id: &str,
+    ) -> Result<AuthorizedPeer> {
+        let path = format!("/api/v1/hosts/{host_device_id}");
+        let body = self
+            .request_json(reqwest::Method::GET, &path, Some(access_token), None)
+            .await?;
+        let item = body.get("device").cloned().unwrap_or(body);
+        serde_json::from_value(item).map_err(|e| DshError::Protocol {
+            code: "INVALID_MESSAGE".into(),
+            message: format!("解析 mlnk 主机详情失败: {e}"),
+        })
     }
 
     pub async fn login_with_password(&self, email: &str, password: &str) -> Result<AccountLogin> {
@@ -358,7 +665,24 @@ mod tests {
             control_ws_url("https://203.0.113.10").unwrap(),
             "wss://203.0.113.10/ws/v1/connect"
         );
+        assert_eq!(
+            normalize_server_url("https://203.0.113.10/mlnk/").unwrap(),
+            "https://203.0.113.10/mlnk"
+        );
+        assert_eq!(
+            bare_server_origin("https://203.0.113.10/mlnk").unwrap(),
+            "https://203.0.113.10"
+        );
+        assert_eq!(
+            relay_v2_connect_ws_url("https://203.0.113.10/mlnk", "host-1").unwrap(),
+            "wss://203.0.113.10/mlnk/ws/v2/connect?hostDeviceId=host-1"
+        );
+        assert_eq!(
+            relay_v2_connect_ws_url("https://203.0.113.10", "host-1").unwrap(),
+            "wss://203.0.113.10/ws/v2/connect?hostDeviceId=host-1"
+        );
         assert!(normalize_server_url("https://203.0.113.10/bad/path").is_err());
+        assert!(normalize_server_url("https://203.0.113.10/mlnk/extra").is_err());
     }
 
     #[test]
@@ -455,5 +779,26 @@ mod tests {
         });
         let legacy_peer: AuthorizedPeer = serde_json::from_value(legacy_peer_json).unwrap();
         assert_eq!(legacy_peer.attention_digest, None);
+        assert_eq!(legacy_peer.protocol, None);
+        assert!(legacy_peer.direct_endpoints.is_empty());
+
+        let mlnk_peer_json = serde_json::json!({
+            "deviceId": "host-5",
+            "name": "MLNK Host",
+            "role": "host",
+            "platform": "darwin",
+            "identityKey": "pk",
+            "online": true,
+            "protocol": "mlnk-v1",
+            "directEndpoints": [
+                { "addr": "192.168.1.20:9443", "family": "ipv4", "scope": "lan" },
+                { "addr": "[240e::1]:9443", "family": "ipv6", "scope": "global" }
+            ]
+        });
+        let mlnk_peer: AuthorizedPeer = serde_json::from_value(mlnk_peer_json).unwrap();
+        assert_eq!(mlnk_peer.protocol.as_deref(), Some("mlnk-v1"));
+        assert_eq!(mlnk_peer.direct_endpoints.len(), 2);
+        assert_eq!(mlnk_peer.direct_endpoints[0].addr, "192.168.1.20:9443");
+        assert_eq!(mlnk_peer.direct_endpoints[1].family, "ipv6");
     }
 }

@@ -12,7 +12,7 @@
 <sub><em>Formerly <code>dsh-muscle-go</code>, renamed to <code>dsh-muscle-go-bslab</code> to align with the BSLab <code>-bslab</code> suite. Old links redirect automatically, and Android package ID <code>com.bslab.dshmuscle</code> stays unchanged for seamless in-place upgrades.</em></sub>
 
 <h3>Control your computer, review approvals and annotate files from an Android phone or tablet.</h3>
-<p><strong>v2.3.1</strong> introduces the Deep Sea theme and shows remaining model quota in the message composer. Tap an alert from another computer to open that conversation.</p>
+<p><strong>v2.6.2</strong> introduces the <strong>Muscle Link (<code>MLNK v1</code>)</strong> pure binary encrypted engine: zero-cloud LAN hash discovery & offline direct link, zero open public IPv6 ports, on-demand QUIC bidirectional hole-punching, fast slimmed long-session loading, transparent DEFLATE compression, incremental resume, persistent one-click lockdown, and ready-to-run macOS, Windows, and Linux all-in-one installer kits.</p>
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
@@ -21,7 +21,7 @@
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases">
     <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go-bslab/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
   </a>
-  <img src="https://img.shields.io/badge/APK-6.7%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.7 MB" />
+  <img src="https://img.shields.io/badge/APK-8.8%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 8.8 MB" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-AGPL--3.0-f59e0b?style=for-the-badge" alt="AGPL-3.0" />
@@ -31,15 +31,109 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v2.3.1)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK v2.3.1" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v2.6.2)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK v2.6.2" />
   </a>
   &nbsp;
-  <a href="deploy/README.md">
+  <a href="deploy/muscle-link/README.md">
     <img src="https://img.shields.io/badge/5-Min%20Self--Hosted%20Docker%20Relay-0f172a?style=for-the-badge&logo=docker&logoColor=38bdf8" height="38" alt="Self-Hosted Docker Relay" />
   </a>
 </p>
 
 </div>
+
+---
+
+## Muscle Link v2.6.2 (`MLNK v1`): Next-Gen Encrypted Direct Link & Zero-Trust Armor
+
+**DSH Muscle Go · BSLab v2.6.2** pairs the standalone Rust daemon `dsh-hostd` with the desktop plugin `dsh-muscle-link-bslab` to deliver zero-cloud LAN discovery, fast slimmed long-session loads, timeout-safe file downloads, and defense-in-depth security without any centralized cloud dependency.
+
+### Architecture
+
+```text
++----------------------------------+
+|  Android App (DSH Muscle Go)     |
+|  com.bslab.dshmuscle · 8.8 MB    |
++----------------+-----------------+
+                 |  End-to-End Encrypted (Noise_IK_25519_ChaChaPoly_SHA256)
+    +------------+------------+-------------------------------+
+    |                         |                               |
+    v                         v                               v
+[LAN Direct]       [On-Demand QUIC Hole-Punch]    [Self-Hosted dsh-relayd]
+IPv4 / LAN          TLS 1.3 Pinning + 1-Shot Nonce Zero-Plaintext · 429 Limits
+    |                         |                               |
+    +------------+------------+-------------------------------+
+                 v
++----------------------------------+
+|  dsh-hostd (Rust Daemon)         |  --direct-scope lan-only (0 public ports)
+|  Sensitive-Path Block · Audit    |
++----------------+-----------------+
+                 |  Unix Socket (macOS/Linux) / Loopback Auth TCP (Windows)
+                 v
++----------------------------------+
+|  dsh-muscle-link-bslab (Plugin)  |  QR Pair · Route Diagnostics · Lockdown
++----------------+-----------------+
+                 v
++----------------------------------+
+|  DeepSeek Harness Desktop        |
++----------------------------------+
+```
+
+### Comparison vs `ds-harness-remote`
+
+| Capability | `ds-harness-remote` (Legacy) | Muscle Link v2.6.2 (`MLNK v1`) |
+| :--- | :--- | :--- |
+| **Host Runtime** | In-process JS desktop plugin | Standalone Rust daemon `dsh-hostd` + thin bridge `dsh-muscle-link-bslab` |
+| **Public Listening Ports** | Depends on forwarded ports / relay | Default `lan-only`: **zero persistently open public IPv6 ports** |
+| **NAT / Firewall Traversal** | Not supported | **On-demand bidirectional QUIC hole-punching** (TLS 1.3 cert pinning + one-shot nonce) |
+| **Transfer Efficiency** | No stream compression / basic framing | **Transparent DEFLATE compression** + **16 MiB chunked framing & reassembly** |
+| **Resilience** | Full resync on link drop | **`ResumeBind` incremental resume** across flaky Wi-Fi / 5G handoffs |
+| **Zero-Trust Security** | Basic pairing auth | **Sensitive-path iron curtain** + local `audit.jsonl` + **persistent one-click lockdown** |
+| **Multi-Tenant Relay** | Single forwarding service | Built-in `dsh-relayd` multi-tenant CLI (live user ops, `429` anti-bruteforce rate limits) |
+| **Host OS Support** | Desktop plugin host | **macOS / Windows / Linux** native daemons (Windows zip ready to run) |
+| **Scope Note** | **Desktop-to-desktop stays with `ds-harness-remote`** | Built for **mobile/tablet-to-desktop**; can run side by side with `ds-harness-remote` |
+
+### Two-Path Quick Start
+
+#### Path A: Zero-Cloud Pure LAN (1 Minute, No Server Needed)
+
+Ideal for home or office Wi-Fi:
+
+1. Download an all-in-one installer bundle from [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) (`muscle-link-windows-v2.6.2.zip` for Windows or `muscle-link-desktop-kit-v2.6.2.zip` for macOS/Windows/Linux — each bundles `dsh-hostd` / `dsh-hostd.exe`, the `dsh-muscle-link-bslab` desktop plugin, one-click installer scripts, and the Android APK).
+2. Extract and run the installer for your OS (press Enter with an empty relay URL for zero-cloud pure LAN mode), or start the daemon manually:
+   ```bash
+   # Windows PowerShell (recommended: installs dsh-hostd.exe + desktop plugin + logon task)
+   powershell -ExecutionPolicy Bypass -File .\install-windows.ps1
+
+   # macOS / Linux manual start
+   ./dsh-hostd --direct-scope lan-only
+   ```
+3. Restart DSH Desktop, click **Muscle Link** in the bottom-left sidebar (when offline, the modal displays an OS-aware 3-step onboarding card with one-click copy commands), generate a QR code, and scan it from the bundled Android APK. On the same Wi-Fi, devices automatically discover and reconnect over zero-leakage UDP 9444 hash probes even when offline from any cloud relay.
+
+#### Path B: 5-Minute Self-Hosted Docker Relay (WAN + On-Demand QUIC Punching)
+
+Ideal for cellular / remote access or isolated team/friend accounts:
+
+1. Deploy `dsh-relayd` on a Linux server using [`deploy/muscle-link/README.md`](deploy/muscle-link/README.md):
+   ```bash
+   cd deploy/muscle-link
+   docker compose up -d --build
+   ```
+2. Provision isolated accounts with the live multi-tenant CLI (hot-reloads without restarting):
+   ```bash
+   dsh-relayd user add friend@example.com --generate
+   dsh-relayd user list
+   ```
+3. Run the installer in [`deploy/friend-kit/`](deploy/friend-kit/使用指南.md) (or pass `--relay-url https://relay.example.com/mlnk` to `dsh-hostd`), restart DSH Desktop, and scan the QR code.
+
+### Platform Support Matrix
+
+| Platform | Status | Notes |
+| :--- | :--- | :--- |
+| **Android** | Supported (8.0+ / arm64) | Full native APK **8.8 MB**, published with `.sha256` checksum |
+| **macOS** | Supported (Apple Silicon) | Prebuilt arm64 `dsh-hostd`; build from source for Intel Macs |
+| **Windows** | Supported (x64) | Prebuilt `dsh-hostd.exe` (currently unsigned — SmartScreen may prompt on first run; verify checksum or build from source) |
+| **Linux** | Supported (x64) | Static binary or build from source, managed via `systemd --user` |
+| **iOS** | **Not currently supported** | Focused on Android phones and tablets |
 
 ---
 
@@ -99,8 +193,8 @@ Four headline capabilities built into the `v2.2.1` native foundation:
 - **Pixel-accurate `2x–4x` zoomed taps & right-clicks**: Center-anchor inverse coordinate mapping keeps taps dead-on while zoomed and panned, with multi-monitor edge clamping so the viewport reaches every corner without drifting off-screen; scroll events automatically target the zoomed viewport center.
 - **Strict FIFO gesture ordering**: A single-coroutine dispatch queue coalesces rapid trackpad moves and flushes residual deltas synchronously before every click, eliminating out-of-order jumps.
 
-### 4. ⚡ 6.7 MB Pure Native Foundation Built for Heavy Sessions
-- Still just **6.7 MB APK** with ~300ms cold start;
+### 4. ⚡ 8.8 MB Pure Native Foundation Built for Heavy Sessions
+- Still just **8.8 MB APK** with ~300ms cold start, now including the full `MLNK v1` & QUIC hole-punching stack;
 - **Zero-jank hundred-step coding sessions**: Extracts diffs and deliverables off the UI thread with debouncing, indexes tool outputs in `O(1)` with surrogate-safe memory caps, and streams replies with `StringBuilder`, `O(1)` incremental token estimates, 24ms frame coalescing, and Markdown paragraph caching; native text selection stays strictly scoped to message bodies and APK install buttons pin to the top so links never get blocked;
 - **Hardened transport & credentials**: Pre-registers `streamId` before opening streams to prevent first-frame race drops, reassembles >4 MiB frames strictly in FIFO order up to 16 MiB, keeps encrypted relay probes running independently alongside LAN direct, enforces 180-second tiered transcription timeouts to prevent duplicate submits, and protects single-use `refresh_token` values with concurrent single-flight rotation and monotonic synchronous persistence;
 - **Saturates your self-hosted public relay over 5G/WAN** and shifts seamlessly to [`lan-direct/`](lan-direct/) on the same Wi-Fi, opening high-res images/SVGs/videos/PDF/Office/APKs directly in-app.
@@ -136,7 +230,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 
 | Everyday Scenario | Typical Cross-Platform Shell | With DSH Muscle Go · BSLab v2.2.1 |
 | :--- | :--- | :--- |
-| **1. Footprint & Launch** | 200–300 MB heavy shell, slow boot, high RAM | **6.7 MB APK** — tens of times smaller, ~300ms cold start, minimal RAM footprint |
+| **1. Footprint & Launch** | 200–300 MB heavy shell, slow boot, high RAM | **8.8 MB APK** — tens of times smaller, ~300ms cold start, minimal RAM footprint |
 | **2. Connection Stability** | Endless spinners on reconnect or thread switch | **Zero-loss first frames, 16 MiB ordered reassembly & independent relay probes** alongside LAN direct, with single-flight token rotation |
 | **3. Hundred-Step Sessions** | Long threads stutter, lag, or time out | **Off-thread diff/artifact extraction, `O(1)` incremental streaming & Markdown caching** keep hundred-step sessions effortless |
 | **4. Remote File Pulls** | Stalls on cellular / WAN networks | **Saturates your self-hosted relay over WAN** and shifts to LAN on the same Wi-Fi; 50 MB resumable transfers & 180s tiered audio timeouts |
@@ -161,7 +255,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 ## Quick Start (3 Steps)
 
 1. **Install the APK**: Download the signed `dsh-muscle-go-bslab.apk` (with `dsh-muscle-go-bslab.apk.sha256`) from [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) and verify via `shasum -a 256 -c dsh-muscle-go-bslab.apk.sha256`.
-2. **Set Up Your Host**: Install the open-source `ds-harness-remote` plugin on your DeepSeek Harness desktop host, then deploy your own low-latency relay in 5 minutes with [`deploy/README.md`](deploy/README.md) and optionally add [`lan-direct/`](lan-direct/) for automatic full-speed same-Wi-Fi bypass. To enable floating voice-orb AI phone control, also enable [`phone-bridge/`](phone-bridge/README.md).
+2. **Set Up Your Host**: Use **Muscle Link v2.6.2 (`dsh-hostd` + [`dsh-muscle-link-bslab`](host-bridge/README.en.md))** above (Windows and all-in-one installer zips are attached to Releases) for zero-cloud LAN discovery, on-demand QUIC hole-punching, QR pairing, and built-in phone-control push. Legacy `ds-harness-remote` hosts remain supported via [`deploy/README.md`](deploy/README.md), [`lan-direct/`](lan-direct/), and [`phone-bridge/README.md`](phone-bridge/README.md).
 3. **Pair & Go**: Scan a QR code, paste a `dshmuscle://pair?...` URI, or enter your relay URL and verify the host public-key fingerprint on first connect.
 
 ---

@@ -214,24 +214,23 @@ impl StreamPipeRouter {
             return;
         }
 
-        if event == "harness.remote.frame" || event == "harness.remote.stream.closed" {
-            if let Some(stream_id) = data
+        if (event == "harness.remote.frame" || event == "harness.remote.stream.closed")
+            && let Some(stream_id) = data
                 .get("streamId")
                 .and_then(Value::as_str)
                 .filter(|s| self.piped_streams.contains_key(*s))
                 .map(str::to_string)
-            {
-                let host_event = HostEvent {
-                    event: event.to_string(),
-                    data,
-                };
-                self.enqueue_pipe_item(&stream_id, 0, |seq| StreamPipeItem::Passthrough {
-                    seq,
-                    stream_id: stream_id.clone(),
-                    event: host_event,
-                });
-                return;
-            }
+        {
+            let host_event = HostEvent {
+                event: event.to_string(),
+                data,
+            };
+            self.enqueue_pipe_item(&stream_id, 0, |seq| StreamPipeItem::Passthrough {
+                seq,
+                stream_id: stream_id.clone(),
+                event: host_event,
+            });
+            return;
         }
 
         let _ = self.events.send(HostEvent {
@@ -613,18 +612,16 @@ impl EncryptedRelaySession {
                         return Err(e);
                     }
                 }
-                if upload_inflight.len() >= TRANSFER_PIPELINE_DEPTH {
-                    if let Some((id, rx)) = upload_inflight.pop_front() {
-                        if let Err(e) = self
-                            .await_rpc("harness.remote.transfer.chunk", id, rx, step_timeout)
-                            .await
-                        {
-                            for (rem_id, _) in upload_inflight.drain(..) {
-                                let _ = self.cmd_tx.send(SessionCmd::Forget(rem_id)).await;
-                            }
-                            return Err(e);
-                        }
+                if upload_inflight.len() >= TRANSFER_PIPELINE_DEPTH
+                    && let Some((id, rx)) = upload_inflight.pop_front()
+                    && let Err(e) = self
+                        .await_rpc("harness.remote.transfer.chunk", id, rx, step_timeout)
+                        .await
+                {
+                    for (rem_id, _) in upload_inflight.drain(..) {
+                        let _ = self.cmd_tx.send(SessionCmd::Forget(rem_id)).await;
                     }
+                    return Err(e);
                 }
             }
             while let Some((id, rx)) = upload_inflight.pop_front() {
@@ -716,10 +713,10 @@ impl EncryptedRelaySession {
             "endpoint": endpoint,
             "payload": { "args": args },
         });
-        if supports_stream_transfer {
-            if let Some(map) = params.as_object_mut() {
-                map.insert("transferFrames".into(), Value::Bool(true));
-            }
+        if supports_stream_transfer
+            && let Some(map) = params.as_object_mut()
+        {
+            map.insert("transferFrames".into(), Value::Bool(true));
         }
         self.rpc_call(
             "harness.remote.stream.open",
@@ -868,9 +865,9 @@ async fn download_transfer_chunks(
                 for (rem_id, _) in read_inflight.drain(..) {
                     let _ = cmd_tx.send(SessionCmd::Forget(rem_id)).await;
                 }
-                return Err(DshError::Timeout(format!(
-                    "RPC harness.remote.transfer.read 超时"
-                )));
+                return Err(DshError::Timeout(
+                    "RPC harness.remote.transfer.read 超时".to_string(),
+                ));
             }
         };
         if next_to_request < total_chunks {

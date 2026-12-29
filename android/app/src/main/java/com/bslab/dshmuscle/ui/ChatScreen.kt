@@ -488,6 +488,24 @@ fun ChatScreen(
             Box(Modifier.constrainMaxWidth(layout.chatMaxWidthDp).fillMaxWidth().fillMaxHeight()) {
                 if (chat.loading) {
                     CircularProgressIndicator(Modifier.align(Alignment.Center).size(26.dp), color = p.accent, strokeWidth = 2.dp)
+                } else if (chat.rows.isEmpty() && !chat.loadError.isNullOrBlank()) {
+                    Column(
+                        Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            chat.loadError,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = p.text2,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        SoftButton(
+                            "重新载入",
+                            { vm.retryCurrentChatFollow() },
+                            height = 44.dp,
+                        )
+                    }
                 } else if (chat.rows.isEmpty()) {
                     EmptyChat(Modifier.align(Alignment.Center)) { prompt ->
                         composerCollapsed = false
@@ -1034,9 +1052,13 @@ private fun ChatTopBar(
     val compact = LocalWindowLayout.current.isCompactHeight
     val host = state.host?.name ?: "电脑"
     val (subtitle, dot) = when (TransportRouteResolver.resolve(state.link, state.negotiatedTransport)) {
+        TransportRoute.QuicIpv6Direct -> "$host · QUIC IPv6 穿墙直连" to p.mint
+        TransportRoute.QuicLanDirect -> "$host · QUIC 局域网直连" to p.mint
         TransportRoute.LanDirect -> "$host · 局域网直连" to p.mint
+        TransportRoute.Ipv6Direct -> "$host · IPv6 直连" to p.mint
         TransportRoute.P2pDirect -> "$host · 点对点直连" to p.mint
-        TransportRoute.CloudRelay -> host to p.mint
+        TransportRoute.MlnkRelay -> "$host · 纯二进制云中转" to p.accent
+        TransportRoute.CloudRelay -> host to p.amber
         TransportRoute.Connecting -> "正在连接 $host" to p.amber
         TransportRoute.Reconnecting -> "正在重连 $host" to p.amber
         TransportRoute.Offline -> "已断开，点这里重连" to p.danger

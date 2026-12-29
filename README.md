@@ -12,7 +12,7 @@
 <sub><em>原仓库 <code>dsh-muscle-go</code> 已统一更名为 <code>dsh-muscle-go-bslab</code>（BSLab 系列）；旧链接自动 301 跳转，底层包名 <code>com.bslab.dshmuscle</code> 不变，已装手机可直接覆盖升级。</em></sub>
 
 <h3>在安卓手机和平板上接收任务提醒、处理审批、操控电脑和批注文件。</h3>
-<p><strong>v2.3.1</strong> 新增「深海」主题，输入框里就能查看当前模型的剩余额度。其他电脑有任务完成或等待审批时，点提醒即可打开对应会话。</p>
+<p><strong>v2.6.2</strong> 带来新一代 <strong>Muscle Link (<code>MLNK v1</code>)</strong> 纯二进制加密连接引擎：零云端局域网哈希自动发现与离线直连、零公网常开端口、按需 QUIC 双向穿墙、长会话帧瘦身极速载入、透明压缩与断网增量续传、桌面端一键全员熔断，提供开箱即用的 macOS / Windows / Linux 一体安装套件。</p>
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
@@ -21,7 +21,7 @@
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases">
     <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go-bslab/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
   </a>
-  <img src="https://img.shields.io/badge/APK-6.7%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 6.7 MB" />
+  <img src="https://img.shields.io/badge/APK-8.8%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 8.8 MB" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-AGPL--3.0-f59e0b?style=for-the-badge" alt="AGPL-3.0" />
@@ -31,15 +31,109 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v2.3.1)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK v2.3.1" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v2.6.2)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK v2.6.2" />
   </a>
   &nbsp;
-  <a href="deploy/README.md">
+  <a href="deploy/muscle-link/README.md">
     <img src="https://img.shields.io/badge/5%20%E5%88%86%E9%92%9F%20Docker%20%E8%87%AA%E5%BB%BA%E4%B8%AD%E8%BD%AC-0f172a?style=for-the-badge&logo=docker&logoColor=38bdf8" height="38" alt="Docker 自建中转" />
   </a>
 </p>
 
 </div>
+
+---
+
+## Muscle Link v2.6.2（`MLNK v1`）：新一代加密直连与零信任底座
+
+**DSH Muscle Go · BSLab v2.6.2** 配套独立 Rust 守护进程 `dsh-hostd` 与桌面端插件 `dsh-muscle-link-bslab`，支持零云端局域网哈希自动发现、长会话极速载入与大文件防卡死下载，在不依赖任何中心化云服务的前提下同时兼顾低延迟直连与纵深安全防线。
+
+### 架构总览
+
+```text
++----------------------------------+
+|  Android App (DSH Muscle Go)     |
+|  com.bslab.dshmuscle · 8.8 MB    |
++----------------+-----------------+
+                 |  End-to-End Encrypted (Noise_IK_25519_ChaChaPoly_SHA256)
+    +------------+------------+-------------------------------+
+    |                         |                               |
+    v                         v                               v
+[局域网直连]         [按需 QUIC 双向打洞]            [自建 dsh-relayd 中转]
+IPv4 / LAN          TLS 1.3 证书钉扎 + 一次性 nonce    零明文二进制转发 · 429 防撞库
+    |                         |                               |
+    +------------+------------+-------------------------------+
+                 v
++----------------------------------+
+|  dsh-hostd (Rust 独立守护进程)    |  --direct-scope lan-only（零公网常开端口）
+|  敏感目录铁幕 · audit.jsonl · 熔断 |
++----------------+-----------------+
+                 |  Unix Socket (macOS/Linux) / 环回鉴权 TCP (Windows)
+                 v
++----------------------------------+
+|  dsh-muscle-link-bslab (桌面插件) |  扫码配对 · 通道诊断 · 审计日志 · 一键熔断
++----------------+-----------------+
+                 v
++----------------------------------+
+|  DeepSeek Harness Desktop        |
++----------------------------------+
+```
+
+### 与旧版 `ds-harness-remote` 对比
+
+| 能力维度 | `ds-harness-remote`（旧版） | Muscle Link v2.6.2（`MLNK v1`） |
+| :--- | :--- | :--- |
+| **宿主运行形态** | 桌面端内嵌 JS 插件 | 独立 Rust 守护进程 `dsh-hostd` + 极简桌面桥接插件 `dsh-muscle-link-bslab` |
+| **公网暴露面** | 依赖外部端口/中继转发 | 默认 `lan-only`：**零公网常开 IPv6 监听端口**，仅按需建立加密直连 |
+| **NAT / 防火墙穿墙** | 不支持 | **按需 QUIC 双向主动打洞**（TLS 1.3 证书钉扎 + 一次性 nonce 校验） |
+| **传输效率** | 无流级压缩 / 基础分片 | **透明 DEFLATE 压缩** + **16 MiB 大消息透明分片重组** |
+| **弱网恢复** | 重连易重复拉取 | **`ResumeBind` 断网增量续传**，切网抖动后优先续传未确认数据 |
+| **零信任安全** | 基础配对认证 | **敏感目录硬拦截铁幕** + 本地 `audit.jsonl` 审计 + **持久化一键全员熔断** |
+| **中转多租户** | 单一转发服务 | 内置 `dsh-relayd` 多租户 CLI（热增删账号、防撞库 `429` 限流、租户严格隔离） |
+| **宿主系统支持** | 桌面插件环境 | **macOS / Windows / Linux** 原生支持（Windows 免编译解压即用） |
+| **适用边界** | **电脑连电脑仍推荐使用 `ds-harness-remote`** | 专注**手机/平板连电脑**，支持与 `ds-harness-remote` 并存运行 |
+
+### 两条路径快速启用
+
+#### 路径 A：零云端纯局域网（1 分钟，无需任何服务器）
+
+适合家里或办公室同一 Wi-Fi 下使用：
+
+1. 前往 [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) 直接下载一体安装套件（`muscle-link-windows-v2.6.2.zip` 或全平台 `muscle-link-desktop-kit-v2.6.2.zip`，均已内置对应系统的 `dsh-hostd` / `dsh-hostd.exe`、`dsh-muscle-link-bslab` 桌面插件、一键安装脚本与安卓 APK）。
+2. 解压后运行对应系统的一键安装脚本（中转地址留空直接回车即启用零云端纯局域网模式），也可手动启动守护进程：
+   ```bash
+   # Windows PowerShell（推荐：自动安装 dsh-hostd.exe + 桌面插件 + 登录自启）
+   powershell -ExecutionPolicy Bypass -File .\install-windows.ps1
+
+   # macOS / Linux 手动启动示例
+   ./dsh-hostd --direct-scope lan-only
+   ```
+3. 重启 DSH 桌面端，点击左下角 **Muscle Link** →「生成配对码」（若未启动守护进程，弹窗内会直接显示分系统引导与一键复制命令），安卓端安装压缩包内附带的 APK 后扫码即连；同 Wi-Fi 下支持零泄露 UDP 9444 哈希自动发现与断云离线直连。
+
+#### 路径 B：5 分钟 Docker 自建中转（公网远程 + 按需 QUIC 穿墙）
+
+适合 5G / 外网远程访问，或为团队/朋友分配独立隔离账号：
+
+1. 在 Linux 服务器按 [`deploy/muscle-link/README.md`](deploy/muscle-link/README.md) 启动 `dsh-relayd`：
+   ```bash
+   cd deploy/muscle-link
+   docker compose up -d --build
+   ```
+2. 使用内置多租户 CLI 创建账号（运行期间自动热生效，无需重启）：
+   ```bash
+   dsh-relayd user add friend@example.com --generate
+   dsh-relayd user list
+   ```
+3. 电脑端运行 [`deploy/friend-kit/`](deploy/friend-kit/使用指南.md) 安装脚本（或手动追加 `--relay-url https://relay.example.com/mlnk`），注册后重启 DSH 桌面端并扫码配对。
+
+### 平台支持矩阵
+
+| 平台 | 支持状态 | 说明 |
+| :--- | :--- | :--- |
+| **Android** | 支持（8.0+ / arm64） | 全功能原生 APK 约 **8.8 MB**，附带 `.sha256` 校验文件 |
+| **macOS** | 支持（Apple Silicon） | 提供预编译 arm64 `dsh-hostd`；Intel Mac 可从源码编译 |
+| **Windows** | 支持（x64） | 提供 `dsh-hostd.exe`（当前未购置商业代码签名证书，首次运行若遇 SmartScreen 提示请选择「仍要运行」或自行核验哈希/源码编译） |
+| **Linux** | 支持（x64） | 提供静态二进制或源码编译，`systemd --user` 一键托管 |
+| **iOS** | **暂不支持** | 当前仅面向 Android 手机与平板维护 |
 
 ---
 
@@ -100,8 +194,8 @@
 - **触控板与点击严格 FIFO 保序**：单协程调度队列合并连续滑动位移，点击前零延迟刷清残余位移，彻底告别快速滑点乱序超车；
 - **看到报错直接用手指在电脑画面上画红圈、拉箭头，一键连图带话发给 AI 改**；并支持一键息屏、亮屏、安全锁屏与锁屏快速审批。
 
-### 4. ⚡ 6.7 MB 纯原生极速底座：百步大工程长会话依然丝滑
-- 对比动辄 200–300 MB 的跨端重壳，全功能 APK 依然严控在 **6.7 MB**，冷启约 300ms；
+### 4. ⚡ 8.8 MB 纯原生极速底座：百步大工程长会话依然丝滑
+- 对比动辄 200–300 MB 的跨端重壳，集成完整 `MLNK v1` 与 QUIC 穿墙能力后的 APK 依然严控在 **8.8 MB**，冷启约 300ms；
 - **百步重度编程长会话零卡顿**：改动总览与产出物全面移至后台异步防抖提取，工具输出启用 `O(1)` 哈希索引与代理对安全的内存限流截断；流式回复改用增量缓冲 + 24ms 帧级合并 + Markdown 段落缓存；原生选区限定正文区，APK「下载安装」按钮置顶直达不误拦；
 - **全栈传输与凭证加固**：实时流开流前预注册首帧零丢包、16 MiB 超大流帧严格 FIFO 保序重组；局域网直连旁路期间加密中继探针独立巡检防静默假死；长语音转写升级为 180 秒分级超时防重复提交；单次刷新令牌并发单飞轮换 + 安卓端凭证单调同步落盘防吊销；
 - **外网跑满自建公网中转带宽**，同 Wi-Fi 自动无感切 [`lan-direct/`](lan-direct/) 局域网满速直连；AI 做完的超清图、SVG、视频、PDF/Office 文档、竖屏表格与新编译 APK 全部站内直开直装。
@@ -137,7 +231,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 
 | 使用场景 | 常见跨端重壳的体验 | 换成 DSH Muscle Go · BSLab v2.2.1 后的结果 |
 | :--- | :--- | :--- |
-| **1. 体积与启动** | 动辄 200–300 MB，冷启慢、内存吃紧 | **全功能 APK 仅 6.7 MB**，比同类重壳小几十倍；冷启 ~300ms、极低内存常驻 |
+| **1. 体积与启动** | 动辄 200–300 MB，冷启慢、内存吃紧 | **全功能 APK 仅 8.8 MB**，比同类重壳小几十倍；冷启 ~300ms、极低内存常驻 |
 | **2. 连接与切会话** | 切会话、切后台动不动一直转圈 | **首帧零丢包、16 MiB 大帧保序重组，直连旁路下中继独立巡检**，单飞令牌轮换防吊销 |
 | **3. 打开百步长会话** | 几十轮会话卡顿、掉帧或超时 | **后台异步提取改动/产出物 + `O(1)` 增量流式合帧 + Markdown 段落缓存**，百步工程秒开丝滑 |
 | **4. 外网拉文件** | 外网/5G 下几乎不可用，动不动卡死 | **外网跑满自建中转服务器带宽**，同 Wi-Fi 自动无感切局域网满速；50 MB 断点续传与 180 秒长语音分级超时 |
@@ -162,10 +256,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 ## 3 步开始使用
 
 1. **下载安装**：前往 [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) 下载正式签名的 `dsh-muscle-go-bslab.apk`（附带 `dsh-muscle-go-bslab.apk.sha256` 可用于 `shasum -a 256 -c` 核验完整性）。
-2. **准备电脑端通道**：在 DeepSeek Harness 电脑端安装开源插件 `ds-harness-remote`，任选连接方式：
-   - **外网高速自建公网中转**：参照 [`deploy/README.md`](deploy/README.md) 5 分钟 Docker 部署，外网速度只受你自己的服务器带宽限制；
-   - **同局域网 Wi-Fi 满速旁路**：可选配套 [`lan-direct/`](lan-direct/)，回到家里/公司自动无感切换局域网满速直连；
-   - **启用悬浮球 AI 视觉控手机（可选）**：参照 [`phone-bridge/README.md`](phone-bridge/README.md) 启用 `dsh-phone-bridge` 电脑端插件。
+2. **准备电脑端通道**：推荐使用上方 **Muscle Link v2.6.2（`dsh-hostd` + [`dsh-muscle-link-bslab`](host-bridge/README.md)）**（Releases 已附带 Windows / 全平台一键安装一体包，内置零云端纯局域网自动发现、按需 QUIC 穿墙、扫码配对与手机视觉操控推送）。如需兼容旧协议或电脑连电脑，也可继续使用 `ds-harness-remote` 并配合 [`deploy/README.md`](deploy/README.md)、[`lan-direct/`](lan-direct/) 与 [`phone-bridge/README.md`](phone-bridge/README.md)。
 3. **扫码或粘贴配对**：在 App 登录页扫码、剪贴板粘贴 `dshmuscle://pair?...` 或输入中转地址登录，首次核对主机公钥指纹即可开始使用。
 
 ---

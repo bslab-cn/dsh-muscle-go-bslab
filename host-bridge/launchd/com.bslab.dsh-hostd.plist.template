@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.bslab.dsh-hostd</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/dsh-hostd</string>
+    <string>--data-dir</string>
+    <string>/Users/REPLACE_USER/.dsh/muscle-link</string>
+    <string>--ipc-socket</string>
+    <string>/Users/REPLACE_USER/.dsh/muscle-link/hostd.sock</string>
+    <string>--device-name</string>
+    <string>Mac Desktop</string>
+    <string>--relay-url</string>
+    <string>https://relay.example.com</string>
+    <!-- 可选：限制文件直传允许根目录（不指定时默认使用当前用户 HOME 目录），可重复多次 -->
+    <!-- <string>--allow-root</string> -->
+    <!-- <string>/Users/REPLACE_USER/Documents</string> -->
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOSTD_DATA_DIR</key>
+    <string>/Users/REPLACE_USER/.dsh/muscle-link</string>
+    <key>HOSTD_IPC_SOCKET</key>
+    <string>/Users/REPLACE_USER/.dsh/muscle-link/hostd.sock</string>
+    <key>HOSTD_RESCUE_TERMINAL_ENABLED</key>
+    <string>false</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <key>ThrottleInterval</key>
+  <integer>3</integer>
+
+  <key>StandardOutPath</key>
+  <string>/Users/REPLACE_USER/Library/Logs/dsh-hostd.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/Users/REPLACE_USER/Library/Logs/dsh-hostd.err.log</string>
+</dict>
+</plist>

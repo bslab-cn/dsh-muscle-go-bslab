@@ -86,42 +86,43 @@ pub fn sanitize_lone_surrogates(bytes: &[u8]) -> Cow<'_, [u8]> {
             continue;
         }
         // Inside a string literal starting at a backslash escape.
-        if i + 6 <= bytes.len() && bytes[i + 1] == b'u' {
-            if let Some(code_unit) = parse_hex4(&bytes[i + 2..i + 6]) {
-                if (0xD800..=0xDBFF).contains(&code_unit) {
-                    // High surrogate: check if immediately followed by a valid low surrogate.
-                    let paired = i + 12 <= bytes.len()
-                        && bytes[i + 6] == b'\\'
-                        && bytes[i + 7] == b'u'
-                        && parse_hex4(&bytes[i + 8..i + 12])
-                            .is_some_and(|low| (0xDC00..=0xDFFF).contains(&low));
-                    if paired {
-                        if let Some(buf) = out.as_mut() {
-                            buf.extend_from_slice(&bytes[i..i + 12]);
-                        }
-                        i += 12;
-                        continue;
+        if i + 6 <= bytes.len()
+            && bytes[i + 1] == b'u'
+            && let Some(code_unit) = parse_hex4(&bytes[i + 2..i + 6])
+        {
+            if (0xD800..=0xDBFF).contains(&code_unit) {
+                // High surrogate: check if immediately followed by a valid low surrogate.
+                let paired = i + 12 <= bytes.len()
+                    && bytes[i + 6] == b'\\'
+                    && bytes[i + 7] == b'u'
+                    && parse_hex4(&bytes[i + 8..i + 12])
+                        .is_some_and(|low| (0xDC00..=0xDFFF).contains(&low));
+                if paired {
+                    if let Some(buf) = out.as_mut() {
+                        buf.extend_from_slice(&bytes[i..i + 12]);
                     }
-                    let buf = out.get_or_insert_with(|| {
-                        let mut v = Vec::with_capacity(bytes.len());
-                        v.extend_from_slice(&bytes[..i]);
-                        v
-                    });
-                    buf.extend_from_slice(b"\\ufffd");
-                    i += 6;
+                    i += 12;
                     continue;
                 }
-                if (0xDC00..=0xDFFF).contains(&code_unit) {
-                    // Lone low surrogate without a preceding high surrogate.
-                    let buf = out.get_or_insert_with(|| {
-                        let mut v = Vec::with_capacity(bytes.len());
-                        v.extend_from_slice(&bytes[..i]);
-                        v
-                    });
-                    buf.extend_from_slice(b"\\ufffd");
-                    i += 6;
-                    continue;
-                }
+                let buf = out.get_or_insert_with(|| {
+                    let mut v = Vec::with_capacity(bytes.len());
+                    v.extend_from_slice(&bytes[..i]);
+                    v
+                });
+                buf.extend_from_slice(b"\\ufffd");
+                i += 6;
+                continue;
+            }
+            if (0xDC00..=0xDFFF).contains(&code_unit) {
+                // Lone low surrogate without a preceding high surrogate.
+                let buf = out.get_or_insert_with(|| {
+                    let mut v = Vec::with_capacity(bytes.len());
+                    v.extend_from_slice(&bytes[..i]);
+                    v
+                });
+                buf.extend_from_slice(b"\\ufffd");
+                i += 6;
+                continue;
             }
         }
         // Non-surrogate escape (`\\`, `\"`, `\n`, `\u0041`, etc.): consume backslash + next byte

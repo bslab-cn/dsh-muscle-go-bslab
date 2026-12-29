@@ -236,14 +236,8 @@ class HostApi(private val repo: PocketRepository) {
         return raw.str("text")?.trim().orEmpty()
     }
 
-    suspend fun historyPage(sessionId: String, throughSeq: Long, beforeSeq: Long, maxMessages: Int = 100): HistoryPage {
-        val address = obj("kind" to "session", "sessionId" to sessionId)
-        val raw = repo.call(
-            "session/page",
-            req("address" to address, "throughSeq" to throughSeq, "beforeSeq" to beforeSeq, "maxMessages" to maxMessages),
-        ) as? JSONObject
-        return HistoryPage.parse(raw)
-    }
+    suspend fun historyPage(sessionId: String, throughSeq: Long, beforeSeq: Long, maxMessages: Int = 20): HistoryPage =
+        callHistoryPageWithFallback(repo::call, sessionId, throughSeq, beforeSeq, maxMessages)
 
     suspend fun listWorkspaceFiles(sessionId: String, path: String = ""): WorkspaceListing {
         val wire = if (path.isBlank()) "." else path
@@ -515,5 +509,46 @@ class HostApi(private val repo: PocketRepository) {
          */
         internal fun normalizeEventsResultReceipt(raw: Any?): Any =
             if (raw == null || raw === JSONObject.NULL) JSONObject().put("ok", true) else raw
+
+        internal fun isMethodNotFoundError(err: Throwable): Boolean {
+            val code = (err as? com.bslab.dshmuscle.PocketFailure)?.code?.lowercase().orEmpty()
+            val msg = err.message?.lowercase().orEmpty()
+            return code == "method_not_found" ||
+                code == "not_found" ||
+                code == "unknown_method" ||
+                code == "unknown_endpoint" ||
+                code == "unsupported_method" ||
+                "method not found" in msg ||
+                "unknown method" in msg ||
+                "unknown endpoint" in msg ||
+                "not found" in msg
+        }
+
+        internal suspend fun callHistoryPageWithFallback(
+            call: suspend (String, JSONObject) -> Any?,
+            sessionId: String,
+            throughSeq: Long,
+            beforeSeq: Long,
+            maxMessages: Int,
+        ): HistoryPage {
+            val payload = JSONObject().put(
+                "request",
+                JSONObject()
+                    .put("address", JSONObject().put("kind", "session").put("sessionId", sessionId))
+                    .put("throughSeq", throughSeq)
+                    .put("beforeSeq", beforeSeq)
+                    .put("maxMessages", maxMessages),
+            )
+            val raw = try {
+                call("session/events", payload)
+            } catch (err: Throwable) {
+                if (isMethodNotFoundError(err)) {
+                    call("session/page", payload)
+                } else {
+                    throw err
+                }
+            } as? JSONObject
+            return HistoryPage.parse(raw)
+        }
     }
 }

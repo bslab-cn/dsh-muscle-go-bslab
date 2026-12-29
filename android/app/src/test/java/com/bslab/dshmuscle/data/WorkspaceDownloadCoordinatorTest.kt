@@ -243,4 +243,165 @@ class WorkspaceDownloadCoordinatorTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun nativeBinaryDownloaderStreamsWithResumeAndMapsRoutes() = runBlocking {
+        val dir = Files.createTempDirectory("dsh_dl_native_test").toFile()
+        try {
+            val resumeStore = WorkspaceResumeStore(File(dir, "resume"))
+            val offsets = mutableListOf<Long>()
+            val progress = mutableListOf<FileDownload>()
+            var attempt = 0
+            var directChecks = 0
+            val fullData = ByteArray(1024) { (it % 127).toByte() }
+
+            val coord = WorkspaceDownloadCoordinator(
+                resumeStore = resumeStore,
+                transientErrorCodes = setOf("NETWORK_ERROR"),
+                hasHostOps = { false },
+                fetchCommands = { error("legacy probe must not run for native binary") },
+                onHostOpsDiscovered = { _, _ -> },
+                executeCommand = { _, _ -> error("legacy command must not run") },
+                readWorkspaceBytes = { _, _, _, _ -> error("legacy chunk must not run") },
+                findCoveringSession = { _, _ -> null },
+                isLanRpcActive = { false },
+                commitAtomically = { tmp, dest -> tmp.copyTo(dest, overwrite = true); tmp.delete(); true },
+                isNativeDirectActive = {
+                    directChecks++
+                    true
+                },
+                nativeBinaryDownloader = { _, tmpFile, resumeOffset, onProgress ->
+                    offsets += resumeOffset
+                    attempt++
+                    if (attempt == 1) {
+                        tmpFile.writeBytes(fullData.copyOfRange(0, 512))
+                        onProgress(512L, 1024L)
+                        throw PocketFailure("NETWORK_ERROR", "transient drop")
+                    }
+                    assertEquals(512L, resumeOffset)
+                    tmpFile.appendBytes(fullData.copyOfRange(512, 1024))
+                    onProgress(1024L, 1024L)
+                    NativeBlobDownloadResult(totalBytes = 1024L, sha256 = "abc", route = "direct_ipv6")
+                },
+            )
+
+            val dest = File(dir, "movie.bin")
+            coord.downloadToDestination(
+                hostId = "h1",
+                sessionId = "s1",
+                cleanPath = "movie.bin",
+                fileName = "movie.bin",
+                tmpFile = File(dir, "movie.part"),
+                destFile = dest,
+                cacheBaseDir = dir,
+                startedAtMs = 1000L,
+                isCurrent = { true },
+                onProgress = { progress += it },
+            )
+            assertEquals(1, directChecks)
+            assertEquals(listOf(0L, 512L), offsets)
+            assertTrue(dest.exists())
+            assertTrue(fullData.contentEquals(dest.readBytes()))
+            assertTrue(progress.last().lanDirect)
+            assertEquals(DownloadRoute.LanHttp, progress.last().route)
+            assertEquals(512L, progress.last().reusedBytes)
+
+            // OFFSET_OUT_OF_RANGE / CHECKSUM_MISMATCH deletes partial file + sidecar and retries cleanly from 0
+            val resetOffsets = mutableListOf<Long>()
+            var resetAttempt = 0
+            val resetTmp = File(dir, "reset.part")
+            val resetSidecar = File("${resetTmp.absolutePath}.mlnk-meta")
+            val resetDest = File(dir, "reset.bin")
+            val resetCoord = WorkspaceDownloadCoordinator(
+                resumeStore = resumeStore,
+                transientErrorCodes = setOf("NETWORK_ERROR"),
+                hasHostOps = { false },
+                fetchCommands = { error("must not fall back") },
+                onHostOpsDiscovered = { _, _ -> },
+                executeCommand = { _, _ -> error("must not fall back") },
+                readWorkspaceBytes = { _, _, _, _ -> error("must not fall back") },
+                findCoveringSession = { _, _ -> null },
+                isLanRpcActive = { false },
+                commitAtomically = { tmp, d -> tmp.copyTo(d, overwrite = true); tmp.delete(); true },
+                nativeBinaryDownloader = { _, tmpFile, resumeOffset, _ ->
+                    resetOffsets += resumeOffset
+                    resetAttempt++
+                    when (resetAttempt) {
+                        1 -> {
+                            tmpFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+                            resetSidecar.writeText("""{"size":8,"mtimeMs":1}""")
+                            throw PocketFailure("NETWORK_ERROR", "drop")
+                        }
+                        2 -> {
+                            assertEquals(4L, resumeOffset)
+                            throw PocketFailure("OFFSET_OUT_OF_RANGE", "remote shrank")
+                        }
+                        else -> {
+                            assertEquals(0L, resumeOffset)
+                            assertFalse(resetSidecar.exists())
+                            tmpFile.writeBytes(byteArrayOf(9, 8))
+                            NativeBlobDownloadResult(totalBytes = 2L, sha256 = "def", route = "relay_mlnk")
+                        }
+                    }
+                },
+            )
+            resetCoord.downloadToDestination(
+                hostId = "h1",
+                sessionId = "s1",
+                cleanPath = "reset.bin",
+                fileName = "reset.bin",
+                tmpFile = resetTmp,
+                destFile = resetDest,
+                cacheBaseDir = dir,
+                startedAtMs = 1000L,
+                isCurrent = { true },
+                onProgress = {},
+            )
+            assertEquals(listOf(0L, 4L, 0L), resetOffsets)
+            assertTrue(byteArrayOf(9, 8).contentEquals(resetDest.readBytes()))
+
+            // PERMISSION_DENIED / NOT_FOUND / BLOB_UNSUPPORTED fall back cleanly to legacy chunk download
+            val legacyData = byteArrayOf(7, 8, 9)
+            for (fallbackCode in listOf("BLOB_UNSUPPORTED", "PERMISSION_DENIED", "NOT_FOUND")) {
+                val fbTmp = File(dir, "fb-$fallbackCode.part")
+                val fbSidecar = File("${fbTmp.absolutePath}.mlnk-meta")
+                val fallbackCoord = WorkspaceDownloadCoordinator(
+                    resumeStore = resumeStore,
+                    transientErrorCodes = emptySet(),
+                    hasHostOps = { false },
+                    fetchCommands = { emptyList() },
+                    onHostOpsDiscovered = { _, _ -> },
+                    executeCommand = { _, _ -> null },
+                    readWorkspaceBytes = { _, _, offset, _ ->
+                        WorkspaceBytesChunk(legacyData, eof = true, totalBytes = legacyData.size.toLong(), version = "v1", offset = offset)
+                    },
+                    findCoveringSession = { _, _ -> null },
+                    isLanRpcActive = { false },
+                    commitAtomically = { tmp, d -> tmp.copyTo(d, overwrite = true); tmp.delete(); true },
+                    nativeBinaryDownloader = { _, tmpFile, _, _ ->
+                        tmpFile.writeBytes(byteArrayOf(0))
+                        fbSidecar.writeText("{}")
+                        throw PocketFailure(fallbackCode, "fallback")
+                    },
+                )
+                val legacyDest = File(dir, "legacy-$fallbackCode.bin")
+                fallbackCoord.downloadToDestination(
+                    hostId = "h1",
+                    sessionId = "s1",
+                    cleanPath = "legacy.bin",
+                    fileName = "legacy.bin",
+                    tmpFile = fbTmp,
+                    destFile = legacyDest,
+                    cacheBaseDir = dir,
+                    startedAtMs = 1000L,
+                    isCurrent = { true },
+                    onProgress = {},
+                )
+                assertFalse(fbSidecar.exists())
+                assertTrue(legacyData.contentEquals(legacyDest.readBytes()))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

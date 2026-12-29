@@ -53,9 +53,21 @@ fun TerminalSheet(state: UiState, vm: AppViewModel) {
 
     Sheet(
         onDismiss = vm::closeTerminalSheet,
-        title = "终端",
+        title = if (state.isRescueTerminal) "应急终端" else "终端",
         scroll = false,
         headerAction = {
+            if (state.rescueTerminalSupported && !state.isRescueTerminal) {
+                Text(
+                    "应急终端",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.accent,
+                    modifier = Modifier
+                        .clip(Radius.small)
+                        .background(p.cardHigh)
+                        .clickable { vm.openRescueTerminal() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
             IconBtn(
                 Icons.copy,
                 "复制全部输出",
@@ -67,11 +79,29 @@ fun TerminalSheet(state: UiState, vm: AppViewModel) {
                 enabled = state.terminalOutput.isNotBlank(),
                 iconSize = 19.dp,
             )
-            IconBtn(Icons.add, "新开一个终端", { vm.createTerminal() }, tint = p.text2)
+            if (!state.isRescueTerminal) {
+                IconBtn(Icons.add, "新开一个终端", { vm.createTerminal() }, tint = p.text2)
+            }
             if (state.activeTerminalId != null) IconBtn(Icons.delete, "关闭这个终端", { closing = true }, tint = p.text2, iconSize = 19.dp)
         },
     ) {
-        if (state.terminals.size > 1) {
+        if (state.isRescueTerminal) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "应急终端 (dsh-hostd 守护直连)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.accent,
+                    modifier = Modifier
+                        .clip(Radius.small)
+                        .background(p.cardHigh)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+        } else if (state.terminals.size > 1) {
             TextTabs(
                 items = state.terminals.map { it.id to it.title.ifBlank { it.shell } },
                 selected = state.activeTerminalId.orEmpty(),

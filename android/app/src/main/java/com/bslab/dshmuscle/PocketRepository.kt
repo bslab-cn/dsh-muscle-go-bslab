@@ -9,18 +9,27 @@ import com.bslab.dshmuscle.data.IncomingEventRouter
 import com.bslab.dshmuscle.data.LanDirectClient
 import com.bslab.dshmuscle.data.LanRpcOutcome
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.dsh_ffi.FfiBlobDownloadSummary
+import uniffi.dsh_ffi.FfiBlobProgressListener
 import uniffi.dsh_ffi.FfiHostEvent
 import uniffi.dsh_ffi.FfiHostSummary
 import uniffi.dsh_ffi.HostEventListener
 import uniffi.dsh_ffi.PocketBridge
 import uniffi.dsh_ffi.PocketException
 import uniffi.dsh_ffi.RelayPreset
+import uniffi.dsh_ffi.TransportStats
 import uniffi.dsh_ffi.defaultRelayPresets
+import java.io.File
 
 sealed interface Incoming {
     data class Frame(val streamId: String, val value: JSONObject) : Incoming
@@ -73,6 +82,42 @@ internal fun shouldPersistCredentials(incomingJson: String?, currentJson: String
 }
 
 /**
+ * Offloads JSON decoding and routing off the Rust Tokio callback thread while preserving
+ * strict FIFO ordering across all incoming host events.
+ */
+internal class SequentialHostEventDispatcher(
+    scope: CoroutineScope,
+    private val onDisconnected: (String) -> Unit = {},
+    private val onEvent: (FfiHostEvent) -> Unit,
+) {
+    private sealed interface Entry {
+        data class Event(val event: FfiHostEvent) : Entry
+        data class Disconnected(val reason: String) : Entry
+    }
+
+    private val queue = Channel<Entry>(capacity = Channel.UNLIMITED)
+
+    init {
+        scope.launch {
+            for (entry in queue) {
+                when (entry) {
+                    is Entry.Event -> onEvent(entry.event)
+                    is Entry.Disconnected -> onDisconnected(entry.reason)
+                }
+            }
+        }
+    }
+
+    fun enqueue(event: FfiHostEvent): Boolean = queue.trySend(Entry.Event(event)).isSuccess
+
+    fun enqueueDisconnected(reason: String): Boolean = queue.trySend(Entry.Disconnected(reason)).isSuccess
+
+    fun close() {
+        queue.close()
+    }
+}
+
+/**
  * Owns the Rust bridge. Every bridge call blocks, so all of them run on IO.
  * The device refresh token rotates on use and replaying an old one revokes the
  * device, so credentials are written back monotonically and synchronously after
@@ -92,8 +137,18 @@ class PocketRepository(context: Context) {
     val lanDirect = LanDirectClient()
 
     private val eventRouter = IncomingEventRouter(streamingBufferCapacity = 1024)
+    private val hostEventScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val hostEventDispatcher = SequentialHostEventDispatcher(
+        scope = hostEventScope,
+        onEvent = ::processHostEvent,
+        onDisconnected = { reason -> eventRouter.dispatch(Incoming.Disconnected(reason)) },
+    )
     val controlIncoming: Flow<Incoming> = eventRouter.controlIncoming
     val incoming: Flow<Incoming> = eventRouter.streamingIncoming
+    private val _phonePushIncoming = Channel<Pair<String, JSONObject>>(capacity = Channel.UNLIMITED)
+    val phonePushIncoming: Flow<Pair<String, JSONObject>> = _phonePushIncoming.receiveAsFlow()
+    private data class PendingPairingHint(val hostId: String?, val token: String?, val directEndpoints: List<String>)
+    @Volatile private var pendingPairingHint: PendingPairingHint? = null
 
     /** Public builds ship with zero hardcoded personal servers; users configure their own relay. */
     val presets: List<RelayPreset> = emptyList()
@@ -111,12 +166,15 @@ class PocketRepository(context: Context) {
         synchronized(credsPersistLock) {
             lastPersistedCredsJson = creds
         }
+        plain.getString(KEY_CACHED_HOSTS, null)?.takeIf { it.isNotBlank() }?.let { cachedJson ->
+            runCatching { bridge.restoreCachedHostsJson(cachedJson) }
+        }
         JSONObject(creds).optString("account").ifEmpty { null }
     }
 
     suspend fun switchServer(url: String): String = io {
         val origin = bridge.switchServer(url)
-        plain.edit().putString(KEY_SERVER, origin).remove(KEY_LAST_HOST).apply()
+        plain.edit().putString(KEY_SERVER, origin).remove(KEY_LAST_HOST).remove(KEY_CACHED_HOSTS).apply()
         synchronized(credsPersistLock) {
             lastPersistedCredsJson = null
             secure.edit().remove(KEY_CREDS).commit()
@@ -148,12 +206,21 @@ class PocketRepository(context: Context) {
             lastPersistedCredsJson = null
             secure.edit().remove(KEY_CREDS).commit()
         }
-        plain.edit().remove(KEY_LAST_HOST).apply()
+        plain.edit().remove(KEY_LAST_HOST).remove(KEY_CACHED_HOSTS).apply()
     }
 
-    suspend fun listHosts(): List<FfiHostSummary> = io { persisted { bridge.listHosts() } }
+    private fun persistCachedHosts() {
+        val json = runCatching { bridge.exportCachedHostsJson() }.getOrNull() ?: return
+        plain.edit().putString(KEY_CACHED_HOSTS, json).apply()
+    }
 
-    suspend fun inspectHost(id: String): FfiHostSummary = io { persisted { bridge.inspectHost(id) } }
+    suspend fun listHosts(): List<FfiHostSummary> = io {
+        persisted { bridge.listHosts() }.also { persistCachedHosts() }
+    }
+
+    suspend fun inspectHost(id: String): FfiHostSummary = io {
+        persisted { bridge.inspectHost(id) }.also { persistCachedHosts() }
+    }
 
     fun pinnedFingerprint(hostId: String): String? = plain.getString("pin.$hostId", null)
 
@@ -368,9 +435,61 @@ class PocketRepository(context: Context) {
         plain.edit().remove("pin.$hostId").apply()
     }
 
+    fun setPairingHint(hostId: String?, token: String?, directEndpoints: List<String>) {
+        val hint = PendingPairingHint(hostId, token, directEndpoints)
+        pendingPairingHint = hint
+        if (::bridge.isInitialized) {
+            bridge.setPairingHint(hint.hostId, hint.token, hint.directEndpoints)
+        }
+    }
+
+    fun activeTransportRoute(): String =
+        if (::bridge.isInitialized) runCatching { bridge.activeTransportRoute() }.getOrDefault("offline") else "offline"
+
+    suspend fun probeTransportStats(): TransportStats? = io {
+        if (::bridge.isInitialized) runCatching { bridge.getTransportStats() }.getOrNull() else null
+    }
+
+    fun supportsNativeBinaryTransfer(): Boolean =
+        if (::bridge.isInitialized) runCatching { bridge.supportsNativeBinaryTransfer() }.getOrDefault(false) else false
+
+    suspend fun downloadBlobToFile(
+        remotePath: String,
+        destFile: File,
+        resumeOffset: Long = 0L,
+        onProgress: (receivedBytes: Long, totalBytes: Long) -> Unit,
+    ): FfiBlobDownloadSummary = io {
+        bridge.downloadBlobToPath(
+            remotePath = remotePath,
+            localPath = destFile.absolutePath,
+            resumeOffset = resumeOffset.toULong(),
+            listener = object : FfiBlobProgressListener {
+                override fun onProgress(receivedBytes: ULong, totalBytes: ULong) {
+                    onProgress(receivedBytes.toLong(), totalBytes.toLong())
+                }
+            },
+        )
+    }
+
+    suspend fun replyPhonePush(pushId: String, resultJson: String) = io {
+        bridge.replyPhonePushJson(pushId, resultJson)
+    }
+
+    suspend fun writeStreamInput(streamId: String, payloadJson: String) = io {
+        bridge.writeStreamInputJson(streamId, payloadJson)
+    }
+
     suspend fun connect(hostId: String, fingerprint: String): List<String> = io {
+        val hintUsed = pendingPairingHint
+        hintUsed?.let { hint ->
+            bridge.setPairingHint(hint.hostId, hint.token, hint.directEndpoints)
+        }
         val caps = persisted { bridge.connectHost(hostId, fingerprint, listener) }
+        if (hintUsed != null && (hintUsed.hostId == null || hintUsed.hostId == hostId) && pendingPairingHint === hintUsed) {
+            pendingPairingHint = null
+        }
         plain.edit().putString(KEY_LAST_HOST, hostId).apply()
+        persistCachedHosts()
         caps
     }
 
@@ -444,32 +563,43 @@ class PocketRepository(context: Context) {
         }
     }
 
-    // Runs on a Rust runtime worker: only hand data over, never call back into the bridge.
+    // Runs on a Rust runtime worker: only enqueue and return immediately without JSON parsing.
     private val listener = object : HostEventListener {
         override fun onEvent(event: FfiHostEvent) {
-            val data = runCatching { JSONObject(event.dataJson) }.getOrNull() ?: return
-            val streamId = data.optString("streamId")
-            when (event.event) {
-                "harness.remote.frame" -> if (data.optBoolean("hasValue")) {
-                    val v = data.opt("value")
-                    val obj = if (v is JSONObject) {
-                        v
-                    } else if (v is org.json.JSONArray) {
-                        JSONObject().put("items", v)
-                    } else {
-                        null
-                    }
-                    obj?.let { eventRouter.dispatch(Incoming.Frame(streamId, it)) }
-                }
-                "harness.remote.stream.closed" ->
-                    eventRouter.dispatch(Incoming.StreamClosed(streamId, data.optString("reason")))
-                "pocket.lagged" ->
-                    eventRouter.dispatch(Incoming.Lagged(data.optLong("skipped", 1L)))
-            }
+            hostEventDispatcher.enqueue(event)
         }
 
         override fun onDisconnected(reason: String) {
-            eventRouter.dispatch(Incoming.Disconnected(reason))
+            hostEventDispatcher.enqueueDisconnected(reason)
+        }
+    }
+
+    private fun processHostEvent(event: FfiHostEvent) {
+        val data = runCatching { JSONObject(event.dataJson) }.getOrNull() ?: return
+        val streamId = data.optString("streamId")
+        when (event.event) {
+            "harness.remote.frame" -> if (data.optBoolean("hasValue")) {
+                val v = data.opt("value")
+                val obj = if (v is JSONObject) {
+                    v
+                } else if (v is org.json.JSONArray) {
+                    JSONObject().put("items", v)
+                } else {
+                    null
+                }
+                obj?.let { eventRouter.dispatch(Incoming.Frame(streamId, it)) }
+            }
+            "harness.remote.stream.closed" ->
+                eventRouter.dispatch(Incoming.StreamClosed(streamId, data.optString("reason")))
+            "muscle.phone.push" -> {
+                val pushId = data.optString("pushId")
+                val cmd = data.optJSONObject("command") ?: JSONObject()
+                if (pushId.isNotBlank()) {
+                    _phonePushIncoming.trySend(pushId to cmd)
+                }
+            }
+            "pocket.lagged" ->
+                eventRouter.dispatch(Incoming.Lagged(data.optLong("skipped", 1L)))
         }
     }
 
@@ -486,6 +616,7 @@ class PocketRepository(context: Context) {
         const val KEY_SERVER = "server"
         const val PLACEHOLDER_SERVER = "https://relay.example.com"
         const val KEY_LAST_HOST = "last_host"
+        const val KEY_CACHED_HOSTS = "cached_hosts_v1"
         const val KEY_THEME = "theme_mode"
         const val KEY_THEME_PRESET = "theme_preset"
         const val KEY_SEA_DEFAULT_APPLIED = "sea_default_applied"

@@ -65,11 +65,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.bslab.dshmuscle.UiState
+import com.bslab.dshmuscle.data.MISSING_RELAY_SERVER_MESSAGE
 import com.bslab.dshmuscle.data.PairingFingerprint
 import com.bslab.dshmuscle.data.PairingImportResult
 import com.bslab.dshmuscle.data.PairingPayload
 import com.bslab.dshmuscle.data.PairingTrustPolicy
 import com.bslab.dshmuscle.data.isLocalDirectUrl
+import com.bslab.dshmuscle.data.isMissingRelayServerPairing
 import com.bslab.dshmuscle.data.parsePairingInput
 
 @Composable
@@ -133,9 +135,12 @@ fun LoginScreen(
 
     // 扫码与相册识别共用：只解析并填入表单，不自动登录；失败提示不含二维码正文。
     fun handleScannedText(text: String?) {
-        val parsed = parseScannedPairing(text)
+        val parsed = parseScannedPairing(text, fallbackServer = serverUrl)
         if (parsed != null) {
             applyPairing(parsed)
+        } else if (isMissingRelayServerPairing(text)) {
+            pairingHint = null
+            pairingError = MISSING_RELAY_SERVER_MESSAGE
         } else {
             pairingHint = null
             pairingError = "这不是有效的 DSH 配对二维码，请在电脑端重新生成，或改用粘贴配对链接。"
@@ -258,12 +263,16 @@ fun LoginScreen(
                         "粘贴链接",
                         {
                             val clip = clipboardManager.getText()?.text?.trim().orEmpty()
-                            val parsed = if (clip.isNotEmpty()) parsePairingInput(clip) else null
+                            val parsed = if (clip.isNotEmpty()) parsePairingInput(clip, fallbackServer = serverUrl) else null
                             if (parsed != null) {
                                 applyPairing(parsed)
                             } else {
                                 pairingDraft = clip
-                                pairingError = if (clip.isNotEmpty()) "剪贴板内容不是有效的配对链接、JSON 或服务器地址，请手动修改。" else null
+                                pairingError = when {
+                                    clip.isEmpty() -> null
+                                    isMissingRelayServerPairing(clip) -> MISSING_RELAY_SERVER_MESSAGE
+                                    else -> "剪贴板内容不是有效的配对链接、JSON 或服务器地址，请手动修改。"
+                                }
                                 showPairingDialog = true
                             }
                         },
@@ -318,10 +327,12 @@ fun LoginScreen(
                             pairingError = "剪贴板是空的，请先复制配对链接或服务器地址"
                         } else {
                             pairingDraft = clip
-                            val parsed = parsePairingInput(clip)
+                            val parsed = parsePairingInput(clip, fallbackServer = serverUrl)
                             if (parsed != null) {
                                 applyPairing(parsed)
                                 showPairingDialog = false
+                            } else if (isMissingRelayServerPairing(clip)) {
+                                pairingError = MISSING_RELAY_SERVER_MESSAGE
                             } else {
                                 pairingError = "已粘贴，但不像配对内容，请检查一下"
                             }
@@ -351,10 +362,12 @@ fun LoginScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val parsed = parsePairingInput(pairingDraft)
+                        val parsed = parsePairingInput(pairingDraft, fallbackServer = serverUrl)
                         if (parsed != null) {
                             applyPairing(parsed)
                             showPairingDialog = false
+                        } else if (isMissingRelayServerPairing(pairingDraft)) {
+                            pairingError = MISSING_RELAY_SERVER_MESSAGE
                         } else {
                             pairingError = "无法识别该内容，请检查格式后重试。"
                         }

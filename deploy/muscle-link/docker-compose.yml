@@ -1,0 +1,53 @@
+services:
+  relay:
+    build:
+      context: ../..
+      dockerfile: deploy/muscle-link/Dockerfile
+    container_name: dsh-relayd
+    restart: unless-stopped
+    environment:
+      - RELAY_BIND_ADDR=0.0.0.0:8080
+      - RELAY_DATA_DIR=/data
+      - RELAY_ADMIN_EMAIL=${RELAY_ADMIN_EMAIL:?Please set RELAY_ADMIN_EMAIL in .env}
+      - RELAY_ADMIN_PASSWORD=${RELAY_ADMIN_PASSWORD:?Please set RELAY_ADMIN_PASSWORD in .env}
+      - TZ=${TZ:-Asia/Shanghai}
+    volumes:
+      - relay_data:/data
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: dsh-relayd-caddy
+    restart: unless-stopped
+    depends_on:
+      - relay
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      - RELAY_DOMAIN=${RELAY_DOMAIN:?Please set RELAY_DOMAIN in .env}
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    command:
+      - sh
+      - -c
+      - |
+        cat <<'EOF' > /etc/caddy/Caddyfile
+        {$RELAY_DOMAIN} {
+            reverse_proxy relay:8080
+        }
+        EOF
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+
+volumes:
+  relay_data:
+  caddy_data:
+  caddy_config:

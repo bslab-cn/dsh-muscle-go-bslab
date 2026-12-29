@@ -1,0 +1,6 @@
+url: https://github.com/bslab-cn/dsh-muscle-go-bslab
+name: bslab-cn/dsh-muscle-link-bslab
+category: workflow
+description:
+  en: 'Encrypted desktop bridge plugin for BSLab Muscle Link (MLNK v1). Pairs with the dsh-hostd Rust daemon and DSH Muscle Go · BSLab Android app for zero-cloud LAN direct, on-demand QUIC hole-punching, QR pairing, local audit logs, and one-click lockdown.'
+  zh: 'BSLab Muscle Link (MLNK v1) 桌面端加密桥接插件，配套 dsh-hostd 守护进程与安卓端 DSH Muscle Go · BSLab，支持零云端纯局域网直连、按需 QUIC 双向穿墙、扫码配对、本地安全审计与一键全员熔断。'

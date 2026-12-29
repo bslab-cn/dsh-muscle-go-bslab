@@ -40,6 +40,8 @@ import com.bslab.dshmuscle.data.DiagCheckStatus
 import com.bslab.dshmuscle.data.HostDiagnosticsSnapshot
 import com.bslab.dshmuscle.data.HostOpsPluginAvailability
 import com.bslab.dshmuscle.data.TextLocalization
+import com.bslab.dshmuscle.data.TransportRoute
+import com.bslab.dshmuscle.data.formatTransportDiagnostics
 
 @Composable
 fun DiagnosticsSheet(
@@ -83,6 +85,9 @@ fun DiagnosticsSheet(
         val currentHost = state.host
         if (currentHost == null) {
             next = next.copy(
+                transportStatus = DiagCheckStatus.Unknown,
+                transportRoute = TransportRoute.Offline,
+                transportDetail = "未选择电脑主机",
                 hostStatus = DiagCheckStatus.Unknown,
                 hostDetail = "未选择电脑主机",
                 hostLatencyMs = null,
@@ -95,7 +100,11 @@ fun DiagnosticsSheet(
             return@LaunchedEffect
         }
         if (state.link != Link.Online) {
+            val (offlineRoute, offlineDetail) = formatTransportDiagnostics(null, state.link, state.negotiatedTransport)
             next = next.copy(
+                transportStatus = DiagCheckStatus.Warn,
+                transportRoute = offlineRoute,
+                transportDetail = offlineDetail,
                 hostStatus = DiagCheckStatus.Warn,
                 hostDetail = state.linkNote ?: "当前未在线，暂无法实测电脑响应",
                 hostLatencyMs = null,
@@ -107,6 +116,24 @@ fun DiagnosticsSheet(
             checking = false
             return@LaunchedEffect
         }
+
+        val stats = vm.probeTransportStats()
+        val (activeRoute, routeDetail) = formatTransportDiagnostics(stats, state.link, state.negotiatedTransport)
+        next = next.copy(
+            transportStatus = when (activeRoute) {
+                TransportRoute.QuicIpv6Direct,
+                TransportRoute.QuicLanDirect,
+                TransportRoute.LanDirect,
+                TransportRoute.Ipv6Direct,
+                TransportRoute.P2pDirect,
+                TransportRoute.MlnkRelay,
+                -> DiagCheckStatus.Ok
+                else -> DiagCheckStatus.Warn
+            },
+            transportRoute = activeRoute,
+            transportDetail = routeDetail,
+        )
+        report = next
 
         val h0 = System.currentTimeMillis()
         runCatching { vm.probeHostRpcLatencyMs() }
@@ -162,6 +189,29 @@ fun DiagnosticsSheet(
         headerAction = { TextAction(if (checking) "检查中" else "重新检查", { refreshTick++ }, enabled = !checking) },
     ) {
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            // 0. Active transport channel, real tunnel RTT, compression & resume status
+            DiagRow(
+                title = "当前传输通道",
+                detail = report.transportDetail,
+                ok = when (report.transportStatus) {
+                    DiagCheckStatus.Ok -> true
+                    DiagCheckStatus.Error, DiagCheckStatus.Warn -> false
+                    else -> null
+                },
+                dotColorOverride = when (report.transportRoute) {
+                    TransportRoute.QuicIpv6Direct,
+                    TransportRoute.QuicLanDirect,
+                    TransportRoute.LanDirect,
+                    TransportRoute.Ipv6Direct,
+                    TransportRoute.P2pDirect,
+                    -> p.mint
+                    TransportRoute.MlnkRelay -> p.accent
+                    TransportRoute.CloudRelay -> p.muted
+                    TransportRoute.Connecting, TransportRoute.Reconnecting -> p.amber
+                    TransportRoute.Offline, null -> null
+                },
+            )
+
             // 1. Relay server layer
             DiagRow(
                 title = "中转服务器",
@@ -337,10 +387,11 @@ private fun DiagRow(
     ok: Boolean?,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    dotColorOverride: androidx.compose.ui.graphics.Color? = null,
 ) {
     val p = LocalPalette.current
     Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Dot(if (ok == true) p.mint else if (ok == false) p.amber else p.muted, size = 8)
+        Dot(dotColorOverride ?: if (ok == true) p.mint else if (ok == false) p.amber else p.muted, size = 8)
         Spacer(Modifier.width(13.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = p.text)

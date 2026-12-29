@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dsh_core::{
-    AttentionDigest, DEFAULT_PRIMARY_RELAY, DEFAULT_STANDBY_RELAY, DshError, PocketClient,
-    StoredCredentials,
+    AttentionDigest, CachedHostProfile, DEFAULT_PRIMARY_RELAY, DEFAULT_STANDBY_RELAY, DshError,
+    PocketClient, StoredCredentials,
 };
 use dsh_core::relay::{DISCONNECTED_EVENT, LAGGED_EVENT};
 use serde_json::Value;
@@ -87,6 +87,33 @@ pub struct FfiHostEvent {
     pub data_json: String,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiBlobDownloadSummary {
+    pub total_bytes: u64,
+    pub sha256: String,
+    pub route: String,
+    pub mtime_ms: u64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TransportStats {
+    pub route: String,
+    pub protocol: String,
+    pub deflate_enabled: bool,
+    pub rtt_ms: Option<u64>,
+    pub tx_wire_bytes: u64,
+    pub rx_wire_bytes: u64,
+    pub tx_raw_bytes: u64,
+    pub rx_raw_bytes: u64,
+    pub resume_supported: bool,
+    pub quic_punch_supported: bool,
+}
+
+#[uniffi::export(callback_interface)]
+pub trait FfiBlobProgressListener: Send + Sync {
+    fn on_progress(&self, received_bytes: u64, total_bytes: u64);
+}
+
 /// Callback implemented in Kotlin to receive real-time streaming chat/approval events.
 #[uniffi::export(callback_interface)]
 pub trait HostEventListener: Send + Sync {
@@ -128,7 +155,7 @@ impl PocketBridge {
     ) -> Result<Arc<Self>, PocketError> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
-            .worker_threads(2)
+            .worker_threads(4)
             .build()
             .map_err(|e| PocketError::Failure {
                 code: "RUNTIME_INIT".into(),
@@ -190,6 +217,21 @@ impl PocketBridge {
         self.rt
             .block_on(self.client.export_credentials())
             .and_then(|c| serde_json::to_string(&c).ok())
+    }
+
+    pub fn restore_cached_hosts_json(&self, hosts_json: String) -> Result<(), PocketError> {
+        let hosts: Vec<CachedHostProfile> =
+            serde_json::from_str(&hosts_json).map_err(|e| PocketError::Failure {
+                code: "INVALID_CACHED_HOSTS_JSON".into(),
+                detail: e.to_string(),
+            })?;
+        self.rt.block_on(self.client.restore_cached_hosts(hosts));
+        Ok(())
+    }
+
+    pub fn export_cached_hosts_json(&self) -> String {
+        let hosts = self.rt.block_on(self.client.export_cached_hosts());
+        serde_json::to_string(&hosts).unwrap_or_else(|_| "[]".into())
     }
 
     pub fn list_hosts(&self) -> Result<Vec<FfiHostSummary>, PocketError> {
@@ -354,6 +396,96 @@ impl PocketBridge {
     pub fn close_stream(&self, stream_id: String) -> Result<(), PocketError> {
         self.rt
             .block_on(self.client.close_stream(&stream_id))
+            .map_err(Into::into)
+    }
+
+    pub fn set_pairing_hint(
+        &self,
+        host_device_id: Option<String>,
+        pairing_token: Option<String>,
+        direct_endpoints: Vec<String>,
+    ) {
+        self.rt.block_on(self.client.set_pairing_hint(
+            host_device_id,
+            pairing_token,
+            direct_endpoints,
+        ));
+    }
+
+    pub fn active_transport_route(&self) -> String {
+        self.client.active_transport_route_sync()
+    }
+
+    pub fn get_transport_stats(&self) -> TransportStats {
+        let stats = self.rt.block_on(self.client.probe_transport_stats());
+        TransportStats {
+            route: stats.route,
+            protocol: stats.protocol,
+            deflate_enabled: stats.deflate_enabled,
+            rtt_ms: stats.rtt_ms,
+            tx_wire_bytes: stats.tx_wire_bytes,
+            rx_wire_bytes: stats.rx_wire_bytes,
+            tx_raw_bytes: stats.tx_raw_bytes,
+            rx_raw_bytes: stats.rx_raw_bytes,
+            resume_supported: stats.resume_supported,
+            quic_punch_supported: stats.quic_punch_supported,
+        }
+    }
+
+    pub fn supports_native_binary_transfer(&self) -> bool {
+        self.client.supports_native_binary_transfer_sync()
+    }
+
+    pub fn download_blob_to_path(
+        &self,
+        remote_path: String,
+        local_path: String,
+        resume_offset: u64,
+        listener: Box<dyn FfiBlobProgressListener>,
+    ) -> Result<FfiBlobDownloadSummary, PocketError> {
+        let summary = self.rt.block_on(self.client.download_blob_to_path(
+            &remote_path,
+            &local_path,
+            resume_offset,
+            move |received, total| {
+                listener.on_progress(received, total);
+            },
+        ))?;
+        Ok(FfiBlobDownloadSummary {
+            total_bytes: summary.total_bytes,
+            sha256: summary.sha256,
+            route: summary.route,
+            mtime_ms: summary.mtime_ms,
+        })
+    }
+
+    pub fn reply_phone_push_json(
+        &self,
+        push_id: String,
+        result_json: String,
+    ) -> Result<(), PocketError> {
+        let value: Value =
+            serde_json::from_str(&result_json).map_err(|e| PocketError::Failure {
+                code: "INVALID_RESULT_JSON".into(),
+                detail: e.to_string(),
+            })?;
+        self.rt
+            .block_on(self.client.reply_phone_push(&push_id, value))
+            .map_err(Into::into)
+    }
+
+    pub fn write_stream_input_json(
+        &self,
+        stream_id: String,
+        payload_json: String,
+    ) -> Result<(), PocketError> {
+        let payload: Value =
+            serde_json::from_str(&payload_json).map_err(|e| PocketError::Failure {
+                code: "INVALID_PAYLOAD_JSON".into(),
+                detail: e.to_string(),
+            })?;
+        self.rt
+            .block_on(self.client.write_stream_input(&stream_id, payload))
             .map_err(Into::into)
     }
 }

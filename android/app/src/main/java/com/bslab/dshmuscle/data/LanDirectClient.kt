@@ -288,6 +288,7 @@ class LanDirectClient(
         private val SAFE_TO_RETRY_AFTER_WRITE_ENDPOINTS = setOf(
             "session/list",
             "session/projections",
+            "session/events",
             "session/page",
             "session/search",
             "models/catalog",

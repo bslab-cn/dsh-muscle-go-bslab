@@ -1,5 +1,8 @@
 package com.bslab.dshmuscle.data
 
+import com.bslab.dshmuscle.Link
+import uniffi.dsh_ffi.TransportStats
+
 enum class DiagCheckStatus {
     Checking,
     Ok,
@@ -18,9 +21,45 @@ data class HostDiagnosticsSnapshot(
     val pluginAvailability: HostOpsPluginAvailability = HostOpsPluginAvailability.Unknown,
     val pluginDetail: String = "检测中…",
     val pluginProtocolLabel: String? = null,
+    val transportStatus: DiagCheckStatus = DiagCheckStatus.Checking,
+    val transportRoute: TransportRoute? = null,
+    val transportDetail: String = "检测中…",
 ) {
     val troubleshootingTips: List<String>
         get() = buildHostTroubleshootingTips(this)
+}
+
+fun formatTransportDiagnostics(
+    stats: TransportStats?,
+    fallbackLink: Link,
+    fallbackTransport: String?,
+): Pair<TransportRoute, String> {
+    val routeRaw = stats?.route?.takeIf { it.isNotBlank() && it != "offline" } ?: fallbackTransport
+    val route = TransportRouteResolver.resolve(fallbackLink, routeRaw)
+    val parts = mutableListOf(TransportRouteResolver.label(route))
+    val rtt = stats?.rttMs
+    if (rtt != null) {
+        parts += "${rtt.toLong().coerceAtLeast(1L)} ms"
+    }
+    if (stats?.protocol == "mlnk-v1") {
+        if (stats.deflateEnabled) {
+            val raw = stats.txRawBytes.toLong() + stats.rxRawBytes.toLong()
+            val wire = stats.txWireBytes.toLong() + stats.rxWireBytes.toLong()
+            if (raw > 0L && wire < raw) {
+                val pct = (((raw - wire) * 100L) / raw).coerceIn(1L, 99L)
+                parts += "透明压缩已开启（省流 ${pct}%）"
+            } else {
+                parts += "透明压缩已开启"
+            }
+        }
+        if (stats.resumeSupported) {
+            parts += "断网续传就绪"
+        }
+        if (stats.quicPunchSupported) {
+            parts += "QUIC 双向穿墙就绪"
+        }
+    }
+    return route to parts.joinToString(" · ")
 }
 
 /**

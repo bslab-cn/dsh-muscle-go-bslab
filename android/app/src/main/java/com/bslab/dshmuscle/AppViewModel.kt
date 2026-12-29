@@ -130,6 +130,7 @@ import com.bslab.dshmuscle.data.Json.str
 import com.bslab.dshmuscle.data.LanDirectCoordinator
 import com.bslab.dshmuscle.data.LinkedDevice
 import com.bslab.dshmuscle.data.SessionSettingsCoordinator
+import com.bslab.dshmuscle.data.NativeBlobDownloadResult
 import com.bslab.dshmuscle.data.WorkspaceDownloadCoordinator
 import com.bslab.dshmuscle.data.LiveProgressRecord
 import com.bslab.dshmuscle.data.LiveProgressSyncDecision
@@ -158,6 +159,8 @@ import com.bslab.dshmuscle.data.OutboxReject
 import com.bslab.dshmuscle.data.runGuarded
 import com.bslab.dshmuscle.data.PermissionPreset
 import com.bslab.dshmuscle.data.PluginQuotaReport
+import com.bslab.dshmuscle.data.MISSING_RELAY_SERVER_MESSAGE
+import com.bslab.dshmuscle.data.isMissingRelayServerPairing
 import com.bslab.dshmuscle.data.parsePairingInput
 import com.bslab.dshmuscle.data.parsePluginQuotas
 import com.bslab.dshmuscle.data.resolveActiveQuotaRemainPercent
@@ -289,6 +292,7 @@ data class ChatState(
     val rows: List<ChatItem> = emptyList(),
     val running: Boolean = false,
     val loading: Boolean = true,
+    val loadError: String? = null,
     val hasMore: Boolean = false,
     val loadingMore: Boolean = false,
     val projections: Projections = Projections(),
@@ -297,6 +301,40 @@ data class ChatState(
     val jobs: List<BgJob> = emptyList(),
     val fileRefs: List<FileRefCandidate> = emptyList(),
 )
+
+internal suspend fun clearAllPinnedSessions(
+    initialPinned: List<String>,
+    clearAutoPinHostState: suspend () -> Unit,
+    unpinOne: suspend (String) -> List<String>,
+): List<String> {
+    clearAutoPinHostState()
+    var latest = initialPinned.distinct()
+    var syncedFromHost = false
+    for (sid in initialPinned.distinct()) {
+        if (syncedFromHost && sid !in latest) continue
+        val next = runCatching { unpinOne(sid) }.getOrNull()
+        if (next != null) {
+            latest = next
+            syncedFromHost = true
+        }
+    }
+    return latest
+}
+
+internal object ChatLoadTimeoutPolicy {
+    const val FOLLOW_SNAPSHOT_TIMEOUT_MS = 12_000L
+    const val FOLLOW_LOAD_TIMEOUT_MESSAGE = "载入会话超时，电脑可能正忙或历史记录较大"
+
+    fun onSnapshotTimeout(chat: ChatState): ChatState =
+        if (chat.loading) {
+            chat.copy(loading = false, loadError = FOLLOW_LOAD_TIMEOUT_MESSAGE)
+        } else {
+            chat
+        }
+
+    fun onRetry(chat: ChatState): ChatState =
+        chat.copy(loading = true, loadError = null)
+}
 
 data class RemoteThemePack(
     val sessionId: String,
@@ -467,6 +505,8 @@ data class UiState(
     val activeTerminalId: String? = null,
     val terminalOutput: String = "",
     val terminalBusy: Boolean = false,
+    val isRescueTerminal: Boolean = false,
+    val rescueTerminalSupported: Boolean = false,
     /** Sessions where the user enabled "always allow" for approvals. */
     val autoApproveSessions: Set<String> = emptySet(),
     /** Approval event IDs bound to their exact current token for UI click verification. */
@@ -557,6 +597,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var autoResumeStream: String? = null
     private var terminalStream: String? = null
     private var terminalAttachmentId: String? = null
+    private var rescueTerminalId: String? = null
     private val terminalBuffer = StringBuilder()
     private val approvals = ApprovalCoordinator(initialGeneration = allocateInitialConnectionGen(app))
     private var approvalStreamSyncing: Boolean = false
@@ -595,6 +636,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var quickLastNotice: String? = null
     private var notificationConsumerId: Long = 0L
     private var followJob: Job? = null
+    private var followTimeoutJob: Job? = null
     private var streamPublishJob: Job? = null
     private var lastStreamPublishAtMs: Long = 0L
     private var downloadJob: Job? = null
@@ -700,7 +742,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         lanDirect = repo.lanDirect,
         canUpgrade = {
             val s = _state.value
-            s.link == Link.Online && s.host != null
+            s.link == Link.Online && s.host != null && !repo.supportsNativeBinaryTransfer()
         },
         resolveSessionId = { _state.value.chat?.sessionId ?: remoteScreenSessionId() },
         fetchTicketRaw = { sid -> api.execute(sid, "/lan-direct ticket") },
@@ -737,6 +779,22 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     WorkspaceDownloadEngine.commitTempFileAtomically(tmpFile, destFile)
                     true
                 }
+            }
+        },
+        isNativeDirectActive = {
+            val route = repo.activeTransportRoute()
+            route == "direct_lan" || route == "direct_ipv6" || route == "direct_quic_lan" || route == "direct_quic_ipv6"
+        },
+        nativeBinaryDownloader = { cleanPath, tmpFile, resumeOffset, onProgress ->
+            if (!repo.supportsNativeBinaryTransfer()) {
+                null
+            } else {
+                val summary = repo.downloadBlobToFile(cleanPath, tmpFile, resumeOffset, onProgress)
+                NativeBlobDownloadResult(
+                    totalBytes = summary.totalBytes.toLong(),
+                    sha256 = summary.sha256,
+                    route = summary.route,
+                )
             }
         },
     )
@@ -782,6 +840,18 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch { repo.controlIncoming.collect(::onIncoming) }
         viewModelScope.launch { repo.incoming.collect(::onIncoming) }
+        viewModelScope.launch {
+            repo.phonePushIncoming.collect { (pushId, cmd) ->
+                viewModelScope.launch(Dispatchers.IO) {
+                    val response = runCatching {
+                        com.bslab.dshmuscle.phone.PhoneControlBridge.handlePushCommand(pushId, cmd)
+                    }.getOrElse { err ->
+                        JSONObject().put("ok", false).put("error", err.message ?: err.javaClass.simpleName)
+                    }
+                    runCatching { repo.replyPhonePush(pushId, response.toString()) }
+                }
+            }
+        }
         notificationConsumerId = NotificationActionBus.register(::onNotificationAction, createQuickApprovalHandler())
         publishQuickApprovalState()
         viewModelScope.launch { speechAndSound.speakingKey.collect { key -> _state.update { it.copy(speakingKey = key) } } }
@@ -887,6 +957,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun clearSessionTransientState() {
         activeSessionEpoch++
         cancelPendingStreamingPublish()
+        followTimeoutJob?.cancel()
+        followTimeoutJob = null
         loadEarlierGate.invalidate()
         loadEarlierJob?.cancel()
         loadEarlierJob = null
@@ -1428,6 +1500,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         repo.checkHealth()
         return (System.currentTimeMillis() - t0).coerceAtLeast(1L)
     }
+
+    suspend fun probeTransportStats(): uniffi.dsh_ffi.TransportStats? = repo.probeTransportStats()
 
     /**
      * Lightweight read-only host RPC probe used by Diagnostics and liveness checks.
@@ -3131,19 +3205,15 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun clearAutoPins() = launchSafe {
         val s = _state.value
-        val targetId = s.chat?.sessionId ?: s.workspaces.pinned.firstOrNull() ?: s.sessions.firstOrNull()?.id ?: return@launchSafe
-        val out = runCatching { api.execute(targetId, "/autopin clear") }.getOrNull()
-        if (out != null) {
-            toast(out.lineSequence().firstOrNull()?.take(48) ?: "已清空自动置顶")
-        } else {
-            // Fallback: if host doesn't have /autopin plugin, unpin currently pinned sessions directly.
-            var latest = s.workspaces.pinned
-            for (sid in s.workspaces.pinned) {
-                latest = runCatching { api.pinSession(sid, false) }.getOrElse { latest }
-            }
-            _state.update { it.copy(workspaces = it.workspaces.copy(pinned = latest)) }
-            toast("已清空置顶")
-        }
+        val pinnedBefore = s.workspaces.pinned.distinct()
+        val targetId = s.chat?.sessionId ?: pinnedBefore.firstOrNull() ?: s.sessions.firstOrNull()?.id ?: return@launchSafe
+        val remaining = clearAllPinnedSessions(
+            initialPinned = pinnedBefore,
+            clearAutoPinHostState = { runCatching { api.execute(targetId, "/autopin clear") } },
+            unpinOne = { sid -> api.pinSession(sid, false) },
+        )
+        _state.update { it.copy(workspaces = it.workspaces.copy(pinned = remaining)) }
+        toast(if (remaining.isEmpty()) "已清空全部置顶" else "已清空部分置顶，剩余 ${remaining.size} 条")
     }
 
     fun archiveStaleSessions(manual: Boolean = false) {
@@ -4543,22 +4613,86 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     // ---- Remote Terminal (terminal/*) ---------------------------------------
 
     fun openTerminal() {
-        val sid = _state.value.chat?.sessionId ?: return
-        _state.update { it.copy(showTerminal = true, terminalBusy = true) }
+        val sid = _state.value.chat?.sessionId
+        if (sid == null) {
+            if (_state.value.rescueTerminalSupported) {
+                openRescueTerminal()
+            }
+            return
+        }
+        _state.update { it.copy(showTerminal = true, terminalBusy = true, isRescueTerminal = false) }
+        viewModelScope.launch {
+            try {
+                val list = api.listTerminals(sid)
+                _state.update { it.copy(terminals = list, terminalBusy = false) }
+                val existing = list.firstOrNull { !it.exited } ?: list.firstOrNull()
+                if (existing != null) {
+                    attachTerminal(existing.id)
+                } else {
+                    createTerminal()
+                }
+            } catch (e: PocketFailure) {
+                if (_state.value.rescueTerminalSupported && (e.code == "DSH_BRIDGE_OFFLINE" || e.code == "HOST_BRIDGE_OFFLINE")) {
+                    toast("主服务暂不可用，已切换至应急终端")
+                    openRescueTerminal()
+                } else {
+                    _state.update { it.copy(terminalBusy = false, error = TextLocalization.localizeThrowable(e, "打开终端失败")) }
+                }
+            } catch (e: Throwable) {
+                _state.update { it.copy(terminalBusy = false, error = TextLocalization.localizeThrowable(e, "打开终端失败")) }
+            }
+        }
+    }
+
+    fun openRescueTerminal() {
+        if (!_state.value.rescueTerminalSupported) {
+            toast("当前主机未启用 Muscle Link 应急终端")
+            return
+        }
+        _state.update {
+            it.copy(
+                showTerminal = true,
+                terminalBusy = true,
+                isRescueTerminal = true,
+                activeTerminalId = "rescue",
+                terminalOutput = "",
+            )
+        }
         launchSafe {
-            val list = api.listTerminals(sid)
-            _state.update { it.copy(terminals = list, terminalBusy = false) }
-            val existing = list.firstOrNull { !it.exited } ?: list.firstOrNull()
-            if (existing != null) {
-                attachTerminal(existing.id)
-            } else {
-                createTerminal()
+            detachTerminal()
+            val pendingId = java.util.UUID.randomUUID().toString()
+            terminalStream = pendingId
+            rescueTerminalId = null
+            terminalBuffer.setLength(0)
+            _state.update {
+                it.copy(
+                    isRescueTerminal = true,
+                    activeTerminalId = "rescue",
+                    terminalOutput = "",
+                    terminalBusy = true,
+                )
+            }
+            try {
+                val streamId = repo.openStream(
+                    "rescue.terminal",
+                    JSONObject().put("cols", 80).put("rows", 24),
+                    streamId = pendingId,
+                )
+                if (terminalStream != pendingId) {
+                    runCatching { repo.closeStream(streamId) }
+                }
+            } catch (e: Throwable) {
+                if (terminalStream == pendingId) terminalStream = null
+                _state.update { it.copy(isRescueTerminal = false, activeTerminalId = null) }
+                throw e
+            } finally {
+                _state.update { it.copy(terminalBusy = false) }
             }
         }
     }
 
     fun closeTerminalSheet() {
-        _state.update { it.copy(showTerminal = false) }
+        _state.update { it.copy(showTerminal = false, isRescueTerminal = false, activeTerminalId = null) }
         viewModelScope.launch { detachTerminal() }
     }
 
@@ -4566,7 +4700,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val sid = _state.value.chat?.sessionId ?: return
         val newId = "pocket-" + java.util.UUID.randomUUID().toString().take(8)
         launchSafe {
-            _state.update { it.copy(terminalBusy = true) }
+            _state.update { it.copy(terminalBusy = true, isRescueTerminal = false) }
             val created = api.createTerminal(sid, newId)
             val list = runCatching { api.listTerminals(sid) }.getOrDefault(listOf(created))
             _state.update { it.copy(terminals = list, terminalBusy = false) }
@@ -4583,7 +4717,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             terminalAttachmentId = attId
             terminalStream = pendingId
             terminalBuffer.setLength(0)
-            _state.update { it.copy(activeTerminalId = terminalId, terminalOutput = "", terminalBusy = true) }
+            _state.update { it.copy(activeTerminalId = terminalId, terminalOutput = "", terminalBusy = true, isRescueTerminal = false) }
             try {
                 val streamId = repo.openStream(
                     "terminal/follow",
@@ -4603,6 +4737,12 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun sendTerminalInput(data: String) {
+        if (_state.value.isRescueTerminal) {
+            val streamId = terminalStream ?: return
+            val payload = JSONObject().put("type", "write").put("data", data)
+            launchSafe { repo.writeStreamInput(streamId, payload.toString()) }
+            return
+        }
         val sid = _state.value.chat?.sessionId ?: return
         val tid = _state.value.activeTerminalId ?: return
         val attId = terminalAttachmentId ?: return
@@ -4610,6 +4750,18 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun killActiveTerminal() {
+        if (_state.value.isRescueTerminal) {
+            val rtid = rescueTerminalId
+            launchSafe {
+                detachTerminal()
+                if (!rtid.isNullOrBlank()) {
+                    runCatching { repo.callRpc("rescue.terminal.close", JSONObject().put("terminalId", rtid)) }
+                }
+                _state.update { it.copy(isRescueTerminal = false, activeTerminalId = null, terminalOutput = "") }
+                toast("应急终端已关闭")
+            }
+            return
+        }
         val sid = _state.value.chat?.sessionId ?: return
         val tid = _state.value.activeTerminalId ?: return
         launchSafe {
@@ -4625,17 +4777,25 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         terminalStream?.let { repo.closeStream(it) }
         terminalStream = null
         terminalAttachmentId = null
+        rescueTerminalId = null
     }
 
     private fun onTerminalFrame(frame: JSONObject) {
-        val chunk = when (frame.optString("type")) {
+        val frameType = frame.optString("type")
+        if (frameType == "ready") {
+            frame.optString("terminalId").takeIf { it.isNotBlank() }?.let { tid ->
+                rescueTerminalId = tid
+            }
+            return
+        }
+        val chunk = when (frameType) {
             "snapshot" -> frame.optString("snapshot").ifEmpty { frame.optString("data") }
-            "output", "data" -> frame.optString("data").ifEmpty { frame.optString("chunk") }
+            "output", "data", "pty" -> frame.optString("data").ifEmpty { frame.optString("chunk") }
             else -> frame.optString("data")
         }
         if (chunk.isNotEmpty()) {
             val clean = stripAnsi(chunk)
-            if (frame.optString("type") == "snapshot") terminalBuffer.setLength(0)
+            if (frameType == "snapshot") terminalBuffer.setLength(0)
             terminalBuffer.append(clean)
             if (terminalBuffer.length > 48_000) {
                 terminalBuffer.delete(0, terminalBuffer.length - 40_000)
@@ -4883,9 +5043,21 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun isHostPinned(hostId: String): Boolean = repo.pinnedFingerprint(hostId) != null
+
     fun chooseHost(host: FfiHostSummary) = launchSafe(busy = true) {
-        val detail = repo.inspectHost(host.deviceId)
         val pinned = repo.pinnedFingerprint(host.deviceId)
+        val detail = try {
+            repo.inspectHost(host.deviceId)
+        } catch (err: Exception) {
+            // If cloud inspect failed (e.g. home Wi-Fi with internet/cloud down) but the host
+            // is already pinned locally, fall through to LAN-first direct connect immediately.
+            if (pinned != null) {
+                connect(host.copy(fingerprint = pinned))
+                return@launchSafe
+            }
+            throw err
+        }
         val needsTrust = pinned == null || pinned != detail.fingerprint
         val check = PairingTrustPolicy.checkHost(
             expectation = _state.value.pairingExpectation,
@@ -5264,10 +5436,18 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         workspacePinSyncInFlight = false
         val savedPinnedWs = repo.pinnedWorkspaces(host.deviceId)
         val savedBottomWs = repo.bottomWorkspaces(host.deviceId)
+        val activeRoute = repo.activeTransportRoute()
+        val isMlnk = repo.supportsNativeBinaryTransfer()
+        com.bslab.dshmuscle.phone.PhoneControlBridge.setPushMode(isMlnk)
+        if (isMlnk) {
+            lanCoordinator.deactivate()
+        }
         _state.update {
             it.copy(
                 link = Link.Online,
                 screen = Screen.Workspace,
+                negotiatedTransport = activeRoute,
+                rescueTerminalSupported = isMlnk,
                 lastWorkspaceId = repo.lastWorkspace(host.deviceId),
                 workspaces = it.workspaces.copy(
                     pinnedWorkspaces = savedPinnedWs,
@@ -5279,22 +5459,12 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         LinkService.start(app, host.name)
         syncApprovalState()
         approvalStreamRecovery.start(targetLinkEpoch)
-        openWorkspaces()
-        openMcpWatch()
-        openAutoResumeWatch()
+        // Fire independent watches and catalogs concurrently so nothing blocks session/follow.
+        viewModelScope.launch { if (approvals.currentLinkEpoch() == targetLinkEpoch) openWorkspaces() }
+        viewModelScope.launch { if (approvals.currentLinkEpoch() == targetLinkEpoch) openMcpWatch() }
+        viewModelScope.launch { if (approvals.currentLinkEpoch() == targetLinkEpoch) openAutoResumeWatch() }
         loadCatalogs()
-        val sessions = runCatching { Sessions.parse(api.listSessions()) }.getOrDefault(emptyList())
-        // Guard against disconnect or host switch while leaving event-stream ready resets intact.
-        if (approvals.currentLinkEpoch() != targetLinkEpoch) return
-        Notifier.cancelCrossHostAlerts(app, host.deviceId)
-        if (_state.value.crossHostBanner?.hostId == host.deviceId) {
-            dismissCrossHostBanner()
-        }
-        _state.update { it.copy(sessions = sessions) }
-        syncSeenWithSessions(sessions)
-        if (_state.value.workspaces.loaded) {
-            syncWorkspacePinsFromHostIfPossible()
-        }
+
         // Priority: explicit targeted session > attention token / attention.list > last active session on this computer.
         val targetedSession = pendingOpenSessionId
         val targetedHost = pendingOpenHostId
@@ -5305,24 +5475,60 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         pendingAttentionToken = null
         pendingAttentionFromCrossHost = false
         val matchesHost = targetedHost == null || targetedHost == host.deviceId
+        var earlyOpenedSessionId: String? = null
+        var earlyOpenedFromLast = false
         if (matchesHost && targetedSession != null) {
-            val row = sessions.firstOrNull { it.id == targetedSession }
-                ?: SessionRow(targetedSession, sessionTitle(targetedSession), System.currentTimeMillis(), false, null, null)
-            openChat(row)
-        } else if (matchesHost && (targetedToken != null || fromCrossHost)) {
-            resolveAndOpenAttentionTarget(
-                hostId = host.deviceId,
-                attentionToken = targetedToken,
-                sessions = sessions,
-                fallbackToList = fromCrossHost,
-                expectedLinkEpoch = targetLinkEpoch,
-            )
-        } else {
+            earlyOpenedSessionId = targetedSession
+            openChat(SessionRow(targetedSession, sessionTitle(targetedSession), System.currentTimeMillis(), false, null, null))
+        } else if (matchesHost && targetedToken == null && !fromCrossHost) {
             val lastId = repo.lastSession(host.deviceId)
-            sessions.firstOrNull { it.id == lastId }?.let { openChat(it) }
+            if (!lastId.isNullOrBlank()) {
+                earlyOpenedSessionId = lastId
+                earlyOpenedFromLast = true
+                openChat(SessionRow(lastId, sessionTitle(lastId), System.currentTimeMillis(), false, null, null))
+            }
         }
-        refreshQuotas(silent = true)
-        archiveStaleSessions(manual = false)
+
+        viewModelScope.launch {
+            val sessions = runCatching { Sessions.parse(api.listSessions()) }.getOrDefault(emptyList())
+            // Guard against disconnect or host switch while leaving event-stream ready resets intact.
+            if (approvals.currentLinkEpoch() != targetLinkEpoch) return@launch
+            Notifier.cancelCrossHostAlerts(app, host.deviceId)
+            if (_state.value.crossHostBanner?.hostId == host.deviceId) {
+                dismissCrossHostBanner()
+            }
+            _state.update { it.copy(sessions = sessions) }
+            syncSeenWithSessions(sessions)
+            if (_state.value.workspaces.loaded) {
+                syncWorkspacePinsFromHostIfPossible()
+            }
+            if (earlyOpenedSessionId != null) {
+                val matched = sessions.firstOrNull { it.id == earlyOpenedSessionId }
+                if (matched != null) {
+                    if (engine.projections.title == null && matched.title.isNotBlank()) {
+                        updateChat(earlyOpenedSessionId) { it.copy(title = matched.title) }
+                    }
+                } else if (earlyOpenedFromLast && sessions.isNotEmpty()) {
+                    val curChat = _state.value.chat
+                    if (curChat?.sessionId == earlyOpenedSessionId && curChat.rows.isEmpty() && !engine.running) {
+                        stopFollow()
+                        engine.reset()
+                        repo.rememberSession(host.deviceId, null)
+                        _state.update { it.copy(chat = null) }
+                    }
+                }
+            } else if (matchesHost && (targetedToken != null || fromCrossHost)) {
+                resolveAndOpenAttentionTarget(
+                    hostId = host.deviceId,
+                    attentionToken = targetedToken,
+                    sessions = sessions,
+                    fallbackToList = fromCrossHost,
+                    expectedLinkEpoch = targetLinkEpoch,
+                )
+            }
+            refreshQuotas(silent = true)
+            archiveStaleSessions(manual = false)
+        }
     }
 
     private suspend fun tearDownLink(clearWidget: Boolean = false) {
@@ -5366,12 +5572,15 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         mcpStream = null
         autoResumeStream = null
         LinkService.stop(app)
+        com.bslab.dshmuscle.phone.PhoneControlBridge.setPushMode(false)
         repo.disconnect()
         quickApprovalRecords.clear()
         quickLastNotice = null
         _state.update {
             it.copy(
                 link = Link.Offline,
+                rescueTerminalSupported = false,
+                isRescueTerminal = false,
                 hostCapabilities = HostCapabilities(),
                 workspaces = WorkspaceState(),
                 requests = emptyList(),
@@ -6131,7 +6340,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 pendingAttentionFromCrossHost = false
                 toast("未找到目标电脑，请刷新多机总控")
             }
-            !target.online -> {
+            !target.online && repo.pinnedFingerprint(target.deviceId) == null -> {
                 pendingOpenHostId = null
                 pendingOpenSessionId = null
                 pendingAttentionToken = null
@@ -6213,7 +6422,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 toast("未找到目标电脑，请刷新多机总控")
                 return@launchSafe
             }
-            if (!target.online) {
+            if (!target.online && repo.pinnedFingerprint(target.deviceId) == null) {
                 pendingOpenHostId = null
                 pendingOpenSessionId = null
                 pendingAttentionToken = null
@@ -6656,8 +6865,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         workspacePinSyncInFlight = true
         viewModelScope.launch {
             try {
-                // Tier 1: LAN direct bypass (reads pinned-workspaces.json directly, no sessionId needed).
-                if (repo.lanDirect.isActive) {
+                // Tier 1: Native Muscle Link RPC or LAN direct bypass (reads pinned-workspaces.json directly, no sessionId needed).
+                if (repo.supportsNativeBinaryTransfer() || repo.lanDirect.isActive) {
                     val direct = runCatching { api.workspacePinsStateDirect() }.getOrNull()
                     if (direct != null) {
                         val cur = _state.value
@@ -7207,7 +7416,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         loadEarlierJob = viewModelScope.launch {
             try {
                 val outcome = loadEarlierGate.runGuarded(token) {
-                    api.historyPage(targetSid, throughSeq = throughSeq, beforeSeq = beforeSeq, maxMessages = 45)
+                    api.historyPage(targetSid, throughSeq = throughSeq, beforeSeq = beforeSeq, maxMessages = 20)
                 }
                 val sameScope = isActiveSession(targetEpoch, targetSid) && approvals.currentHostId() == targetHostId
                 when (outcome) {
@@ -7369,7 +7578,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** External pairing links are only accepted on the login page; while booting they wait for it. */
     fun handlePairingUri(raw: String) {
-        val parsed = parsePairingInput(raw) ?: return
+        val fallback = _state.value.server.ifBlank { repo.savedServer }
+        val parsed = parsePairingInput(raw, fallbackServer = fallback)
+        if (parsed == null) {
+            if (_state.value.screen == Screen.Login && isMissingRelayServerPairing(raw)) {
+                _state.update { it.copy(error = MISSING_RELAY_SERVER_MESSAGE) }
+            }
+            return
+        }
         when (_state.value.screen) {
             Screen.Boot -> bootPairing = parsed
             Screen.Login -> acceptDeepLinkPairing(parsed)
@@ -7381,6 +7597,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         when (val result = PairingTrustPolicy.importPayload(parsed)) {
             is PairingImportResult.Rejected -> _state.update { it.copy(error = result.message) }
             is PairingImportResult.Accepted -> {
+                repo.setPairingHint(parsed.hostId, parsed.token, parsed.directEndpoints)
                 _state.update {
                     it.copy(
                         pendingPairing = parsed.copy(fingerprint = result.expectation?.fingerprint),
@@ -7402,6 +7619,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         val result = PairingTrustPolicy.importPayload(payload)
         if (result is PairingImportResult.Accepted) {
+            repo.setPairingHint(payload.hostId, payload.token, payload.directEndpoints)
             _state.update { it.copy(pairingExpectation = result.expectation, trust = null, trustChanged = false) }
         }
         return result
@@ -7611,10 +7829,12 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             val dest = File(targetDir, safeName)
             val tmp = File(targetDir, "$safeName.$myEpoch.${System.nanoTime()}.part")
             val startedAt = System.currentTimeMillis()
+            val initialDirect = DownloadRouteFormatter.isDirectTransportRoute(repo.activeTransportRoute())
+            val initialRoute = if (initialDirect) DownloadRoute.LanDirectOpening else DownloadRoute.Probing
             _state.update { s ->
                 if (isDownloadCurrent(myEpoch, startHostId, startLinkEpoch)) {
                     s.copy(
-                        download = FileDownload(fileName, 0L, null, 0L, route = DownloadRoute.Probing),
+                        download = FileDownload(fileName, 0L, null, 0L, lanDirect = initialDirect, route = initialRoute),
                         updateVerifying = false,
                     )
                 } else {
@@ -7989,6 +8209,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 rows = engine.rows(),
                 running = engine.running,
                 loading = false,
+                loadError = null,
                 hasMore = engine.hasMore,
                 projections = engine.projections,
                 title = engine.projections.title ?: it.title,
@@ -8526,12 +8747,25 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun retryCurrentChatFollow() {
+        val sid = _state.value.chat?.sessionId ?: return
+        updateChat(sid) { ChatLoadTimeoutPolicy.onRetry(it) }
+        startFollow(sid)
+    }
+
     private fun startFollow(sessionId: String) {
         val targetEpoch = activeSessionEpoch
         followJob?.cancel()
+        followTimeoutJob?.cancel()
         val oldStream = followStream
         val pendingId = java.util.UUID.randomUUID().toString()
         followStream = pendingId
+        followTimeoutJob = viewModelScope.launch {
+            delay(ChatLoadTimeoutPolicy.FOLLOW_SNAPSHOT_TIMEOUT_MS)
+            if (isActiveSession(targetEpoch, sessionId) && followStream == pendingId && _state.value.chat?.loading == true) {
+                updateChat(sessionId) { ChatLoadTimeoutPolicy.onSnapshotTimeout(it) }
+            }
+        }
         followJob = viewModelScope.launch {
             if (oldStream != null) {
                 runCatching { repo.closeStream(oldStream) }
@@ -8544,7 +8778,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 .put("address", JSONObject().put("kind", "session").put("sessionId", sessionId))
                 .put("activate", true)
                 .put("assistantStream", true)
-                .put("maxMessages", 12)
+                .put("maxMessages", 10)
             runCatching {
                 repo.openStream("session/follow", JSONObject().put("request", request), streamId = pendingId)
             }
@@ -8555,10 +8789,19 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     }
                 }
                 .onFailure {
-                    if (followStream == pendingId) followStream = null
+                    if (followStream == pendingId) {
+                        followStream = null
+                        followTimeoutJob?.cancel()
+                        followTimeoutJob = null
+                    }
                     if (it is CancellationException) throw it
                     if (!isActiveSession(targetEpoch, sessionId)) return@onFailure
-                    updateChat(sessionId) { c -> c.copy(loading = false) }
+                    updateChat(sessionId) { c ->
+                        c.copy(
+                            loading = false,
+                            loadError = if (c.rows.isEmpty()) TextLocalization.localizeThrowable(it, "载入会话失败") else c.loadError,
+                        )
+                    }
                     fail(it)
                 }
         }
@@ -8566,6 +8809,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private suspend fun stopFollow() {
         cancelPendingStreamingPublish()
+        followTimeoutJob?.cancel()
+        followTimeoutJob = null
         followJob?.cancel()
         followStream?.let { repo.closeStream(it) }
         followStream = null
@@ -8610,7 +8855,18 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 when (event.streamId) {
                     followStream -> {
                         followStream = null
+                        followTimeoutJob?.cancel()
+                        followTimeoutJob = null
                         val chat = _state.value.chat ?: return
+                        if (event.reason.contains("PAYLOAD_TOO_LARGE", ignoreCase = true)) {
+                            updateChat(chat.sessionId) { c ->
+                                c.copy(
+                                    loading = false,
+                                    loadError = if (c.rows.isEmpty()) "会话单帧数据过大超出传输上限，请重试或切换其他会话" else c.loadError,
+                                )
+                            }
+                            return
+                        }
                         val backoff = streamReopenBackoffMs(followReopenAttempts++)
                         viewModelScope.launch {
                             delay(backoff)
@@ -8628,7 +8884,20 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     jobsStream -> jobsStream = null
                     mcpStream -> mcpStream = null
                     autoResumeStream -> autoResumeStream = null
-                    terminalStream -> terminalStream = null
+                    terminalStream -> {
+                        terminalStream = null
+                        rescueTerminalId = null
+                        if (_state.value.activeTerminalId != null || _state.value.isRescueTerminal) {
+                            terminalBuffer.append("\n[终端已退出]\n")
+                            _state.update {
+                                it.copy(
+                                    activeTerminalId = null,
+                                    isRescueTerminal = false,
+                                    terminalOutput = terminalBuffer.toString(),
+                                )
+                            }
+                        }
+                    }
                 }
             }
             is Incoming.StreamLagged -> {
@@ -8698,7 +8967,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         var inboxChanged = false
         var sawTurnEnd = false
         when (type) {
-            "snapshot" -> engine.snapshot(value)
+            "snapshot" -> {
+                followTimeoutJob?.cancel()
+                followTimeoutJob = null
+                engine.snapshot(value)
+            }
             "event" -> value.optJSONObject("event")?.let { ev ->
                 val evType = ev.optString("type")
                 if (evType == "agent/inbox/spliced") inboxChanged = true
@@ -8757,6 +9030,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         if (!immediate && _state.value.link != Link.Online) return
         val localizedReason = TextLocalization.localizeDisconnectReason(reason)
         cancelPendingStreamingPublish()
+        followTimeoutJob?.cancel()
+        followTimeoutJob = null
         loadEarlierGate.invalidate()
         loadEarlierJob?.cancel()
         loadEarlierJob = null
@@ -8768,6 +9043,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         autoResumeStream = null
         terminalStream = null
         terminalAttachmentId = null
+        rescueTerminalId = null
         val reset = approvals.onDisconnectedOrCleared(host.deviceId)
         val reconnectLinkEpoch = reset.linkEpoch
         approvalStreamRecovery.stop()
@@ -9048,6 +9324,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         linkLiveness.reset()
         hostOpsGuard.cancelActive()
         cancelPendingStreamingPublish()
+        followTimeoutJob?.cancel()
+        followTimeoutJob = null
         followJob?.cancel()
         ghostPollJob?.cancel()
         downloadJob?.cancel()

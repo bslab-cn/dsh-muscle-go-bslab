@@ -16,6 +16,7 @@ class IncomingEventRouterTest {
     fun classifiesPriorityVsHighFrequencyStreamingEndpoints() {
         assertFalse(IncomingEventRouter.isPriorityEndpoint("session/follow"))
         assertFalse(IncomingEventRouter.isPriorityEndpoint("terminal/attach"))
+        assertFalse(IncomingEventRouter.isPriorityEndpoint("rescue.terminal"))
         assertTrue(IncomingEventRouter.isPriorityEndpoint("\$events"))
         assertTrue(IncomingEventRouter.isPriorityEndpoint("workspace/watch"))
         assertTrue(IncomingEventRouter.isPriorityEndpoint("session/autoResume"))

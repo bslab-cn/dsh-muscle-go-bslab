@@ -188,13 +188,13 @@ impl NoiseIkClient {
             code: "NOISE_HANDSHAKE_READ".into(),
             message: format!("{e}"),
         })?;
-        if let Some(remote) = hs.get_remote_static() {
-            if remote != self.expected_remote_static {
-                return Err(DshError::Crypto {
-                    code: "PEER_IDENTITY_MISMATCH".into(),
-                    message: "remote static key mismatch".into(),
-                });
-            }
+        if let Some(remote) = hs.get_remote_static()
+            && remote != self.expected_remote_static
+        {
+            return Err(DshError::Crypto {
+                code: "PEER_IDENTITY_MISMATCH".into(),
+                message: "remote static key mismatch".into(),
+            });
         }
         let transport = hs.into_transport_mode().map_err(|e| DshError::Crypto {
             code: "NOISE_SPLIT_FAILED".into(),
@@ -245,13 +245,13 @@ impl NoiseIkClient {
             code: "NOISE_NOT_READY".into(),
             message: "Noise transport not ready".into(),
         })?;
-        if let Some(c) = counter {
-            if c != self.recv_nonce {
-                return Err(DshError::Protocol {
-                    code: "COUNTER_MISMATCH".into(),
-                    message: format!("expected counter {}, got {c}", self.recv_nonce),
-                });
-            }
+        if let Some(c) = counter
+            && c != self.recv_nonce
+        {
+            return Err(DshError::Protocol {
+                code: "COUNTER_MISMATCH".into(),
+                message: format!("expected counter {}, got {c}", self.recv_nonce),
+            });
         }
         let mut out = vec![0u8; ciphertext.len()];
         let len = transport

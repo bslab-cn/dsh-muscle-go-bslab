@@ -91,6 +91,7 @@ object PhoneControlBridge {
     private val commandEpoch = AtomicLong(0L)
     @Volatile private var activeCommandJob: Job? = null
     @Volatile private var emergencyStopped = false
+    @Volatile private var pushModeEnabled = false
     @Volatile private var busy = false
     @Volatile private var suppressedForInstaller = false
     @Volatile private var suppressedBySystemPkg = false
@@ -383,8 +384,115 @@ object PhoneControlBridge {
         refreshStatus()
     }
 
+    fun setPushMode(enabled: Boolean) {
+        pushModeEnabled = enabled
+        if (enabled) {
+            activeIdlePollJob?.cancel()
+            activeIdlePollJob = null
+        }
+    }
+
+    /**
+     * Executes an incoming zero-polling Muscle Link `PhonePush` command through the exact
+     * same accessibility, confirmation, and audit guardrails as the legacy HTTP poll loop.
+     */
+    suspend fun handlePushCommand(pushId: String, rawCommand: JSONObject): JSONObject {
+        val cmdType = rawCommand.optString("type").ifBlank { rawCommand.optString("action") }.trim()
+        if (cmdType.isBlank()) {
+            return JSONObject().put("ok", false).put("code", "bad_request").put("error", "缺少指令类型")
+        }
+        val payload = rawCommand.optJSONObject("payload") ?: rawCommand
+        // Emergency stop must ALWAYS latch even when accessibility service is disconnected or control is off.
+        if (cmdType == "emergency_stop") {
+            val reason = payload.optString("reason").ifBlank { "remote" }
+            emergencyStop(reason, notifyHost = false)
+            auditLog.record("emergency_stop", "", "", PhoneControlAuditOutcome.ALLOWED, reason)
+            return JSONObject().put("ok", true).put("data", JSONObject().put("stopped", true))
+        }
+        val svc = PhoneControlAccessibilityService.instance
+            ?: return JSONObject().put("ok", false).put("code", "accessibility_offline").put("error", "无障碍服务未连接")
+        if (!_ui.value.enabled || emergencyStopped) {
+            return JSONObject().put("ok", false).put("code", "control_disabled").put("error", "AI 控机未开启或已急停")
+        }
+        val cmdId = rawCommand.optString("id").ifBlank { pushId }
+        val cmd = PhoneCommand(id = cmdId, type = cmdType, payload = payload)
+
+        activateTurboWindow()
+        val myEpoch = commandEpoch.get()
+        val cached = synchronized(recentOutcomes) { recentOutcomes[cmd.id] }
+        if (cached != null) {
+            val replayData = cached.compactDataJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+            return if (cached.ok) {
+                JSONObject().put("ok", true).put("data", replayData ?: JSONObject.NULL)
+            } else {
+                JSONObject().put("ok", false).put("error", cached.error ?: "phone command failed")
+            }
+        }
+        val acquired = synchronized(inFlightCmdIds) { inFlightCmdIds.add(cmd.id) }
+        if (!acquired) {
+            return JSONObject().put("ok", false).put("code", "duplicate_in_flight").put("error", "指令正在执行中")
+        }
+        busy = true
+        _ui.update { it.copy(currentAction = actionLabel(cmd)) }
+        refreshStatus()
+        var ok = false
+        var data: JSONObject? = null
+        var error: String? = null
+        var cancelledErr: CancellationException? = null
+        try {
+            coroutineScope {
+                val job = launch {
+                    try {
+                        data = withTimeoutOrNull(commandTimeoutMsFor(cmd.type)) { handle(svc, cmd, myEpoch) }
+                            ?: throw IllegalStateException("手机执行 ${cmd.type} 超时")
+                        ok = true
+                    } catch (e: CancellationException) {
+                        cancelledErr = e
+                        throw e
+                    } catch (e: Exception) {
+                        error = e.message ?: e.javaClass.simpleName
+                    }
+                }
+                activeCommandJob = job
+                try {
+                    job.join()
+                } finally {
+                    if (activeCommandJob === job) activeCommandJob = null
+                }
+            }
+            cancelledErr?.let { throw it }
+            if (!isEpochActive(commandEpoch.get(), myEpoch, emergencyStopped)) {
+                return JSONObject().put("ok", false).put("code", "emergency_stopped").put("error", "指令已被急停中止")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } finally {
+            synchronized(inFlightCmdIds) { inFlightCmdIds.remove(cmd.id) }
+            if (commandEpoch.get() == myEpoch) {
+                busy = false
+                _ui.update { it.copy(currentAction = "") }
+            }
+            refreshStatus()
+            if (cmd.type == "notify") {
+                releaseTurboLocks()
+            }
+        }
+        if (isEpochActive(commandEpoch.get(), myEpoch, emergencyStopped)) {
+            recordCommandOutcome(cmd.id, ok, data, error)
+        }
+        return if (ok) {
+            JSONObject().put("ok", true).put("data", data ?: JSONObject.NULL)
+        } else {
+            JSONObject().put("ok", false).put("error", error ?: "phone command failed")
+        }
+    }
+
     private suspend fun pollLoop() {
         while (scope.isActive && _ui.value.enabled && !emergencyStopped) {
+            if (pushModeEnabled) {
+                delay(1500)
+                continue
+            }
             val sid = sessionProvider()
             val svc = PhoneControlAccessibilityService.instance
             if (sid == null || svc == null || !shouldPoll()) {

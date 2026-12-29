@@ -87,7 +87,7 @@ class IncomingEventRouter(streamingBufferCapacity: Int = 1024) {
     companion object {
         fun isPriorityEndpoint(endpoint: String): Boolean {
             val e = endpoint.trim().lowercase()
-            return e != "session/follow" && !e.startsWith("terminal/")
+            return e != "session/follow" && !e.startsWith("terminal/") && e != "rescue.terminal"
         }
     }
 }
