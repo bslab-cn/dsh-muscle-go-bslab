@@ -48,6 +48,7 @@ import com.bslab.dshmuscle.data.ChatImageFetcher
 import com.bslab.dshmuscle.data.ChatImageKey
 import com.bslab.dshmuscle.data.ChatImageLayout
 import com.bslab.dshmuscle.data.ChatImageRef
+import com.bslab.dshmuscle.data.NativeChatImageMeta
 import com.bslab.dshmuscle.data.SingleFlight
 import com.bslab.dshmuscle.data.WorkspaceBytesChunk
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +71,7 @@ class ChatImageSource(
     val loader: ChatImageLoader,
     val chunkSize: Int,
     val onOpen: (path: String) -> Unit,
+    val downloadNative: (suspend (path: String, tempFile: File) -> NativeChatImageMeta?)? = null,
     val readChunk: suspend (path: String, offset: Long, length: Int) -> WorkspaceBytesChunk,
 ) {
     fun key(path: String) = ChatImageKey(hostId, sessionId, path)
@@ -162,7 +164,7 @@ class ChatImageLoader(
                 }
                 throw e
             }
-            if (live == knownFp) {
+            if (ChatImageFetcher.fingerprintsMatch(knownFp, live)) {
                 if (mem != null) return mem.image
                 if (diskEntry != null) {
                     val img = decodeOrNull(diskEntry.bytes)
@@ -174,7 +176,13 @@ class ChatImageLoader(
                 }
             }
         }
-        val fetched = ChatImageFetcher.fetch(source.chunkSize, readChunk = read)
+        val nativeDl = source.downloadNative
+        val fetched = ChatImageFetcher.fetchWithNativeFallback(
+            chunkSize = source.chunkSize,
+            tempDir = diskDir,
+            downloadNative = if (nativeDl != null) ({ tempFile -> nativeDl(key.path, tempFile) }) else null,
+            readChunk = read,
+        )
         val img = decodeSampled(fetched.bytes)
         if (gen == generation) {
             disk.put(sk, fetched.fingerprint, fetched.bytes)

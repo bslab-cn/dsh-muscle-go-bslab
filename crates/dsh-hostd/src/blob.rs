@@ -516,6 +516,7 @@ async fn handle_download(
         return;
     }
 
+    let mut reader = tokio::io::BufReader::with_capacity(256 * 1024, file);
     let mut remaining = match req.max_bytes {
         Some(limit) => limit.min(size - req.offset),
         None => size - req.offset,
@@ -527,7 +528,7 @@ async fn handle_download(
 
     while remaining > 0 {
         let want = (remaining as usize).min(buf.len());
-        let n = match file.read(&mut buf[..want]).await {
+        let n = match reader.read(&mut buf[..want]).await {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) => {
@@ -693,6 +694,7 @@ async fn handle_upload(
         return;
     }
 
+    let mut writer = tokio::io::BufWriter::with_capacity(256 * 1024, file);
     let mut hasher = Sha256::new();
     let mut total_written = 0u64;
     let mut unacked_credits = 0u32;
@@ -727,7 +729,7 @@ async fn handle_upload(
                         .await;
                     return;
                 }
-                if let Err(e) = file.write_all(&data).await {
+                if let Err(e) = writer.write_all(&data).await {
                     let _ = session
                         .send_blob_error(
                             channel_id,
@@ -763,7 +765,7 @@ async fn handle_upload(
                 }
             }
             BlobEvent::Done(done) => {
-                if let Err(e) = file.flush().await {
+                if let Err(e) = writer.flush().await {
                     let _ = session
                         .send_blob_error(
                             channel_id,
@@ -776,7 +778,7 @@ async fn handle_upload(
                         .await;
                     return;
                 }
-                if let Err(e) = file.sync_all().await {
+                if let Err(e) = writer.get_ref().sync_all().await {
                     let _ = session
                         .send_blob_error(
                             channel_id,
@@ -806,7 +808,7 @@ async fn handle_upload(
                         .await;
                     return;
                 }
-                drop(file);
+                drop(writer);
                 if let Some(mut g) = temp_guard.take() {
                     if let Err(e) = tokio::fs::rename(&write_path, &target_path).await {
                         // Guard stays armed on error and deletes the temp file.

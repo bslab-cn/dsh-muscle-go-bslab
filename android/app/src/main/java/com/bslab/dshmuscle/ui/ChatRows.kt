@@ -784,29 +784,56 @@ fun QuickChoiceCards(
 
 // ---- Progress list ---------------------------------------------------------------------------
 
+internal data class TodoProgressSummary(
+    val done: Int,
+    val total: Int,
+    val allDone: Boolean,
+    val fraction: Float,
+    val headline: String,
+)
+
+internal fun summarizeTodoProgress(todos: List<TodoItem>): TodoProgressSummary {
+    val done = todos.count { it.status == "completed" }
+    val total = todos.size
+    val allDone = total > 0 && done == total
+    val active = todos.firstOrNull { it.status == "in_progress" }
+    val fraction = if (total == 0) 0f else done / total.toFloat()
+    val headline = active?.content ?: if (allDone) "全部完成" else "进度"
+    return TodoProgressSummary(
+        done = done,
+        total = total,
+        allDone = allDone,
+        fraction = fraction,
+        headline = headline,
+    )
+}
+
 @Composable
 fun TodoPanel(todos: List<TodoItem>, modifier: Modifier = Modifier) {
     val p = LocalPalette.current
     val haptics = LocalHaptics.current
     var open by rememberSaveable { mutableStateOf(false) }
-    val done = todos.count { it.status == "completed" }
-    val active = todos.firstOrNull { it.status == "in_progress" }
+    val summary = summarizeTodoProgress(todos)
     Column(modifier.fillMaxWidth().clip(Radius.medium).background(p.cardHigh)) {
         Row(
             Modifier.fillMaxWidth().clickable { haptics?.tick(); open = !open }.heightIn(min = 44.dp).padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            UsageRing(if (todos.isEmpty()) 0f else done / todos.size.toFloat())
+            if (summary.allDone) {
+                Icon(Icons.todoDone, null, tint = p.mint, modifier = Modifier.size(18.dp))
+            } else {
+                ProgressRing(summary.fraction)
+            }
             Spacer(Modifier.width(10.dp))
             Text(
-                active?.content ?: if (done == todos.size) "全部完成" else "进度",
+                summary.headline,
                 style = MaterialTheme.typography.bodyMedium,
                 color = p.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Text("$done/${todos.size}", style = MaterialTheme.typography.bodySmall, color = p.muted)
+            Text("${summary.done}/${summary.total}", style = MaterialTheme.typography.bodySmall, color = p.muted)
             Spacer(Modifier.width(6.dp))
             Icon(if (open) Icons.collapse else Icons.expand, null, tint = p.muted, modifier = Modifier.size(17.dp))
         }

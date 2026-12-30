@@ -33,11 +33,11 @@ data class OutboxEnqueueResult(
 /** Pure queue operations plus JSON encoding. Entries are kept in FIFO order. */
 object OfflineOutboxStore {
     const val MAX_ENTRIES = 20
-    const val MAX_IMAGES_PER_ENTRY = 4
+    const val MAX_IMAGES_PER_ENTRY = 20
 
     /** Sizes count base64 characters, like [FailedSendStore]. */
-    const val MAX_IMAGE_CHARS_PER_ENTRY = 2_000_000
-    const val MAX_IMAGE_CHARS_TOTAL = 8_000_000
+    const val MAX_IMAGE_CHARS_PER_ENTRY = 15_000_000
+    const val MAX_IMAGE_CHARS_TOTAL = 32_000_000
 
     private fun imageChars(entry: OutboxEntry): Int = entry.images.sumOf { it.base64.length }
 

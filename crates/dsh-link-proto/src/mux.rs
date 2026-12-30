@@ -11,7 +11,7 @@ pub const CHUNK_HEADER_LEN: usize = 10; // orig_type(1) + msg_id(4) + seq(2) + t
 pub const CHUNK_FLAG_DEFLATE: u8 = 0x01;
 pub const COMPRESS_MIN_BYTES: usize = 1024;
 pub const MSG_CHUNK_PAYLOAD_BYTES: usize = 48 * 1024; // 48 KiB (< MAX_INNER_PAYLOAD_LEN - CHUNK_HEADER_LEN)
-pub const DEFAULT_BLOB_CHUNK_BYTES: usize = 32 * 1024; // 32 KiB
+pub const DEFAULT_BLOB_CHUNK_BYTES: usize = 60 * 1024; // 60 KiB (60*1024 + 8 <= MAX_INNER_PAYLOAD_LEN)
 pub const BLOB_CHUNK_PREFIX_LEN: usize = 8; // u64 BE offset
 
 pub const STREAM_SUBFLAG_JSON: u8 = 0x00;

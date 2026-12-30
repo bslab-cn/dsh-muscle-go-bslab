@@ -32,7 +32,7 @@ use crate::types::{CAP_COMPRESS_DEFLATE_V1, CAP_RESUME_V1, TransportMode};
 use crate::wire::{PacketKind, WirePacket, read_packet, write_packet_no_flush};
 
 pub const HIGH_QUEUE_CAPACITY: usize = 256;
-pub const BULK_QUEUE_CAPACITY: usize = 8;
+pub const BULK_QUEUE_CAPACITY: usize = 32;
 pub const STREAM_QUEUE_CAPACITY: usize = 256;
 pub const BLOB_INITIAL_CREDIT_CHUNKS: u32 = 64;
 pub const BLOB_CREDIT_REFILL_THRESHOLD: u32 = 16;
@@ -578,7 +578,9 @@ impl MuxSession {
         S: AsyncRead + AsyncWrite + Send + 'static,
     {
         let (session, mut high_rx, mut bulk_rx) = build_session_shell(&outcome, is_initiator);
-        let (mut rd, mut wr) = tokio::io::split(stream);
+        let (rd, wr) = tokio::io::split(stream);
+        let mut rd = tokio::io::BufReader::with_capacity(128 * 1024, rd);
+        let mut wr = tokio::io::BufWriter::with_capacity(128 * 1024, wr);
         let tx_transport = outcome.transport.clone();
         let rx_transport = outcome.transport;
 
@@ -3106,6 +3108,105 @@ mod tests {
             other => panic!("expected LinkError::Timeout, got {other:?}"),
         }
         assert!(client.inner.state.lock().unwrap().blobs.is_empty());
+
+        client.close();
+        server.close();
+    }
+
+    #[tokio::test]
+    async fn buffered_stream_transfers_4mib_blob_with_concurrent_rpc_and_ping() {
+        const TOTAL_BYTES: usize = 4 * 1024 * 1024;
+
+        struct LargeBlobHandler {
+            data: Arc<Vec<u8>>,
+        }
+
+        impl MuxHandler for LargeBlobHandler {
+            fn handle_rpc(
+                &self,
+                _session: MuxSession,
+                _channel_id: u32,
+                req: RpcReqPayload,
+            ) -> BoxFuture<'static, std::result::Result<Value, RpcErrPayload>> {
+                Box::pin(async move {
+                    Ok(serde_json::json!({ "method": req.method, "params": req.params }))
+                })
+            }
+
+            fn handle_blob_open(
+                &self,
+                session: MuxSession,
+                channel_id: u32,
+                _req: BlobOpenPayload,
+                _inbound: mpsc::Receiver<BlobEvent>,
+            ) -> BoxFuture<'static, ()> {
+                let data = Arc::clone(&self.data);
+                Box::pin(async move {
+                    let mut hasher = Sha256::new();
+                    hasher.update(&data[..]);
+                    let _ = session
+                        .send_blob_meta(
+                            channel_id,
+                            BlobMetaPayload {
+                                size: data.len() as u64,
+                                offset: 0,
+                                mtime_ms: 4242,
+                            },
+                        )
+                        .await;
+                    let mut off = 0u64;
+                    for chunk in data.chunks(DEFAULT_BLOB_CHUNK_BYTES) {
+                        if session
+                            .send_blob_chunk(channel_id, off, chunk)
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        off += chunk.len() as u64;
+                    }
+                    let _ = session
+                        .send_blob_done(
+                            channel_id,
+                            BlobDonePayload {
+                                total_bytes: data.len() as u64,
+                                sha256: hex_encode(&hasher.finalize()),
+                            },
+                        )
+                        .await;
+                })
+            }
+        }
+
+        assert!(DEFAULT_BLOB_CHUNK_BYTES + crate::mux::BLOB_CHUNK_PREFIX_LEN <= MAX_INNER_PAYLOAD_LEN);
+        let payload: Vec<u8> = (0..TOTAL_BYTES)
+            .map(|i| ((i * 31 + 7) & 0xff) as u8)
+            .collect();
+        let mut expected_hasher = Sha256::new();
+        expected_hasher.update(&payload);
+        let expected_sha = hex_encode(&expected_hasher.finalize());
+
+        let (client, server) = make_test_pair(Arc::new(LargeBlobHandler {
+            data: Arc::new(payload),
+        }))
+        .await;
+
+        let mut sink = Vec::with_capacity(TOTAL_BYTES);
+        let blob_fut = client.download_blob("large-4mib.bin", 0, None, &mut sink);
+        let rpc_fut = client.rpc_call(
+            "speed.check",
+            serde_json::json!({ "seq": 99 }),
+            Duration::from_secs(5),
+        );
+        let ping_fut = client.ping(Duration::from_secs(5));
+        let (summary_res, rpc_res, ping_res) = tokio::join!(blob_fut, rpc_fut, ping_fut);
+
+        let summary = summary_res.unwrap();
+        assert_eq!(summary.total_bytes, TOTAL_BYTES as u64);
+        assert_eq!(sink.len(), TOTAL_BYTES);
+        assert_eq!(summary.sha256, expected_sha);
+        assert_eq!(rpc_res.unwrap()["params"]["seq"], 99);
+        assert!(ping_res.is_ok());
 
         client.close();
         server.close();

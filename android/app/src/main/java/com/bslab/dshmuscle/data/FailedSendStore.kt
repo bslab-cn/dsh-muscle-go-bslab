@@ -28,9 +28,9 @@ object FailedSendStore {
     const val MAX_RECORDS = 24
 
     /** Image limits only; the original text is always kept whole. Sizes count base64 characters. */
-    const val MAX_IMAGES_PER_RECORD = 4
-    const val MAX_IMAGE_CHARS_PER_RECORD = 2_000_000
-    const val MAX_IMAGE_CHARS_TOTAL = 8_000_000
+    const val MAX_IMAGES_PER_RECORD = 20
+    const val MAX_IMAGE_CHARS_PER_RECORD = 15_000_000
+    const val MAX_IMAGE_CHARS_TOTAL = 32_000_000
 
     private fun imageChars(record: FailedSendRecord): Int = record.images.sumOf { it.base64.length }
 

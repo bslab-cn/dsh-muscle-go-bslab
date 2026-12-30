@@ -71,6 +71,8 @@ class BoundedLru<K : Any, V : Any>(private val maxWeight: Long, private val weig
 
 data class FetchedImage(val bytes: ByteArray, val fingerprint: String)
 
+data class NativeChatImageMeta(val totalBytes: Long, val mtimeMs: Long)
+
 /** Bounded, integrity-checked reads of a workspace image through a chunked reader. */
 object ChatImageFetcher {
     const val MAX_BYTES = 20L * 1024 * 1024
@@ -79,6 +81,9 @@ object ChatImageFetcher {
     const val UNKNOWN_TOTAL_MAX_BYTES = 8L * 1024 * 1024
     const val PROBE_BYTES = 4096
 
+    internal const val NATIVE_FP_PREFIX = "mlnk:"
+    internal val NATIVE_FALLBACK_CODES = setOf("BLOB_UNSUPPORTED", "PERMISSION_DENIED", "NOT_FOUND", "TIMEOUT")
+
     private fun totalOf(chunk: WorkspaceBytesChunk): Long =
         chunk.totalBytes ?: if (chunk.eof) (chunk.offset ?: 0L) + chunk.bytes.size else -1L
 
@@ -86,6 +91,79 @@ object ChatImageFetcher {
         val crc = CRC32()
         crc.update(head, 0, minOf(head.size, PROBE_BYTES))
         return "${version.orEmpty()}|$total|${crc.value}"
+    }
+
+    fun nativeFingerprint(mtimeMs: Long, total: Long, head: ByteArray): String =
+        fingerprint("$NATIVE_FP_PREFIX$mtimeMs", total, head)
+
+    /**
+     * Compares a cached fingerprint against a live probe fingerprint.
+     * Entries fetched via native `blob.download` carry an `mlnk:<mtimeMs>` version tag that may
+     * differ from RPC `workspace/readBytes`'s optional version string; for those entries match on
+     * total byte length and head CRC32 so re-entering a session does not force a re-download.
+     */
+    fun fingerprintsMatch(knownFp: String, liveFp: String): Boolean {
+        if (knownFp == liveFp) return true
+        if (knownFp.startsWith(NATIVE_FP_PREFIX) || liveFp.startsWith(NATIVE_FP_PREFIX)) {
+            val a = knownFp.split('|')
+            val b = liveFp.split('|')
+            if (a.size == 3 && b.size == 3) {
+                return a[1] == b[1] && a[2] == b[2]
+            }
+        }
+        return false
+    }
+
+    suspend fun fetchWithNativeFallback(
+        chunkSize: Int,
+        tempDir: File,
+        maxBytes: Long = MAX_BYTES,
+        downloadNative: (suspend (tempFile: File) -> NativeChatImageMeta?)? = null,
+        readChunk: suspend (offset: Long, length: Int) -> WorkspaceBytesChunk,
+    ): FetchedImage {
+        if (downloadNative != null) {
+            tempDir.mkdirs()
+            val tempFile = File.createTempFile("chat-img-", ".part", tempDir)
+            try {
+                val meta = try {
+                    downloadNative(tempFile)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: ChatImageException) {
+                    throw e
+                } catch (e: com.bslab.dshmuscle.PocketFailure) {
+                    if (e.code.uppercase() in NATIVE_FALLBACK_CODES) {
+                        null
+                    } else {
+                        throw ChatImageException(ChatImageErrorKind.Network, e.message ?: e.code, e)
+                    }
+                } catch (e: Throwable) {
+                    throw ChatImageException(ChatImageErrorKind.Network, e.message ?: "读取失败", e)
+                }
+                if (meta != null) {
+                    val actualSize = tempFile.length()
+                    if (meta.totalBytes > maxBytes || actualSize > maxBytes) {
+                        throw ChatImageException(ChatImageErrorKind.TooLarge, "图片超过预览上限")
+                    }
+                    if (actualSize <= 0L) {
+                        throw ChatImageException(ChatImageErrorKind.Corrupt, "图片文件为空")
+                    }
+                    val bytes = try {
+                        tempFile.readBytes()
+                    } catch (e: OutOfMemoryError) {
+                        throw ChatImageException(ChatImageErrorKind.TooLarge, "内存不足，无法预览", e)
+                    }
+                    if (bytes.isEmpty()) {
+                        throw ChatImageException(ChatImageErrorKind.Corrupt, "图片文件为空")
+                    }
+                    return FetchedImage(bytes, nativeFingerprint(meta.mtimeMs, bytes.size.toLong(), bytes))
+                }
+            } finally {
+                runCatching { tempFile.delete() }
+                runCatching { File("${tempFile.absolutePath}.mlnk-meta").delete() }
+            }
+        }
+        return fetch(chunkSize, maxBytes = maxBytes, readChunk = readChunk)
     }
 
     /** Rejects blocks that do not answer the request that was made. */

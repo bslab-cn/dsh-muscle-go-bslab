@@ -349,6 +349,8 @@ fn bind_tcp_socket(addr: SocketAddr, ipv6_only: bool) -> anyhow::Result<TcpListe
     };
     let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
     socket.set_reuse_address(true)?;
+    let _ = socket.set_send_buffer_size(2 * 1024 * 1024);
+    let _ = socket.set_recv_buffer_size(2 * 1024 * 1024);
     if ipv6_only && addr.is_ipv6() {
         socket.set_only_v6(true)?;
     }
@@ -395,6 +397,9 @@ async fn accept_loop(
                     continue;
                 };
                 let _ = stream.set_nodelay(true);
+                let sock_ref = socket2::SockRef::from(&stream);
+                let _ = sock_ref.set_send_buffer_size(2 * 1024 * 1024);
+                let _ = sock_ref.set_recv_buffer_size(2 * 1024 * 1024);
                 let ctx_c = Arc::clone(&ctx);
                 let rl_c = Arc::clone(&rate_limiter);
                 tokio::spawn(async move {

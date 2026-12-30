@@ -603,6 +603,27 @@ internal fun DrawScope.drawWater(color: Color, phase: Float, scale: Float = 1f, 
     drawOval(color.copy(alpha = color.alpha * alpha), Offset(c.x - core, c.y - core * ratio), Size(core * 2f, core * 2f * ratio))
 }
 
+/** Small ring showing forward task completion progress (never turns warning amber/red). */
+@Composable
+fun ProgressRing(
+    fraction: Float,
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+    color: Color = LocalPalette.current.accent,
+) {
+    val p = LocalPalette.current
+    val value = fraction.coerceIn(0f, 1f)
+    Canvas(modifier.size(size)) {
+        val w = 2.4.dp.toPx()
+        val inset = w / 2f
+        val arc = Size(this.size.width - w, this.size.height - w)
+        drawArc(lerp(p.line, p.muted, 0.25f), 0f, 360f, false, Offset(inset, inset), arc, style = Stroke(w))
+        if (value > 0f) {
+            drawArc(color, -90f, 360f * value.coerceAtLeast(0.03f), false, Offset(inset, inset), arc, style = Stroke(w, cap = StrokeCap.Round))
+        }
+    }
+}
+
 /** Small ring showing how full the conversation context is. */
 @Composable
 fun UsageRing(fraction: Float, modifier: Modifier = Modifier, size: Dp = 18.dp) {
@@ -613,15 +634,7 @@ fun UsageRing(fraction: Float, modifier: Modifier = Modifier, size: Dp = 18.dp) 
         value > 0.8f -> p.amber
         else -> p.accent
     }
-    Canvas(modifier.size(size)) {
-        val w = 2.4.dp.toPx()
-        val inset = w / 2f
-        val arc = Size(this.size.width - w, this.size.height - w)
-        drawArc(lerp(p.line, p.muted, 0.25f), 0f, 360f, false, Offset(inset, inset), arc, style = Stroke(w))
-        if (value > 0f) {
-            drawArc(color, -90f, 360f * value.coerceAtLeast(0.03f), false, Offset(inset, inset), arc, style = Stroke(w, cap = StrokeCap.Round))
-        }
-    }
+    ProgressRing(fraction = value, modifier = modifier, size = size, color = color)
 }
 
 // ---- Sheets and menus ----------------------------------------------------------------------

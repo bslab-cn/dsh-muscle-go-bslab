@@ -220,9 +220,13 @@ private class PendingVoice(
     val generation: Int,
 )
 
-/** Requests over 2 MiB need the chunked transfer protocol, so images are shrunk to fit one call. */
+/**
+ * 11 MB raw bytes (~14.67 MB base64), staying below the 16 MiB single-packet limit on LAN direct
+ * (`lan-core.mjs`) and `muscle-link` IPC; cloud relay (`relay.rs`) chunks payloads over 2 MiB.
+ */
 private const val MAX_EDGE = 1600
-private const val MAX_TOTAL_BYTES = 1_500_000
+private const val MAX_TOTAL_BYTES = 11_000_000
+private const val MAX_IMAGES_PER_MESSAGE = 20
 private const val RESTORE_PREVIEW_EDGE = 320
 
 /** Small sampled preview of a recovered picture; the full bitmap is never decoded. */
@@ -501,7 +505,7 @@ fun Composer(
         if (activeAt != null) currentActions.onQueryFileRefs(activeAt) else currentActions.onClearFileRefs()
     }
 
-    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
+    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_IMAGES_PER_MESSAGE)) { uris ->
         if (!consumePicker() || uris.isEmpty()) return@rememberLauncherForActivityResult
         val (attachmentUris, imageUris) = uris.partition { uri ->
             val type = context.contentResolver.getType(uri).orEmpty()
@@ -511,18 +515,31 @@ fun Composer(
                 (type.isBlank() && (isVideoFileName(hint) || isAudioFileName(hint)))
         }
         if (imageUris.isNotEmpty()) {
-            val capturedSid = currentSessionId
-            val capturedSessionGen = sessionGeneration
-            encodingImagesCount++
-            scope.launch {
-                try {
-                    val picked = withContext(Dispatchers.IO) { imageUris.mapNotNull { encode(context, it) } }
-                    if (capturedSid != currentSessionId || capturedSessionGen != sessionGeneration) return@launch
-                    if (picked.size < imageUris.size) currentActions.onError("有图片读取失败")
-                    images += picked
-                } finally {
-                    if (capturedSid == currentSessionId && capturedSessionGen == sessionGeneration) {
-                        encodingImagesCount = (encodingImagesCount - 1).coerceAtLeast(0)
+            val remaining = (MAX_IMAGES_PER_MESSAGE - images.size).coerceAtLeast(0)
+            var warnedLimit = false
+            if (imageUris.size > remaining) {
+                warnedLimit = true
+                currentActions.onError("一条消息最多添加 $MAX_IMAGES_PER_MESSAGE 张图片")
+            }
+            val urisToEncode = imageUris.take(remaining)
+            if (urisToEncode.isNotEmpty()) {
+                val capturedSid = currentSessionId
+                val capturedSessionGen = sessionGeneration
+                encodingImagesCount++
+                scope.launch {
+                    try {
+                        val picked = withContext(Dispatchers.IO) { urisToEncode.mapNotNull { encode(context, it) } }
+                        if (capturedSid != currentSessionId || capturedSessionGen != sessionGeneration) return@launch
+                        if (picked.size < urisToEncode.size) currentActions.onError("有图片读取失败")
+                        val fit = (MAX_IMAGES_PER_MESSAGE - images.size).coerceAtLeast(0)
+                        if (picked.size > fit && !warnedLimit) {
+                            currentActions.onError("一条消息最多添加 $MAX_IMAGES_PER_MESSAGE 张图片")
+                        }
+                        images += picked.take(fit)
+                    } finally {
+                        if (capturedSid == currentSessionId && capturedSessionGen == sessionGeneration) {
+                            encodingImagesCount = (encodingImagesCount - 1).coerceAtLeast(0)
+                        }
                     }
                 }
             }
@@ -547,6 +564,12 @@ fun Composer(
         if (path != null) {
             val photoFile = File(path)
             if (saved && photoFile.exists() && photoFile.length() > 0L) {
+                val remaining = (MAX_IMAGES_PER_MESSAGE - images.size).coerceAtLeast(0)
+                if (remaining == 0) {
+                    runCatching { photoFile.delete() }
+                    currentActions.onError("一条消息最多添加 $MAX_IMAGES_PER_MESSAGE 张图片")
+                    return@rememberLauncherForActivityResult
+                }
                 val capturedSid = currentSessionId
                 val capturedSessionGen = sessionGeneration
                 encodingImagesCount++
@@ -557,7 +580,11 @@ fun Composer(
                             encode(context, uri).also { runCatching { photoFile.delete() } }
                         }
                         if (capturedSid != currentSessionId || capturedSessionGen != sessionGeneration) return@launch
-                        if (picked != null) images += picked else currentActions.onError("拍照图片读取失败")
+                        when {
+                            picked == null -> currentActions.onError("拍照图片读取失败")
+                            images.size >= MAX_IMAGES_PER_MESSAGE -> currentActions.onError("一条消息最多添加 $MAX_IMAGES_PER_MESSAGE 张图片")
+                            else -> images += picked
+                        }
                     } finally {
                         if (capturedSid == currentSessionId && capturedSessionGen == sessionGeneration) {
                             encodingImagesCount = (encodingImagesCount - 1).coerceAtLeast(0)
@@ -746,6 +773,11 @@ fun Composer(
         if (encodingImagesCount > 0) {
             haptics?.reject()
             currentActions.onError("图片仍在处理中，请稍候再发送")
+            return
+        }
+        if (images.size > MAX_IMAGES_PER_MESSAGE) {
+            haptics?.reject()
+            currentActions.onError("一条消息最多发送 $MAX_IMAGES_PER_MESSAGE 张图片")
             return
         }
         val total = images.sumOf { it.attachment.base64.length }

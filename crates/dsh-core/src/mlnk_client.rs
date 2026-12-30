@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::fs::OpenOptions;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::Message;
@@ -1265,6 +1264,7 @@ where
         )
         .await;
 
+        let mut writer = tokio::io::BufWriter::with_capacity(256 * 1024, file);
         let mut hasher = Sha256::new();
         let mut written_this_run = 0u64;
         let mut last_emit = Instant::now() - BLOB_PROGRESS_THROTTLE;
@@ -1279,13 +1279,14 @@ where
                             message: "blob offset overflow".into(),
                         })?;
                     if offset != expected {
-                        let _ = file.flush().await;
+                        let _ = writer.flush().await;
                         return Err(DshError::Protocol {
                             code: "OFFSET_MISMATCH".into(),
                             message: format!("expected chunk offset {expected}, got {offset}"),
                         });
                     }
-                    file.write_all(&data)
+                    writer
+                        .write_all(&data)
                         .await
                         .map_err(|e| DshError::Network(format!("写入文件失败: {e}")))?;
                     hasher.update(&data);
@@ -1304,10 +1305,13 @@ where
                     }
                 }
                 BlobEvent::Done(done) => {
-                    file.flush()
+                    writer
+                        .flush()
                         .await
                         .map_err(|e| DshError::Network(format!("刷新文件缓冲失败: {e}")))?;
-                    file.sync_all()
+                    writer
+                        .get_ref()
+                        .sync_all()
                         .await
                         .map_err(|e| DshError::Network(format!("同步文件到磁盘失败: {e}")))?;
                     if done.total_bytes != written_this_run {
@@ -1339,7 +1343,7 @@ where
                     });
                 }
                 BlobEvent::Error(err) => {
-                    let _ = file.flush().await;
+                    let _ = writer.flush().await;
                     return Err(DshError::Rpc {
                         code: err.code,
                         message: err.message,
@@ -1350,7 +1354,7 @@ where
             }
         }
 
-        let _ = file.flush().await;
+        let _ = writer.flush().await;
         Err(DshError::Disconnected(
             "blob download stream closed before BlobDone".into(),
         ))
@@ -1367,7 +1371,14 @@ async fn connect_direct_one(
     client_version: &str,
     pairing_token: Option<String>,
 ) -> Result<ConnectWinner> {
-    let mut stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(addr))
+    let tcp_sock = match addr {
+        SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4(),
+        SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6(),
+    }
+    .map_err(|e| DshError::Network(format!("direct socket create {addr} failed: {e}")))?;
+    let _ = tcp_sock.set_send_buffer_size(2 * 1024 * 1024);
+    let _ = tcp_sock.set_recv_buffer_size(2 * 1024 * 1024);
+    let mut stream = tokio::time::timeout(Duration::from_secs(5), tcp_sock.connect(addr))
         .await
         .map_err(|_| DshError::Timeout(format!("direct connect {addr} timed out")))?
         .map_err(|e| DshError::Network(format!("direct connect {addr} failed: {e}")))?;

@@ -52,12 +52,27 @@ class OfflineOutboxStoreTest {
     fun rejectsEmptyAndOversizedImages() {
         assertEquals(OutboxReject.EMPTY, OfflineOutboxStore.enqueue(emptyList(), entry("a", text = "  ")).rejected)
         val img = ImageAttachment("image/jpeg", "A".repeat(10), null)
-        val five = entry("b", images = List(5) { img })
-        assertEquals(OutboxReject.TOO_MANY_IMAGES, OfflineOutboxStore.enqueue(emptyList(), five).rejected)
-        val big = entry("c", images = listOf(ImageAttachment("image/png", "A".repeat(2_000_001), null)))
+        val tooMany = entry("b", images = List(OfflineOutboxStore.MAX_IMAGES_PER_ENTRY + 1) { img })
+        assertEquals(OutboxReject.TOO_MANY_IMAGES, OfflineOutboxStore.enqueue(emptyList(), tooMany).rejected)
+        val big = entry("c", images = listOf(ImageAttachment("image/png", "A".repeat(OfflineOutboxStore.MAX_IMAGE_CHARS_PER_ENTRY + 1), null)))
         assertEquals(OutboxReject.IMAGES_TOO_LARGE, OfflineOutboxStore.enqueue(emptyList(), big).rejected)
-        val ok = entry("d", images = List(4) { img })
+        val ok = entry("d", images = List(OfflineOutboxStore.MAX_IMAGES_PER_ENTRY) { img })
         assertTrue(OfflineOutboxStore.enqueue(emptyList(), ok).accepted)
+    }
+
+    @Test
+    fun rejectsWhenTotalImageCharsBudgetWouldBeExceeded() {
+        val chunk = ImageAttachment("image/jpeg", "A".repeat(OfflineOutboxStore.MAX_IMAGE_CHARS_PER_ENTRY), null)
+        var list = emptyList<OutboxEntry>()
+        val fits = OfflineOutboxStore.MAX_IMAGE_CHARS_TOTAL / OfflineOutboxStore.MAX_IMAGE_CHARS_PER_ENTRY
+        repeat(fits) { i ->
+            val res = OfflineOutboxStore.enqueue(list, entry("e$i", images = listOf(chunk)))
+            assertTrue(res.accepted)
+            list = res.entries
+        }
+        val over = OfflineOutboxStore.enqueue(list, entry("over", images = listOf(chunk)))
+        assertEquals(OutboxReject.IMAGES_TOO_LARGE, over.rejected)
+        assertFalse(over.accepted)
     }
 
     @Test

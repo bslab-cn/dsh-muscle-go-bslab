@@ -204,6 +204,7 @@ import com.bslab.dshmuscle.data.ChatImageErrorKind
 import com.bslab.dshmuscle.data.ChatImageException
 import com.bslab.dshmuscle.data.ChatImageKey
 import com.bslab.dshmuscle.data.ChatImageRefs
+import com.bslab.dshmuscle.data.NativeChatImageMeta
 import com.bslab.dshmuscle.ui.ChatImageLoader
 import com.bslab.dshmuscle.ui.ChatImageSource
 import com.bslab.dshmuscle.data.WorkspaceFileText
@@ -7962,11 +7963,43 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun chatImageSource(hostId: String, sessionId: String): ChatImageSource =
         ChatImageSource(
-            hostId, sessionId, chatImages, WorkspaceDownloadEngine.DEFAULT_CHUNK_SIZE,
+            hostId = hostId,
+            sessionId = sessionId,
+            loader = chatImages,
+            chunkSize = WorkspaceDownloadEngine.DEFAULT_CHUNK_SIZE,
             onOpen = { path -> openChatImage(hostId, sessionId, path) },
-        ) { path, offset, length ->
-            readChatImageChunk(hostId, sessionId, path, offset, length)
+            downloadNative = { path, tempFile ->
+                downloadChatImageNative(hostId, sessionId, path, tempFile)
+            },
+            readChunk = { path, offset, length ->
+                readChatImageChunk(hostId, sessionId, path, offset, length)
+            },
+        )
+
+    private suspend fun downloadChatImageNative(
+        hostId: String,
+        sessionId: String,
+        path: String,
+        tempFile: File,
+    ): NativeChatImageMeta? {
+        val s = _state.value
+        if (s.link != Link.Online || approvals.currentHostId() != hostId) {
+            throw ChatImageException(ChatImageErrorKind.Network, "电脑未连接")
         }
+        if (s.chat?.sessionId != sessionId) {
+            throw ChatImageException(ChatImageErrorKind.Network, "会话已切换")
+        }
+        if (!repo.supportsNativeBinaryTransfer()) return null
+        val cleanPath = WorkspacePathMatcher.normalizeDownloadPath(path) { Uri.decode(it) }
+        val isAbsolutePath = cleanPath.startsWith("/") ||
+            (cleanPath.length >= 3 && cleanPath[0].isLetter() && cleanPath[1] == ':' && (cleanPath[2] == '/' || cleanPath[2] == '\\'))
+        if (!isAbsolutePath) return null
+        val summary = repo.downloadBlobToFile(cleanPath, tempFile, 0L) { _, _ -> }
+        return NativeChatImageMeta(
+            totalBytes = summary.totalBytes.toLong(),
+            mtimeMs = summary.mtimeMs.toLong(),
+        )
+    }
 
     private fun isChatImageScope(hostId: String, sessionId: String, epoch: Long): Boolean {
         val s = _state.value
