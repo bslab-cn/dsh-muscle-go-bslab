@@ -12,7 +12,7 @@
 <sub><em>原仓库 <code>dsh-muscle-go</code> 已统一更名为 <code>dsh-muscle-go-bslab</code>（BSLab 系列）；旧链接自动 301 跳转，底层包名 <code>com.bslab.dshmuscle</code> 不变，已装手机可直接覆盖升级。</em></sub>
 
 <h3>在安卓手机和平板上接收任务提醒、处理审批、操控电脑和批注文件。</h3>
-<p><strong>v2.6.5</strong> 搭载新一代 <strong>Muscle Link (<code>MLNK v1</code>)</strong> 纯二进制加密连接引擎：单次最多上传 <strong>20 张图片</strong>（离线暂存与失败恢复同步扩容）、局域网 60 KiB 分块传输提速、聊天内嵌图片原生二进制直拉、零云端局域网哈希自动发现与离线直连、零公网常开端口、按需 QUIC 双向穿墙、长会话帧瘦身极速载入与桌面端一键全员熔断，提供开箱即用的 macOS / Windows / Linux 一体安装套件。</p>
+<p><strong>v2.6.6</strong> 搭载新一代 <strong>Muscle Link (<code>MLNK v1</code>)</strong> 纯二进制加密连接引擎：新增<strong>开放式编号提问卡点按展开作答</strong>与单组选项「先选后发、发送完整内容」交互，支持单次最多上传 <strong>20 张图片</strong>（离线暂存与失败恢复同步扩容）、局域网 60 KiB 分块传输提速、聊天内嵌图片原生二进制直拉、零云端局域网哈希自动发现与离线直连、零公网常开端口、按需 QUIC 双向穿墙、长会话帧瘦身极速载入与桌面端一键全员熔断，提供开箱即用的 macOS / Windows / Linux 一体安装套件。</p>
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
@@ -31,7 +31,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v2.6.5)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK v2.6.5" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD%20APK%20(v2.6.6)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="立即下载 APK v2.6.6" />
   </a>
   &nbsp;
   <a href="deploy/muscle-link/README.md">
@@ -43,9 +43,9 @@
 
 ---
 
-## Muscle Link v2.6.5（`MLNK v1`）：新一代加密直连与零信任底座
+## Muscle Link v2.6.6（`MLNK v1`）：新一代加密直连与零信任底座
 
-**DSH Muscle Go · BSLab v2.6.5** 配套独立 Rust 守护进程 `dsh-hostd` 与桌面端插件 `dsh-muscle-link-bslab`，支持单次最多 20 张图片上传、局域网 60 KiB 高吞吐分块传输、聊天图片原生二进制直拉、零云端局域网哈希自动发现与长会话极速载入，在不依赖任何中心化云服务的前提下同时兼顾低延迟直连与纵深安全防线。
+**DSH Muscle Go · BSLab v2.6.6** 配套独立 Rust 守护进程 `dsh-hostd` 与桌面端插件 `dsh-muscle-link-bslab`，支持开放式编号提问卡点按展开作答、单组选项先选后发、单次最多 20 张图片上传、局域网 60 KiB 高吞吐分块传输、聊天图片原生二进制直拉、零云端局域网哈希自动发现与长会话极速载入，在不依赖任何中心化云服务的前提下同时兼顾低延迟直连与纵深安全防线。
 
 ### 架构总览
 
@@ -80,7 +80,7 @@ IPv4 / LAN          TLS 1.3 证书钉扎 + 一次性 nonce    零明文二进制
 
 ### 与旧版 `ds-harness-remote` 对比
 
-| 能力维度 | `ds-harness-remote`（旧版） | Muscle Link v2.6.5（`MLNK v1`） |
+| 能力维度 | `ds-harness-remote`（旧版） | Muscle Link v2.6.6（`MLNK v1`） |
 | :--- | :--- | :--- |
 | **宿主运行形态** | 桌面端内嵌 JS 插件 | 独立 Rust 守护进程 `dsh-hostd` + 极简桌面桥接插件 `dsh-muscle-link-bslab` |
 | **公网暴露面** | 依赖外部端口/中继转发 | 默认 `lan-only`：**零公网常开 IPv6 监听端口**，仅按需建立加密直连 |
@@ -98,7 +98,7 @@ IPv4 / LAN          TLS 1.3 证书钉扎 + 一次性 nonce    零明文二进制
 
 适合家里或办公室同一 Wi-Fi 下使用：
 
-1. 前往 [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) 直接下载一体安装套件（`muscle-link-windows-v2.6.5.zip` 或全平台 `muscle-link-desktop-kit-v2.6.5.zip`，均已内置对应系统的 `dsh-hostd` / `dsh-hostd.exe`、`dsh-muscle-link-bslab` 桌面插件、一键安装脚本与安卓 APK）。
+1. 前往 [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) 直接下载一体安装套件（`muscle-link-windows-v2.6.6.zip` 或全平台 `muscle-link-desktop-kit-v2.6.6.zip`，均已内置对应系统的 `dsh-hostd` / `dsh-hostd.exe`、`dsh-muscle-link-bslab` 桌面插件、一键安装脚本与安卓 APK）。
 2. 解压后运行对应系统的一键安装脚本（中转地址留空直接回车即启用零云端纯局域网模式），也可手动启动守护进程：
    ```bash
    # Windows PowerShell（推荐：自动安装 dsh-hostd.exe + 桌面插件 + 登录自启）
@@ -256,7 +256,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 ## 3 步开始使用
 
 1. **下载安装**：前往 [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) 下载正式签名的 `dsh-muscle-go-bslab.apk`（附带 `dsh-muscle-go-bslab.apk.sha256` 可用于 `shasum -a 256 -c` 核验完整性）。
-2. **准备电脑端通道**：推荐使用上方 **Muscle Link v2.6.5（`dsh-hostd` + [`dsh-muscle-link-bslab`](host-bridge/README.md)）**（Releases 已附带 Windows / 全平台一键安装一体包，内置零云端纯局域网自动发现、按需 QUIC 穿墙、扫码配对与手机视觉操控推送）。如需兼容旧协议或电脑连电脑，也可继续使用 `ds-harness-remote` 并配合 [`deploy/README.md`](deploy/README.md)、[`lan-direct/`](lan-direct/) 与 [`phone-bridge/README.md`](phone-bridge/README.md)。
+2. **准备电脑端通道**：推荐使用上方 **Muscle Link v2.6.6（`dsh-hostd` + [`dsh-muscle-link-bslab`](host-bridge/README.md)）**（Releases 已附带 Windows / 全平台一键安装一体包，内置零云端纯局域网自动发现、按需 QUIC 穿墙、扫码配对与手机视觉操控推送）。如需兼容旧协议或电脑连电脑，也可继续使用 `ds-harness-remote` 并配合 [`deploy/README.md`](deploy/README.md)、[`lan-direct/`](lan-direct/) 与 [`phone-bridge/README.md`](phone-bridge/README.md)。
 3. **扫码或粘贴配对**：在 App 登录页扫码、剪贴板粘贴 `dshmuscle://pair?...` 或输入中转地址登录，首次核对主机公钥指纹即可开始使用。
 
 ---

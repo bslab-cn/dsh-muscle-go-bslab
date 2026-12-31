@@ -5,6 +5,13 @@ enum class ChoiceSelectionMode {
     MULTI,
 }
 
+enum class ChoiceGroupKind {
+    /** Selectable options (single or multi): pick first, then fill composer or submit. */
+    CHOICE,
+    /** Open-ended numbered questions: tap to expand composer with an answer template, never auto-send. */
+    OPEN_QUESTION,
+}
+
 enum class ChoiceMarkerStyle {
     BRACKET,
     PLAIN,
@@ -34,6 +41,7 @@ data class NumberedChoiceGroup(
     val notes: List<String> = emptyList(),
     val options: List<NumberedChoiceOption>,
     val selectionMode: ChoiceSelectionMode = ChoiceSelectionMode.SINGLE,
+    val kind: ChoiceGroupKind = ChoiceGroupKind.CHOICE,
 )
 
 sealed interface ChoiceDocBlock {
@@ -46,9 +54,17 @@ data class NumberedChoiceDocument(
     val groups: List<NumberedChoiceGroup>,
     val blocks: List<ChoiceDocBlock>,
 ) {
-    val hasChoices: Boolean get() = groups.isNotEmpty()
+    val choiceGroups: List<NumberedChoiceGroup>
+        get() = groups.filter { it.kind == ChoiceGroupKind.CHOICE }
+    val questionGroups: List<NumberedChoiceGroup>
+        get() = groups.filter { it.kind == ChoiceGroupKind.OPEN_QUESTION }
+    val hasChoices: Boolean get() = choiceGroups.isNotEmpty()
+    val hasOpenQuestions: Boolean get() = questionGroups.isNotEmpty()
+    val hasInteractiveGroups: Boolean get() = groups.isNotEmpty()
     val isSingleQuickGroup: Boolean
-        get() = groups.size == 1 && groups[0].selectionMode == ChoiceSelectionMode.SINGLE
+        get() = groups.size == 1 &&
+            groups[0].kind == ChoiceGroupKind.CHOICE &&
+            groups[0].selectionMode == ChoiceSelectionMode.SINGLE
 }
 
 /**
@@ -194,19 +210,41 @@ fun formatChoicePayload(
     selections: Map<String, List<String>>,
 ): String {
     val lines = mutableListOf<String>()
+    val singleGroup = groups.size == 1
     groups.forEachIndexed { idx, group ->
         val pickedSet = selections[group.id]?.toSet().orEmpty()
         if (pickedSet.isEmpty()) return@forEachIndexed
         val pickedOptions = group.options.filter { it.marker in pickedSet }
         if (pickedOptions.isEmpty()) return@forEachIndexed
-        val heading = group.title.trim().ifBlank { "第${idx + 1}题" }
         val rendered = pickedOptions.joinToString("；") { opt ->
             "[${opt.marker}] ${opt.label}"
         }
-        lines += "$heading：$rendered"
+        val heading = group.title.trim()
+        lines += when {
+            heading.isNotEmpty() -> "$heading：$rendered"
+            singleGroup -> rendered
+            else -> "第${idx + 1}题：$rendered"
+        }
     }
     return lines.joinToString("\n")
 }
+
+/**
+ * Formats one open-ended numbered question into a composer reply template so tapping a question
+ * opens the composer with context instead of sending a bare marker.
+ */
+fun formatOpenQuestionItemTemplate(option: NumberedChoiceOption): String {
+    val marker = option.marker.trim()
+    val label = option.label.trim()
+    if (label.isEmpty()) return ""
+    return "> $marker. $label\n$marker. "
+}
+
+/** Formats every open-ended question in a group into a multi-line composer template. */
+fun formatOpenQuestionGroupTemplate(group: NumberedChoiceGroup): String =
+    group.options
+        .mapNotNull { formatOpenQuestionItemTemplate(it).takeIf(String::isNotEmpty) }
+        .joinToString("\n\n")
 
 private val LEADING_RECOMMENDED_TAG_REGEX = Regex("""^\s*[\(（\[【]\s*推荐\s*[\)）\]】]\s*""")
 
@@ -241,12 +279,38 @@ object NumberedChoicesParser {
         """(?:可多选|允许多选|多选|选多项|可复选|复选|多项选择|可同时选|选多个|multi[\s-]?select|select\s+(?:all|multiple)|choose\s+(?:all|multiple))""",
         RegexOption.IGNORE_CASE,
     )
-    private val LOCAL_CHOICE_CUE_REGEX = Regex(
-        """(?:请选择|请选|请拍板|拍板|选哪|选一个|选一项|选多个|选多项|可多选|允许多选|多选|单选|回复编号|点选|怎么推进|推荐|选项|choose|select|pick|which\s+(?:one|option))""",
+    private val HEADER_PROMPT_CUE_REGEX = Regex(
+        """(?:请选择|请选|请拍板|拍板|选哪|选一个|选一项|选多个|选多项|可多选|允许多选|回复编号|怎么推进|按哪种|选哪种|选哪个|等你定[:：]|等你答[:：]|确认|告诉我|回答|补充|核对|几个问题|以下问题|待确认|待回答|choose|select|pick|which\s+(?:one|option))""",
         RegexOption.IGNORE_CASE,
     )
+    private val PLAIN_CHOICE_CUE_REGEX = Regex(
+        """(?:请选择|请选|请拍板|拍板|选哪|选一个|选一项|选多个|选多项|可多选|允许多选|回复编号|怎么推进|按哪种|选哪种|选哪个|等你定[:：]|方案选|二选一|三选一|以下方案|如下方案|可选方案|choose\s+(?:one|from|between|all|multiple)|select\s+(?:one|from|all|multiple)|pick\s+(?:one|from)|which\s+(?:one|option))""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val EXPLICIT_CHOICE_IMPERATIVE_REGEX = Regex(
+        """(?:请选择|请选|请拍板|选哪|选一个|选一项|选多个|选多项|可多选|允许多选|回复编号|按哪种|选哪种|选哪个|等你定[:：]|choose\s+(?:one|all|multiple)|select\s+(?:one|all|multiple))""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val EXPLANATION_HEADER_REGEX = Regex(
+        """(?:原因|根因|如下原因|造成的|导致的|问题如下|现状如下|改动如下|步骤如下|总结如下|说明如下|注意事项|已完成|做了以下|包含以下|主要区别|差异如下|特点如下|优缺点|核心亮点|改进点)""",
+    )
+    private val FAQ_OR_RHETORICAL_HEADER_REGEX = Regex(
+        """(?:常见问题|核心疑问|典型问题|疑问如下|FAQ)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val OPEN_QUESTION_CUE_REGEX = Regex(
+        """(?:怎么推进|确认|告诉我|回答|补充|核对|了解|问一下|几个问题|两个问题|三个问题|以下问题|待确认|待回答|等你定[:：]|等你答[:：]|还需要|先说一下|帮我|麻烦|请问|你打算|你想|你希望|please\s+tell|let\s+me\s+know|confirm|questions?)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val OPEN_QUESTION_INFO_ONLY_REGEX = Regex(
+        """(?:告诉我|麻烦告知|补充一下|补充以下|提供以下|回答以下|回答下面|确认以下|先确认(?:几个|以下|两|三|这)|几个问题|两个问题|三个问题|以下问题|待确认问题|待回答|please\s+tell|let\s+me\s+know)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val USER_DIRECTED_REGEX = Regex(
+        """(?:你|您|陛下|手头|打算|需要|有没有|是否|想要|偏好|预算|希望|准备|目前|现有|计划|放哪|哪边|哪个)""",
+    )
     private val STRONG_MSG_CHOICE_CUE_REGEX = Regex(
-        """(?:请选择|请拍板|拍板|选哪|选一个|选一项|回复编号|可多选|点选|怎么推进)""",
+        """(?:请选择|请拍板|拍板|选哪|选一个|选一项|回复编号|可多选|怎么推进)""",
     )
 
     private data class Candidate(
@@ -300,31 +364,24 @@ object NumberedChoicesParser {
             .filter { !inFence[it] }
             .any { STRONG_MSG_CHOICE_CUE_REGEX.containsMatchIn(lines[it]) }
 
-        val accepted = mutableListOf<Pair<RawBlock, AttachedHeader>>()
+        val accepted = mutableListOf<Triple<RawBlock, AttachedHeader, ChoiceGroupKind>>()
         var prevBlockEnd = -1
         for (blockIdx in rawBlocks.indices) {
             val block = rawBlocks[blockIdx]
             val header = attachHeader(lines, inFence, block.firstLine, prevBlockEnd)
-            val isValid = when (block.style) {
-                ChoiceMarkerStyle.BRACKET -> !isTaskCheckboxBlock(block)
-                ChoiceMarkerStyle.PLAIN -> {
-                    val localText = buildString {
-                        append(header.title)
-                        if (header.notes.isNotEmpty()) {
-                            append('\n')
-                            append(header.notes.joinToString("\n"))
-                        }
-                    }
-                    val hasLocalCue = localText.isNotBlank() && LOCAL_CHOICE_CUE_REGEX.containsMatchIn(localText)
-                    val startsAtBeginning = block.candidates.first().orderValue == 1 ||
-                        block.candidates.first().marker.equals("A", ignoreCase = true)
-                    val isLastBlock = blockIdx == rawBlocks.lastIndex
-                    val eligibleUnheadedFallback = header.title.isBlank() && isLastBlock && hasStrongMsgCue && startsAtBeginning
-                    hasLocalCue || eligibleUnheadedFallback
-                }
+            val resolvedKind: ChoiceGroupKind? = when (block.style) {
+                ChoiceMarkerStyle.BRACKET -> if (!isTaskCheckboxBlock(block)) ChoiceGroupKind.CHOICE else null
+                ChoiceMarkerStyle.PLAIN -> classifyPlainBlock(
+                    lines = lines,
+                    inFence = inFence,
+                    block = block,
+                    header = header,
+                    isLastBlock = blockIdx == rawBlocks.lastIndex,
+                    hasStrongMsgCue = hasStrongMsgCue,
+                )
             }
-            if (isValid) {
-                accepted += block to header
+            if (resolvedKind != null) {
+                accepted += Triple(block, header, resolvedKind)
                 prevBlockEnd = block.lastLine
             }
         }
@@ -337,23 +394,30 @@ object NumberedChoicesParser {
             )
         }
 
-        val groups = accepted.mapIndexed { idx, (block, header) ->
-            val mode = detectSelectionMode(header.title, header.notes)
+        val groups = accepted.mapIndexed { idx, (block, header, kind) ->
+            val mode = if (kind == ChoiceGroupKind.CHOICE) {
+                detectSelectionMode(header.title, header.notes)
+            } else {
+                ChoiceSelectionMode.SINGLE
+            }
             NumberedChoiceGroup(
                 id = "g$idx",
                 title = header.title,
                 notes = header.notes,
                 options = block.candidates.map { it.option },
                 selectionMode = mode,
+                kind = kind,
             )
         }
 
-        val isSingleQuick = groups.size == 1 && groups[0].selectionMode == ChoiceSelectionMode.SINGLE
+        val isSingleQuick = groups.size == 1 &&
+            groups[0].kind == ChoiceGroupKind.CHOICE &&
+            groups[0].selectionMode == ChoiceSelectionMode.SINGLE
         val dropLines = HashSet<Int>()
         val groupStarts = LinkedHashMap<Int, NumberedChoiceGroup>()
         val groupEnds = LinkedHashMap<Int, Int>()
 
-        accepted.forEachIndexed { idx, (block, header) ->
+        accepted.forEachIndexed { idx, (block, header, _) ->
             block.candidates.forEach { dropLines += it.lineIdx }
             if (!isSingleQuick) {
                 dropLines += header.consumedLines
@@ -473,7 +537,7 @@ object NumberedChoicesParser {
                 marker = marker,
                 label = label,
                 recommended = recommended,
-                sendText = marker,
+                sendText = "[$marker] $label",
             ),
         )
     }
@@ -497,7 +561,7 @@ object NumberedChoicesParser {
                 marker = marker,
                 label = label,
                 recommended = recommended,
-                sendText = marker,
+                sendText = "[$marker] $label",
             ),
         )
     }
@@ -631,7 +695,7 @@ object NumberedChoicesParser {
                 firstTrimmed.endsWith("?") ||
                 firstTrimmed.endsWith("：") ||
                 firstTrimmed.endsWith(":") ||
-                LOCAL_CHOICE_CUE_REGEX.containsMatchIn(firstTrimmed)
+                HEADER_PROMPT_CUE_REGEX.containsMatchIn(firstTrimmed)
             )
         val noteTexts = nearest.drop(1).map { lines[it].trim() }.filter { it.isNotEmpty() }
         if ((isBoldTitle || isPromptOrQuestion) && noteTexts.size <= 2 && noteTexts.sumOf { it.length } <= 160) {
@@ -641,6 +705,76 @@ object NumberedChoicesParser {
         }
 
         return AttachedHeader("", emptyList(), emptySet())
+    }
+
+    private fun classifyPlainBlock(
+        lines: List<String>,
+        inFence: BooleanArray,
+        block: RawBlock,
+        header: AttachedHeader,
+        isLastBlock: Boolean,
+        hasStrongMsgCue: Boolean,
+    ): ChoiceGroupKind? {
+        val localText = buildString {
+            append(header.title)
+            if (header.notes.isNotEmpty()) {
+                append('\n')
+                append(header.notes.joinToString("\n"))
+            }
+        }
+        val questionItemCount = block.candidates.count { isQuestionItem(it.option.label) }
+        val isMajorityQuestions = questionItemCount > 0 && questionItemCount * 2 >= block.candidates.size
+        val hasExplicitChoiceImperative = localText.isNotBlank() && EXPLICIT_CHOICE_IMPERATIVE_REGEX.containsMatchIn(localText)
+
+        if (isMajorityQuestions) {
+            // Plain numbered items ending with '?' are open-ended questions, never one-tap choices.
+            if (localText.isNotBlank() && FAQ_OR_RHETORICAL_HEADER_REGEX.containsMatchIn(localText)) {
+                return null
+            }
+            val hasOpenCue = localText.isNotBlank() && OPEN_QUESTION_CUE_REGEX.containsMatchIn(localText)
+            val allQuestions = questionItemCount == block.candidates.size
+            val trailingProse = hasSubstantialTrailingProse(lines, inFence, block.lastLine)
+            val userDirected = USER_DIRECTED_REGEX.containsMatchIn(localText) ||
+                block.candidates.any { USER_DIRECTED_REGEX.containsMatchIn(it.option.label) }
+            val eligibleEndingQuestions = isLastBlock && !trailingProse && allQuestions && userDirected
+            return if (hasOpenCue || eligibleEndingQuestions) ChoiceGroupKind.OPEN_QUESTION else null
+        }
+
+        if (localText.isNotBlank() && !hasExplicitChoiceImperative && OPEN_QUESTION_INFO_ONLY_REGEX.containsMatchIn(localText)) {
+            return ChoiceGroupKind.OPEN_QUESTION
+        }
+
+        if (localText.isNotBlank() && !hasExplicitChoiceImperative && EXPLANATION_HEADER_REGEX.containsMatchIn(localText)) {
+            return null
+        }
+
+        val hasLocalChoiceCue = localText.isNotBlank() && PLAIN_CHOICE_CUE_REGEX.containsMatchIn(localText)
+        val startsAtBeginning = block.candidates.first().orderValue == 1 ||
+            block.candidates.first().marker.equals("A", ignoreCase = true)
+        val eligibleUnheadedFallback = header.title.isBlank() && isLastBlock && hasStrongMsgCue && startsAtBeginning
+        return if (hasLocalChoiceCue || eligibleUnheadedFallback) ChoiceGroupKind.CHOICE else null
+    }
+
+    private fun isQuestionItem(label: String): Boolean {
+        val trimmed = label.trim().trimEnd('"', '\'', '”', '’', '」', '』', ')', '）', ']', '】')
+        return trimmed.endsWith("？") || trimmed.endsWith("?")
+    }
+
+    private fun hasSubstantialTrailingProse(
+        lines: List<String>,
+        inFence: BooleanArray,
+        lastLine: Int,
+    ): Boolean {
+        var nonBlankCount = 0
+        for (i in (lastLine + 1) until lines.size) {
+            if (inFence[i]) return true
+            val raw = lines[i]
+            if (raw.isBlank() || HORIZONTAL_RULE_REGEX.containsMatchIn(raw)) continue
+            if (ATX_HEADING_REGEX.containsMatchIn(raw)) return true
+            nonBlankCount++
+            if (nonBlankCount >= 2) return true
+        }
+        return false
     }
 
     private fun isTaskCheckboxBlock(block: RawBlock): Boolean {

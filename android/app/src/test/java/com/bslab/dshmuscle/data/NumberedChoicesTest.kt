@@ -397,5 +397,115 @@ class NumberedChoicesTest {
         assertEquals(1, doc.groups.size)
         assertTrue(doc.groups[0].options[0].recommended)
         assertFalse(doc.groups[0].options[1].recommended)
+        assertEquals("[1] (推荐) 稳妥方案", doc.groups[0].options[0].sendText)
+        assertEquals("[2] 不推荐的高风险方案", doc.groups[0].options[1].sendText)
+    }
+
+    @Test
+    fun classifiesOpenEndedNumberedQuestionsUnderNextStepAsOpenQuestionCard() {
+        val text = """
+            三、这套组合的最终形态已经齐活。
+
+            ### 下一步你想怎么推进？
+
+            1. 手头有没有现成的小音箱（USB / 3.5mm / 蓝牙），以及你打算先放主卧床头还是小玉米书桌？
+            2. 树莓派 3B 现在装好系统了吗，能 SSH 连上不？
+        """.trimIndent()
+
+        val doc = NumberedChoicesParser.parse(text)
+        assertFalse(doc.hasChoices)
+        assertTrue(doc.hasOpenQuestions)
+        assertTrue(doc.hasInteractiveGroups)
+        assertFalse(doc.isSingleQuickGroup)
+        assertEquals(1, doc.questionGroups.size)
+        val qGroup = doc.questionGroups[0]
+        assertEquals(ChoiceGroupKind.OPEN_QUESTION, qGroup.kind)
+        assertEquals("下一步你想怎么推进？", qGroup.title)
+        assertEquals(2, qGroup.options.size)
+        assertTrue(doc.bodyMarkdown.contains("三、这套组合的最终形态已经齐活。"))
+        assertFalse(doc.bodyMarkdown.contains("下一步你想怎么推进"))
+        assertFalse(doc.bodyMarkdown.contains("手头有没有现成的小音箱"))
+
+        assertEquals(
+            "> 1. 手头有没有现成的小音箱（USB / 3.5mm / 蓝牙），以及你打算先放主卧床头还是小玉米书桌？\n1. ",
+            formatOpenQuestionItemTemplate(qGroup.options[0]),
+        )
+        assertEquals(
+            "> 1. 手头有没有现成的小音箱（USB / 3.5mm / 蓝牙），以及你打算先放主卧床头还是小玉米书桌？\n1. \n\n" +
+                "> 2. 树莓派 3B 现在装好系统了吗，能 SSH 连上不？\n2. ",
+            formatOpenQuestionGroupTemplate(qGroup),
+        )
+    }
+
+    @Test
+    fun classifiesInfoGatheringListAsOpenQuestionCard() {
+        val text = """
+            动手前先确认两个问题：
+            1. 预算大概多少？
+            2. 更看重便携还是续航？
+        """.trimIndent()
+
+        val doc = NumberedChoicesParser.parse(text)
+        assertFalse(doc.hasChoices)
+        assertTrue(doc.hasOpenQuestions)
+        assertEquals(1, doc.questionGroups.size)
+        assertEquals("动手前先确认两个问题", doc.questionGroups[0].title)
+    }
+
+    @Test
+    fun doesNotMisclassifyProseExplanationMentioningChoiceWordsOrRhetoricalFaq() {
+        val explanationAndRealChoices = """
+            问题是由解析误判和单组点选交互过激两处叠加造成的：
+
+            1. 把“编号追问”误判成了“单选按钮”。
+            2. 单组卡片一点即发裸数字。
+
+            等你定：这套编号交互按哪种方案改
+            - [1] (推荐) 拦截问句误判并统一先选后发
+            - [2] 增加问句清单点按作答
+        """.trimIndent()
+
+        val doc = NumberedChoicesParser.parse(explanationAndRealChoices)
+        assertTrue(doc.hasChoices)
+        assertFalse(doc.hasOpenQuestions)
+        assertEquals(1, doc.groups.size)
+        assertEquals("等你定：这套编号交互按哪种方案改", doc.groups[0].title)
+        assertEquals(listOf("1", "2"), doc.groups[0].options.map { it.marker })
+        assertTrue(doc.bodyMarkdown.contains("1. 把“编号追问”误判成了“单选按钮”。"))
+        assertTrue(doc.bodyMarkdown.contains("2. 单组卡片一点即发裸数字。"))
+
+        val recommendedReasonProse = """
+            给出这个推荐方案主要有两点原因：
+            1. 改动面小，风险可控
+            2. 兼容性最好
+        """.trimIndent()
+        val proseDoc = NumberedChoicesParser.parse(recommendedReasonProse)
+        assertFalse(proseDoc.hasInteractiveGroups)
+        assertEquals(recommendedReasonProse, proseDoc.bodyMarkdown)
+
+        val midArticleFaq = """
+            常见问题：
+            1. 为什么会超时？
+            2. 怎么避免重连失败？
+
+            下面我们逐一分析上面两个问题的底层机制。
+            第一部分先看连接保活策略。
+        """.trimIndent()
+        val faqDoc = NumberedChoicesParser.parse(midArticleFaq)
+        assertFalse(faqDoc.hasInteractiveGroups)
+        assertEquals(midArticleFaq, faqDoc.bodyMarkdown)
+    }
+
+    @Test
+    fun singleUntitledChoiceGroupPayloadOmitsRedundantQuestionPrefix() {
+        val doc = NumberedChoicesParser.parse(
+            """
+            - [1] 先改解析
+            - [2] 全部一起改
+            """.trimIndent(),
+        )
+        assertTrue(doc.isSingleQuickGroup)
+        val payload = formatChoicePayload(doc.groups, mapOf(doc.groups[0].id to listOf("1")))
+        assertEquals("[1] 先改解析", payload)
     }
 }

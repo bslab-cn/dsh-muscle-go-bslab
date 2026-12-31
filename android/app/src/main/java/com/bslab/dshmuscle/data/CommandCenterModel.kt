@@ -150,7 +150,11 @@ object CommandCenterModel {
             text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
         }.let { clip(it, MAX_QUESTION_CHARS) }
         val options = group.options.take(MAX_OPTION_PREVIEW).map {
-            "[${it.marker}] ${clip(it.label, MAX_OPTION_CHARS)}"
+            if (group.kind == ChoiceGroupKind.OPEN_QUESTION) {
+                "${it.marker}. ${clip(it.label, MAX_OPTION_CHARS)}"
+            } else {
+                "[${it.marker}] ${clip(it.label, MAX_OPTION_CHARS)}"
+            }
         }
         return CommandCenterChoice(sessionId, title, question, options, group.options.size)
     }

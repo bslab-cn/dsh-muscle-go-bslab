@@ -238,10 +238,10 @@ fun DrivingModeOverlay(
             )
             choiceDoc != null && choiceDoc.hasChoices -> Decisions(
                 key = choiceDoc.hashCode().toString(),
-                questions = choiceDoc.groups.map { g ->
+                questions = choiceDoc.choiceGroups.map { g ->
                     DriveQuestion(g.id, g.title, g.options.map { DriveOption(it.marker, stripLeadingRecommendedTag(it.label), it.recommended) })
                 },
-                onSubmit = { picks, echo -> onPickChoice(formatChoicePayload(choiceDoc.groups, picks.mapValues { listOf(it.value) }), echo) },
+                onSubmit = { picks, echo -> onPickChoice(formatChoicePayload(choiceDoc.choiceGroups, picks.mapValues { listOf(it.value) }), echo) },
                 onSkip = null,
             )
         }

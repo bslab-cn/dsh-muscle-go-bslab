@@ -84,6 +84,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -286,6 +287,7 @@ fun Composer(
     val p = LocalPalette.current
     val haptics = LocalHaptics.current
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     var pendingFocus by remember { mutableStateOf(false) }
@@ -391,7 +393,10 @@ fun Composer(
     LaunchedEffect(collapsed, pendingFocus) {
         if (!collapsed && pendingFocus) {
             pendingFocus = false
-            runCatching { focusRequester.requestFocus() }
+            runCatching {
+                focusRequester.requestFocus()
+                keyboardController?.show()
+            }
         }
     }
 
@@ -485,7 +490,7 @@ fun Composer(
             val cur = draft.value.text
             val separator = when {
                 cur.isEmpty() || cur.endsWith('\n') -> ""
-                insert.startsWith("> ") -> "\n"
+                insert.startsWith("> ") -> "\n\n"
                 cur.endsWith(' ') -> ""
                 else -> " "
             }
@@ -493,8 +498,8 @@ fun Composer(
             replaceTextAndMoveCursor(next)
             currentActions.onDraftChange(next)
             currentActions.onConsumeInsert()
+            pendingFocus = true
             if (collapsed) {
-                pendingFocus = true
                 currentActions.onExpand()
             }
         }

@@ -283,16 +283,17 @@ object DrivingBriefEngine {
 
         // 3. 编号选项场景：支持「选 1」「按推荐的做」「第一个」以及多组连报/部分指定+其余推荐
         if (choiceDoc != null && choiceDoc.hasChoices) {
+            val choiceGroups = choiceDoc.choiceGroups
             if (RECOMMEND_CHOICE_RE.matches(norm)) {
                 val selections = recommendedSelections(choiceDoc) ?: return DrivingVoiceIntent.NoRecommendation
-                val payload = formatChoicePayload(choiceDoc.groups, selections)
+                val payload = formatChoicePayload(choiceGroups, selections)
                 return DrivingVoiceIntent.PickChoice(payload, "已按推荐方案提交")
             }
-            if (choiceDoc.groups.size == 1) {
+            if (choiceGroups.size == 1) {
                 val m = SINGLE_CHOICE_RE.matchEntire(norm)
                 if (m != null) {
                     val digit = chineseDigitToArabic(m.groupValues[1])
-                    val group = choiceDoc.groups[0]
+                    val group = choiceGroups[0]
                     val opt = group.options.firstOrNull { it.marker.equals(digit, ignoreCase = true) }
                         ?: digit.toIntOrNull()?.let { idx -> group.options.getOrNull(idx - 1) }
                     if (opt != null) {
@@ -314,9 +315,10 @@ object DrivingBriefEngine {
      * first option would submit something the assistant never recommended.
      */
     fun recommendedSelections(doc: NumberedChoiceDocument): Map<String, List<String>>? {
-        if (doc.groups.isEmpty()) return null
-        val out = LinkedHashMap<String, List<String>>(doc.groups.size)
-        for (g in doc.groups) {
+        val choiceGroups = doc.choiceGroups
+        if (choiceGroups.isEmpty()) return null
+        val out = LinkedHashMap<String, List<String>>(choiceGroups.size)
+        for (g in choiceGroups) {
             val rec = g.options.firstOrNull { it.recommended } ?: return null
             out[g.id] = listOf(rec.marker)
         }
@@ -471,8 +473,9 @@ object DrivingBriefEngine {
         norm: String,
         doc: NumberedChoiceDocument,
     ): DrivingVoiceIntent.PickChoice? {
-        if (doc.groups.size < 2) return null
-        val specs = doc.groups.map { g ->
+        val choiceGroups = doc.choiceGroups
+        if (choiceGroups.size < 2) return null
+        val specs = choiceGroups.map { g ->
             MultiGroupSpec(
                 title = g.title,
                 markers = g.options.map { it.marker },
@@ -480,15 +483,15 @@ object DrivingBriefEngine {
             )
         }
         val resolved = resolveMultiGroupSelections(norm, specs) ?: return null
-        val selections = LinkedHashMap<String, List<String>>(doc.groups.size)
-        val spokenParts = ArrayList<String>(doc.groups.size)
-        for (i in doc.groups.indices) {
-            val g = doc.groups[i]
+        val selections = LinkedHashMap<String, List<String>>(choiceGroups.size)
+        val spokenParts = ArrayList<String>(choiceGroups.size)
+        for (i in choiceGroups.indices) {
+            val g = choiceGroups[i]
             val marker = resolved[i]
             selections[g.id] = listOf(marker)
             spokenParts.add(if (marker.all(Char::isDigit)) "第${marker}项" else marker)
         }
-        val payload = formatChoicePayload(doc.groups, selections)
+        val payload = formatChoicePayload(choiceGroups, selections)
         return DrivingVoiceIntent.PickChoice(payload, "已选${spokenParts.joinToString("、")}并提交")
     }
 
@@ -651,7 +654,7 @@ object DrivingBriefEngine {
         text.replace(NORM_KEY_NOISE_RE, "").lowercase()
 
     private fun formatChoicesForSpeech(doc: NumberedChoiceDocument): String {
-        val groups = doc.groups
+        val groups = doc.choiceGroups
         if (groups.isEmpty()) return ""
         return if (groups.size == 1) {
             val g = groups[0]

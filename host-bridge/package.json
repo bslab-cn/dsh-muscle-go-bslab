@@ -1,6 +1,6 @@
 {
   "name": "dsh-muscle-link-bslab",
-  "version": "2.6.5",
+  "version": "2.6.6",
   "description": "DSH 桌面端加密桥接插件（BSLab Muscle Link / MLNK v1），配套 dsh-hostd 与安卓端 DSH Muscle Go · BSLab，支持零云端纯局域网直连、按需 QUIC 双向穿墙、扫码配对、审计与一键熔断。 | Desktop encrypted bridge plugin for BSLab Muscle Link (MLNK v1), pairing dsh-hostd with DSH Muscle Go · BSLab Android app for LAN direct, on-demand QUIC hole-punching, QR pairing, audit logging, and one-click lockdown.",
   "author": "BSLab <https://bslab.cn>",
   "icon": "./assets/icon.svg",

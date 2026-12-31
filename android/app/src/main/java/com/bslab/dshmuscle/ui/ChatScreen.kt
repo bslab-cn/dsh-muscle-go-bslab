@@ -265,7 +265,7 @@ fun ChatScreen(
             lastRow?.let { row ->
                 val visibleText = DrivingBriefEngine.stripVoiceBriefMarkup(row.text)
                 val doc = NumberedChoicesParser.parse(visibleText)
-                if (doc.hasChoices) {
+                if (doc.hasInteractiveGroups) {
                     val key = ChoiceCardKey(
                         hostId = currentHostId,
                         sessionId = chat.sessionId,
@@ -280,9 +280,18 @@ fun ChatScreen(
         }
     }
     val activeRemoteChoiceInfo = remember(lastAssistantChoiceInfo, choiceStoreRev) {
-        lastAssistantChoiceInfo?.takeIf { (cardKey, _) ->
+        lastAssistantChoiceInfo?.let { (cardKey, doc) ->
             val st = choiceStore.stateFor(cardKey)
-            !st.submitted && !st.submitting
+            if (!doc.hasChoices || st.submitted || st.submitting) {
+                null
+            } else {
+                val choiceOnlyDoc = if (doc.hasOpenQuestions) {
+                    doc.copy(groups = doc.choiceGroups)
+                } else {
+                    doc
+                }
+                cardKey to choiceOnlyDoc
+            }
         }
     }
     LaunchedEffect(
@@ -635,24 +644,35 @@ fun ChatScreen(
                                     ?.takeIf { it.isNotBlank() }
                                     ?.let { full -> { quoteTargetText = full } }
                                 val remoteOnCard = remoteHud.connected && remoteHud.focus.choiceFocusActive && remoteHud.focus.focusedChoiceCardKey == cardKey
-                                if (doc.isSingleQuickGroup) {
-                                    val quickChoices = doc.groups[0].options.map { opt ->
-                                        QuickChoice(opt.marker, opt.label, opt.recommended, opt.sendText)
-                                    }
-                                    item(key = "quick-choices-${cardKey.messageKey}") {
+                                val choiceGroups = doc.choiceGroups
+                                val questionGroups = doc.questionGroups
+                                if (choiceGroups.isNotEmpty()) {
+                                    item(key = "choices-${cardKey.messageKey}") {
                                         val cardState = remember(cardKey, choiceStoreRev) { choiceStore.stateFor(cardKey) }
                                         Box(Modifier.padding(top = 14.dp)) {
-                                            QuickChoiceCards(
-                                                choices = quickChoices,
-                                                enabled = state.link == Link.Online,
-                                                busy = cardState.submitting || cardState.submitted,
+                                            NumberedChoiceCard(
+                                                groups = choiceGroups,
+                                                state = cardState,
+                                                online = state.link == Link.Online,
+                                                showSingleGroupHeading = !doc.isSingleQuickGroup || doc.bodyMarkdown.isBlank(),
+                                                remoteFocusedGroupId = if (remoteOnCard) remoteHud.focus.focusedGroupId else null,
                                                 remoteFocusedMarker = if (remoteOnCard) remoteHud.focus.focusedOptionMarker else null,
-                                                onPick = { c ->
-                                                    val attempt = choiceStore.beginQuickSubmit(cardKey) ?: return@QuickChoiceCards
+                                                onToggle = { group, marker ->
+                                                    choiceStore.toggle(cardKey, group, marker)
                                                     choiceStoreRev++
-                                                    haptics?.click()
+                                                },
+                                                onFillComposer = {
+                                                    val payload = formatChoicePayload(choiceGroups, choiceStore.stateFor(cardKey).selections)
+                                                    if (payload.isNotBlank()) quoteIntoComposer(payload)
+                                                },
+                                                onSubmit = {
+                                                    val latest = choiceStore.stateFor(cardKey)
+                                                    val payload = formatChoicePayload(choiceGroups, latest.selections)
+                                                    if (payload.isBlank()) return@NumberedChoiceCard
+                                                    val attempt = choiceStore.beginSubmit(cardKey, choiceGroups) ?: return@NumberedChoiceCard
+                                                    choiceStoreRev++
                                                     composerCollapsed = false
-                                                    vm.sendChoiceText(currentHostId, chat.sessionId, c.sendText) { ok ->
+                                                    vm.sendChoiceText(currentHostId, chat.sessionId, payload) { ok ->
                                                         if (choiceStore.finishSubmit(cardKey, attempt, ok)) {
                                                             choiceStoreRev++
                                                         }
@@ -664,37 +684,13 @@ fun ChatScreen(
                                             )
                                         }
                                     }
-                                } else {
-                                    item(key = "multi-choices-${cardKey.messageKey}") {
-                                        val cardState = remember(cardKey, choiceStoreRev) { choiceStore.stateFor(cardKey) }
+                                }
+                                if (questionGroups.isNotEmpty()) {
+                                    item(key = "open-questions-${cardKey.messageKey}") {
                                         Box(Modifier.padding(top = 14.dp)) {
-                                            NumberedChoiceCard(
-                                                groups = doc.groups,
-                                                state = cardState,
-                                                online = state.link == Link.Online,
-                                                remoteFocusedGroupId = if (remoteOnCard) remoteHud.focus.focusedGroupId else null,
-                                                remoteFocusedMarker = if (remoteOnCard) remoteHud.focus.focusedOptionMarker else null,
-                                                onToggle = { group, marker ->
-                                                    choiceStore.toggle(cardKey, group, marker)
-                                                    choiceStoreRev++
-                                                },
-                                                onFillComposer = {
-                                                    val payload = formatChoicePayload(doc.groups, choiceStore.stateFor(cardKey).selections)
-                                                    if (payload.isNotBlank()) quoteIntoComposer(payload)
-                                                },
-                                                onSubmit = {
-                                                    val latest = choiceStore.stateFor(cardKey)
-                                                    val payload = formatChoicePayload(doc.groups, latest.selections)
-                                                    if (payload.isBlank()) return@NumberedChoiceCard
-                                                    val attempt = choiceStore.beginSubmit(cardKey, doc.groups) ?: return@NumberedChoiceCard
-                                                    choiceStoreRev++
-                                                    composerCollapsed = false
-                                                    vm.sendChoiceText(currentHostId, chat.sessionId, payload) { ok ->
-                                                        if (choiceStore.finishSubmit(cardKey, attempt, ok)) {
-                                                            choiceStoreRev++
-                                                        }
-                                                    }
-                                                },
+                                            OpenQuestionCard(
+                                                groups = questionGroups,
+                                                onFillComposer = ::quoteIntoComposer,
                                                 onQuoteSelection = ::quoteIntoComposer,
                                                 onQuoteFullReply = quoteFullReplyAction,
                                                 onCopied = { vm.notifyCopied() },

@@ -345,7 +345,7 @@ class RemoteControlEngineTest {
         )
         assertEquals(RemoteAction.ScrollChat(-1), scroll.action)
 
-        // OK submits [1]
+        // OK submits [1] with readable option text (never bare marker)
         val submit = engine.handleKeyEvent(
             keyCode = RemoteControlEngine.KEYCODE_DPAD_CENTER,
             action = RemoteControlEngine.ACTION_DOWN,
@@ -356,7 +356,7 @@ class RemoteControlEngineTest {
         )
         assertTrue(submit.consumed)
         val submitAction = submit.action as RemoteAction.SubmitChoiceCard
-        assertEquals("1", submitAction.singleOptionSendText)
+        assertEquals("[1] 先查日志再改代码", submitAction.singleOptionSendText)
         assertFalse(submit.focusState.choiceFocusActive)
     }
 

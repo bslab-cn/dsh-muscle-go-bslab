@@ -123,4 +123,26 @@ class CommandCenterModelTest {
         assertEquals("2 项待办", mixed.badgeText)
         assertEquals("", CommandCenterModel.build(emptyList(), emptyList(), emptyMap()).badgeText)
     }
+
+    @Test
+    fun openQuestionsShowAsWaitingWithNumberedPreviewAndProseExplanationsDoNot() {
+        val openQ = """
+            ### 下一步你想怎么推进？
+            1. 手头有没有现成的小音箱？
+            2. 打算放主卧还是书桌？
+        """.trimIndent()
+        val prose = """
+            问题是由解析误判和单组点选交互过激两处叠加造成的：
+            1. 把编号追问误判成了单选按钮
+            2. 单组卡片一点即发裸数字
+        """.trimIndent()
+        val snap = CommandCenterModel.build(
+            requests = emptyList(),
+            sessions = listOf(row("q", "小玉米", 20), row("p", "分析", 10)),
+            latestReplies = mapOf("q" to openQ, "p" to prose),
+        )
+        assertEquals(listOf("q"), snap.choices.map { it.sessionId })
+        assertEquals("1 项待答", snap.badgeText)
+        assertTrue(snap.choices[0].options.first().startsWith("1. "))
+    }
 }
