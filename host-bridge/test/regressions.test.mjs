@@ -519,14 +519,49 @@ test("client.js regressions: offline label consistency, lockdown disables pairin
     return acc;
   };
 
-  // M1: offline with stale lockdown=true & connectedSessions=2 must NOT show "已熔断" or "· 2"
+  // M1: offline with stale lockdown=true & connectedSessions=2 must NOT show lockdown/count badge
   const offlineBtn = renderWithStates({
     0: false,
     1: { ok: false, ipcConnected: false, lockdown: true, connectedSessions: 2 }
   });
   const btnText = treeText(offlineBtn);
   assert.equal(btnText.includes("已熔断"), false);
-  assert.equal(btnText.includes("· 2"), false);
+  assert.equal(btnText.includes("2"), false);
+  assert.equal(btnText.includes("!"), false);
+  assert.ok(offlineBtn.props.title.includes("守护进程离线"));
+
+  // Compact icon button shows micro badge and route tooltip when connected
+  const connectedBtn = renderWithStates({
+    0: false,
+    1: {
+      ok: true,
+      ipcConnected: true,
+      lockdown: false,
+      connectedSessions: 2,
+      activeSessions: [{ route: "direct_quic_lan" }]
+    }
+  });
+  assert.equal(treeText(connectedBtn).trim(), "2");
+  assert.ok(connectedBtn.props.title.includes("已连接 2 台"));
+  assert.ok(connectedBtn.props.title.includes("QUIC 局域网"));
+
+  // findAccountTriggerRow locates .triggerRow next to [data-slot="settings.launcher"]
+  const fakeTriggerRow = { hidden: false, hasAttribute: () => false };
+  const fakeLauncher = { parentElement: fakeTriggerRow };
+  const fakeSettingsSlot = {
+    querySelector: (sel) => (sel === '[data-slot="settings.launcher"]' ? fakeLauncher : null)
+  };
+  const fakeFootArea = {
+    querySelector: (sel) => (sel === '[data-slot="sidebar.settings"]' ? fakeSettingsSlot : null)
+  };
+  const fakeAnchor = {
+    parentElement: fakeFootArea,
+    ownerDocument: {
+      querySelector: () => fakeSettingsSlot,
+      defaultView: { getComputedStyle: () => ({ display: "flex", height: "44px" }) }
+    }
+  };
+  assert.strictEqual(exportsObj.findAccountTriggerRow(fakeAnchor, fakeAnchor.ownerDocument), fakeTriggerRow);
 
   // M4: lockdown=true must disable "生成配对码" button
   const lockedTree = renderWithStates({
