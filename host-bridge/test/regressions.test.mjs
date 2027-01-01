@@ -12,6 +12,7 @@ import { buildHostdArgs, createHostdLauncher, probeIpcAlive } from "../hostd-lau
 import {
   apply as applyMuscleLink,
   checkDshConnectionRejection,
+  createMuscleLinkRuntime,
   guardDshRouteHandler,
   isAllowedOrigin,
   mountMuscleLinkRoutes
@@ -582,4 +583,39 @@ test("client.js regressions: offline label consistency, lockdown disables pairin
   const qrCards = findNodes(bigQrTree, (n) => n.props?.className === "dml-qr-card");
   assert.equal(qrCards.length, 0);
   assert.ok(treeText(bigQrTree).includes("超出二维码容量"));
+});
+
+test("legacy /phone-bridge poll honors timeoutMs to prevent tight-loop spam and aborts immediately on dispose", async () => {
+  const runtime = createMuscleLinkRuntime(
+    { get: () => null },
+    {
+      hostdSocketPath: path.join(os.tmpdir(), "nonexistent-poll-test.json"),
+      enablePhoneServer: false,
+      enableAttentionWatcher: false
+    }
+  );
+  try {
+    const t0 = Date.now();
+    const res = await runtime.handleLegacyPhoneBridgeCommand({
+      rawInput: JSON.stringify({ action: "poll", timeoutMs: 120 })
+    });
+    const elapsed = Date.now() - t0;
+    assert.equal(res.kind, "success");
+    assert.equal(JSON.parse(res.text).transport, "mlnk-push");
+    assert.ok(elapsed >= 90, `expected poll to wait ~120ms, got ${elapsed}ms`);
+
+    // A long poll must wake up immediately when runtime.dispose() is called
+    const t1 = Date.now();
+    const pending = runtime.handleLegacyPhoneBridgeCommand({
+      rawInput: JSON.stringify({ action: "poll", timeoutMs: 10_000 })
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    await runtime.dispose();
+    const abortedRes = await pending;
+    const abortElapsed = Date.now() - t1;
+    assert.equal(abortedRes.kind, "success");
+    assert.ok(abortElapsed < 1500, `expected dispose to interrupt poll quickly, got ${abortElapsed}ms`);
+  } finally {
+    await runtime.dispose();
+  }
 });
