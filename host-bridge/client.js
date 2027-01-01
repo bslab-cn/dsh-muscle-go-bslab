@@ -72,17 +72,18 @@ window.__ModuleLoader__.load({
   position: relative;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   flex: 0 0 auto;
-  width: 32px;
+  gap: 5px;
   height: 32px;
-  padding: 0;
-  border-radius: var(--dsw-radius-md, 10px);
-  border: 1px solid transparent;
-  background: transparent;
+  min-width: 46px;
+  padding: 0 8px 0 5px;
+  border-radius: var(--dsw-radius-md, 9px);
+  border: 1px solid var(--dsw-alias-border-l2, var(--border-subtle, rgba(128, 134, 148, 0.22)));
+  background: var(--dsw-alias-bg-layer-2, var(--bg-subtle, rgba(128, 134, 148, 0.08)));
   color: var(--dsw-alias-label-secondary, var(--text-secondary, currentColor));
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 11px;
+  font-weight: 600;
   line-height: 1;
   cursor: pointer;
   overflow: visible;
@@ -90,78 +91,112 @@ window.__ModuleLoader__.load({
 }
 .dml-trigger:hover,
 .dml-trigger[aria-expanded="true"] {
-  background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-state-hover, var(--bg-hover, rgba(128, 134, 148, 0.14))));
+  background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-state-hover, var(--bg-hover, rgba(128, 134, 148, 0.16))));
+  border-color: var(--dsw-alias-border-l1, var(--border-default, rgba(128, 134, 148, 0.36)));
   color: var(--dsw-alias-label-primary, var(--text-primary, currentColor));
 }
-.dml-trigger[data-compact="1"] {
-  width: 36px;
-  height: 36px;
-  border-radius: 12px;
-}
 .dml-trigger[data-inline="1"] {
-  width: 32px;
-  height: 32px;
   margin-inline-end: 2px;
 }
+.dml-logo {
+  display: block;
+  flex: 0 0 auto;
+  border-radius: 6px;
+}
+.dml-status-corner {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  align-self: flex-end;
+  margin-bottom: 5px;
+  pointer-events: none;
+}
 .dml-dot {
-  position: absolute;
-  top: 4px;
-  right: 4px;
   width: 7px;
   height: 7px;
   border-radius: 999px;
-  border: 1.5px solid var(--dsw-alias-bg-base, var(--bg-surface, #ffffff));
-  box-sizing: content-box;
+  flex: 0 0 auto;
   pointer-events: none;
-}
-.dml-trigger[data-compact="1"] .dml-dot {
-  top: 6px;
-  right: 6px;
-}
-.dml-count-badge {
-  position: absolute;
-  right: 1px;
-  bottom: 1px;
-  min-width: 13px;
-  height: 13px;
-  padding: 0 3px;
-  border-radius: 999px;
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 13px;
-  text-align: center;
-  color: #ffffff;
-  background: #10b981;
-  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, var(--bg-surface, #ffffff));
-  pointer-events: none;
-}
-.dml-count-badge[data-state="lockdown"] {
-  background: #ef4444;
 }
 .dml-dot[data-state="connected"] {
   background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.24);
 }
 .dml-dot[data-state="ready"] {
   background: #0ea5e9;
+  box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.24);
 }
 .dml-dot[data-state="offline"] {
   background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.24);
 }
 .dml-dot[data-state="lockdown"] {
   background: #ef4444;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.28);
 }
-body[data-ds-dark-theme] .dml-dot {
-  border-color: var(--dsw-alias-bg-base, #171a21);
+.dml-count-badge {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: #059669;
+  pointer-events: none;
+}
+.dml-count-badge[data-state="lockdown"] {
+  color: #dc2626;
+}
+.dml-trigger[data-compact="1"] {
+  justify-content: center;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  padding: 0;
+  gap: 0;
+  border-radius: 12px;
+  border-color: transparent;
+  background: transparent;
+}
+.dml-trigger[data-compact="1"]:hover,
+.dml-trigger[data-compact="1"][aria-expanded="true"] {
+  background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-state-hover, var(--bg-hover, rgba(128, 134, 148, 0.16))));
+}
+.dml-trigger[data-compact="1"] .dml-status-corner {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  margin-bottom: 0;
+  padding: 1px 3px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-base, var(--bg-surface, #ffffff));
+  box-shadow: 0 0 0 1px rgba(128, 134, 148, 0.18);
+  gap: 2px;
+}
+.dml-trigger[data-compact="1"] .dml-dot {
+  width: 6px;
+  height: 6px;
+  box-shadow: none;
+}
+.dml-trigger[data-compact="1"] .dml-count-badge {
+  font-size: 9px;
 }
 body[data-ds-dark-theme] .dml-count-badge {
-  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, #171a21);
+  color: #34d399;
+}
+body[data-ds-dark-theme] .dml-count-badge[data-state="lockdown"] {
+  color: #f87171;
+}
+body[data-ds-dark-theme] .dml-trigger[data-compact="1"] .dml-status-corner {
+  background: var(--dsw-alias-bg-base, #171a21);
 }
 @media (prefers-color-scheme: dark) {
-  .dml-dot {
-    border-color: var(--dsw-alias-bg-base, #171a21);
-  }
   .dml-count-badge {
-    box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, #171a21);
+    color: #34d399;
+  }
+  .dml-count-badge[data-state="lockdown"] {
+    color: #f87171;
+  }
+  .dml-trigger[data-compact="1"] .dml-status-corner {
+    background: var(--dsw-alias-bg-base, #171a21);
   }
 }
 .dml-backdrop {
@@ -696,6 +731,73 @@ body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
     function removeStyleElement() {
       if (typeof document === "undefined") return;
       document.getElementById(STYLE_ID)?.remove();
+    }
+
+    function createBrandLogo(h, size = 22) {
+      return h(
+        "svg",
+        {
+          className: "dml-logo",
+          width: size,
+          height: size,
+          viewBox: "0 0 128 128",
+          fill: "none",
+          "aria-hidden": "true"
+        },
+        h(
+          "defs",
+          null,
+          h(
+            "linearGradient",
+            { id: "dml-logo-bg", x1: "0", y1: "0", x2: "128", y2: "128", gradientUnits: "userSpaceOnUse" },
+            h("stop", { offset: "0%", stopColor: "#0f172a" }),
+            h("stop", { offset: "100%", stopColor: "#0b2228" })
+          ),
+          h(
+            "linearGradient",
+            { id: "dml-logo-glow", x1: "28", y1: "28", x2: "100", y2: "100", gradientUnits: "userSpaceOnUse" },
+            h("stop", { offset: "0%", stopColor: "#34d399" }),
+            h("stop", { offset: "55%", stopColor: "#10b981" }),
+            h("stop", { offset: "100%", stopColor: "#0ea5e9" })
+          )
+        ),
+        h("rect", { x: "4", y: "4", width: "120", height: "120", rx: "28", fill: "url(#dml-logo-bg)" }),
+        h("rect", {
+          x: "4.75",
+          y: "4.75",
+          width: "118.5",
+          height: "118.5",
+          rx: "27.25",
+          stroke: "rgba(52,211,153,0.34)",
+          strokeWidth: "2"
+        }),
+        h("path", {
+          d: "M64 20L98 34V61C98 82.8 83.4 99.6 64 108C44.6 99.6 30 82.8 30 61V34L64 20Z",
+          fill: "rgba(16,185,129,0.1)",
+          stroke: "rgba(52,211,153,0.38)",
+          strokeWidth: "2.5",
+          strokeLinejoin: "round"
+        }),
+        h(
+          "g",
+          {
+            stroke: "url(#dml-logo-glow)",
+            strokeWidth: "8.5",
+            strokeLinecap: "round",
+            strokeLinejoin: "round"
+          },
+          h("path", {
+            d: "M56 72L48.5 79.5C43.25 84.75 34.75 84.75 29.5 79.5C24.25 74.25 24.25 65.75 29.5 60.5L40 50C45.25 44.75 53.75 44.75 59 50",
+            transform: "translate(15 -2)"
+          }),
+          h("path", {
+            d: "M72 56L79.5 48.5C84.75 43.25 93.25 43.25 98.5 48.5C103.75 53.75 103.75 62.25 98.5 67.5L88 78C82.75 83.25 74.25 83.25 69 78",
+            transform: "translate(-15 2)"
+          }),
+          h("line", { x1: "56", y1: "72", x2: "72", y2: "56" })
+        ),
+        h("circle", { cx: "92", cy: "36", r: "6.5", fill: "#10b981" })
+      );
     }
 
     function createLinkIcon(h, size = 16) {
@@ -1727,19 +1829,22 @@ body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
               title: tooltip,
               onClick: () => setOpen((v) => !v)
             },
-            createLinkIcon(h, 16),
-            h("span", { className: "dml-dot", "data-state": dotState, "aria-hidden": "true" }),
-            microBadgeText
-              ? h(
-                  "span",
-                  {
-                    className: "dml-count-badge",
-                    "data-state": isLocked ? "lockdown" : "connected",
-                    "aria-hidden": "true"
-                  },
-                  microBadgeText
-                )
-              : null
+            createBrandLogo(h, 22),
+            h(
+              "span",
+              { className: "dml-status-corner", "aria-hidden": "true" },
+              h("span", { className: "dml-dot", "data-state": dotState }),
+              microBadgeText
+                ? h(
+                    "span",
+                    {
+                      className: "dml-count-badge",
+                      "data-state": isLocked ? "lockdown" : "connected"
+                    },
+                    microBadgeText
+                  )
+                : null
+            )
           );
 
           const triggerNode = useAccountRowPortal
