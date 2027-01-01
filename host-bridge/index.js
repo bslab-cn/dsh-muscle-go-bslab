@@ -527,6 +527,7 @@ export function createMuscleLinkRuntime(ctx, config = {}) {
   let phoneServer = null;
   let phoneServerPromise = null;
   let disposed = false;
+  const disposeController = new AbortController();
 
   if (enablePhoneServer) {
     phoneServerPromise = startPhonePushServer({
@@ -694,6 +695,32 @@ export function createMuscleLinkRuntime(ctx, config = {}) {
     }
     if (payload.action === "poll") {
       // Transitional no-op: MLNK pushes commands directly over PhonePush (0x0C).
+      // Honor requested long-poll timeout (capped to 15s) instead of returning in 1ms,
+      // preventing legacy mobile pollers from spinning at 2 req/s and flooding session logs.
+      const rawTimeout = Number(payload.timeoutMs);
+      const waitMs = Number.isFinite(rawTimeout)
+        ? Math.max(0, Math.min(15_000, Math.round(rawTimeout)))
+        : 8_000;
+      if (waitMs > 0 && !disposed) {
+        const invSignal = invocation?.signal;
+        if (!invSignal?.aborted && !disposeController.signal.aborted) {
+          await new Promise((resolve) => {
+            let settled = false;
+            const done = () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              disposeController.signal.removeEventListener("abort", done);
+              invSignal?.removeEventListener?.("abort", done);
+              resolve();
+            };
+            const timer = setTimeout(done, waitMs);
+            timer.unref?.();
+            disposeController.signal.addEventListener("abort", done, { once: true });
+            invSignal?.addEventListener?.("abort", done, { once: true });
+          });
+        }
+      }
       return { kind: "success", text: JSON.stringify({ ok: true, command: null, transport: "mlnk-push" }) };
     }
     return {
@@ -723,6 +750,9 @@ export function createMuscleLinkRuntime(ctx, config = {}) {
     async dispose() {
       if (disposed) return;
       disposed = true;
+      if (!disposeController.signal.aborted) {
+        disposeController.abort(new Error("muscle-link runtime disposed"));
+      }
       unsubscribeAttention();
       attentionTracker.dispose();
       ipcClient.close();
