@@ -61,68 +61,108 @@ window.__ModuleLoader__.load({
 
     function buildUiCss() {
       return `
+.dml-slot-anchor {
+  display: none !important;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
 .dml-trigger {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex-shrink: 1;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid var(--dsw-alias-border-l2, var(--border-subtle, rgba(128, 134, 148, 0.24)));
-  background: var(--dsw-alias-bg-layer-2, var(--bg-subtle, rgba(128, 134, 148, 0.08)));
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: var(--dsw-radius-md, 10px);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--dsw-alias-label-secondary, var(--text-secondary, currentColor));
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
+  overflow: visible;
   transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
 }
-.dml-trigger:hover {
-  background: var(--dsw-alias-state-hover, var(--bg-hover, rgba(128, 134, 148, 0.16)));
-  border-color: var(--dsw-alias-border-l1, var(--border-default, rgba(128, 134, 148, 0.38)));
+.dml-trigger:hover,
+.dml-trigger[aria-expanded="true"] {
+  background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-state-hover, var(--bg-hover, rgba(128, 134, 148, 0.14))));
   color: var(--dsw-alias-label-primary, var(--text-primary, currentColor));
 }
 .dml-trigger[data-compact="1"] {
-  position: relative;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+}
+.dml-trigger[data-inline="1"] {
   width: 32px;
   height: 32px;
-  padding: 0;
-  gap: 0;
-  justify-content: center;
-  overflow: visible;
+  margin-inline-end: 2px;
 }
-.dml-trigger[data-compact="1"] .dml-dot {
+.dml-dot {
   position: absolute;
   top: 4px;
   right: 4px;
-  width: 6px;
-  height: 6px;
-}
-.dml-dot {
   width: 7px;
   height: 7px;
   border-radius: 999px;
-  flex: 0 0 auto;
+  border: 1.5px solid var(--dsw-alias-bg-base, var(--bg-surface, #ffffff));
+  box-sizing: content-box;
+  pointer-events: none;
+}
+.dml-trigger[data-compact="1"] .dml-dot {
+  top: 6px;
+  right: 6px;
+}
+.dml-count-badge {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
+  color: #ffffff;
+  background: #10b981;
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, var(--bg-surface, #ffffff));
+  pointer-events: none;
+}
+.dml-count-badge[data-state="lockdown"] {
+  background: #ef4444;
 }
 .dml-dot[data-state="connected"] {
   background: #10b981;
-  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22);
 }
 .dml-dot[data-state="ready"] {
   background: #0ea5e9;
-  box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.22);
 }
 .dml-dot[data-state="offline"] {
   background: #f59e0b;
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22);
 }
 .dml-dot[data-state="lockdown"] {
   background: #ef4444;
-  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.26);
+}
+body[data-ds-dark-theme] .dml-dot {
+  border-color: var(--dsw-alias-bg-base, #171a21);
+}
+body[data-ds-dark-theme] .dml-count-badge {
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, #171a21);
+}
+@media (prefers-color-scheme: dark) {
+  .dml-dot {
+    border-color: var(--dsw-alias-bg-base, #171a21);
+  }
+  .dml-count-badge {
+    box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, #171a21);
+  }
 }
 .dml-backdrop {
   position: fixed;
@@ -658,12 +698,12 @@ body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
       document.getElementById(STYLE_ID)?.remove();
     }
 
-    function createLinkIcon(h) {
+    function createLinkIcon(h, size = 16) {
       return h(
         "svg",
         {
-          width: 14,
-          height: 14,
+          width: size,
+          height: size,
           viewBox: "0 0 24 24",
           fill: "none",
           stroke: "currentColor",
@@ -675,6 +715,80 @@ body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
         h("path", { d: "M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 1 0-7.07-7.07L11 4.93" }),
         h("path", { d: "M14 11a5 5 0 0 0-7.07 0l-2.12 2.12a5 5 0 0 0 7.07 7.07L13 19.07" })
       );
+    }
+
+    function findSidebarFootArea(anchorEl, doc) {
+      const targetDoc = anchorEl?.ownerDocument || doc || (typeof document !== "undefined" ? document : null);
+      let cur = anchorEl?.parentElement || null;
+      for (let i = 0; i < 6 && cur; i += 1) {
+        if (cur.querySelector?.('[data-slot="sidebar.settings"]')) {
+          return cur;
+        }
+        const next = cur.nextElementSibling;
+        if (
+          next &&
+          next.querySelector?.('button[aria-haspopup="menu"], button[aria-haspopup="dialog"], [data-slot="settings.launcher"]')
+        ) {
+          return cur.parentElement || cur;
+        }
+        cur = cur.parentElement;
+      }
+      const settingsSlot = targetDoc?.querySelector?.('[data-slot="sidebar.settings"]');
+      return settingsSlot?.parentElement?.parentElement || settingsSlot?.parentElement || settingsSlot || null;
+    }
+
+    function findAccountTriggerRow(anchorEl, doc) {
+      const targetDoc = anchorEl?.ownerDocument || doc || (typeof document !== "undefined" ? document : null);
+      if (!targetDoc || typeof targetDoc.querySelector !== "function") return null;
+
+      let settingsArea = null;
+      let cur = anchorEl?.parentElement || null;
+      for (let i = 0; i < 6 && cur; i += 1) {
+        const slot = cur.querySelector?.('[data-slot="sidebar.settings"]');
+        if (slot) {
+          settingsArea = slot;
+          break;
+        }
+        const next = cur.nextElementSibling;
+        if (
+          next &&
+          next.querySelector?.('button[aria-haspopup="menu"], button[aria-haspopup="dialog"], [data-slot="settings.launcher"]')
+        ) {
+          settingsArea = next;
+          break;
+        }
+        cur = cur.parentElement;
+      }
+      if (!settingsArea) {
+        settingsArea = targetDoc.querySelector('[data-slot="sidebar.settings"]');
+      }
+      if (!settingsArea) return null;
+
+      const isFlexVisibleRow = (el) => {
+        if (!el || el.hidden) return false;
+        const st = targetDoc.defaultView?.getComputedStyle?.(el);
+        if (!st) return true;
+        return (st.display === "flex" || st.display === "inline-flex") && st.height !== "0px";
+      };
+
+      const launcher = settingsArea.querySelector?.('[data-slot="settings.launcher"]');
+      if (launcher?.parentElement && launcher.parentElement !== settingsArea && isFlexVisibleRow(launcher.parentElement)) {
+        return launcher.parentElement;
+      }
+
+      const triggerBtn = settingsArea.querySelector?.(
+        'button[aria-haspopup="menu"], button[aria-haspopup="dialog"], button'
+      );
+      if (!triggerBtn) return null;
+      let bestRow = null;
+      let node = triggerBtn.parentElement;
+      while (node && node !== settingsArea) {
+        if (!node.hasAttribute?.("data-slot") && isFlexVisibleRow(node)) {
+          bestRow = node;
+        }
+        node = node.parentElement;
+      }
+      return bestRow;
     }
 
     function resolvePluginUrl(apiPath) {
@@ -1318,8 +1432,27 @@ body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
           const [relayCmdCopied, setRelayCmdCopied] = React.useState(false);
           const [recheckBusy, setRecheckBusy] = React.useState(false);
           const [statusError, setStatusError] = React.useState("");
+          const [accountRowTarget, setAccountRowTarget] = React.useState(null);
+          const anchorRef = React.useRef(null);
           const statusSeqRef = React.useRef(0);
           const copyTimersRef = React.useRef(new Map());
+
+          React.useEffect(() => {
+            if (!wide || !createPortal || typeof document === "undefined") {
+              setAccountRowTarget(null);
+              return undefined;
+            }
+            const syncTarget = () => {
+              const found = findAccountTriggerRow(anchorRef.current, document);
+              setAccountRowTarget((prev) => (prev === found ? prev : found));
+            };
+            syncTarget();
+            const obsRoot = findSidebarFootArea(anchorRef.current, document);
+            if (!obsRoot || typeof MutationObserver === "undefined") return undefined;
+            const observer = new MutationObserver(() => syncTarget());
+            observer.observe(obsRoot, { childList: true, subtree: true });
+            return () => observer.disconnect();
+          }, [wide]);
 
           const loadPeers = React.useCallback(async () => {
             try {
@@ -1537,36 +1670,67 @@ body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
             status?.directIpv4 ? `IPv4 ${status.directIpv4}` : null,
             status?.directIpv6 ? `IPv6 ${status.directIpv6}` : null
           ].filter(Boolean);
-          const label = !isOnline
-            ? "Muscle Link"
-            : isLocked
-              ? "Muscle Link · 已熔断"
-              : connectedSessions > 0
-                ? `Muscle Link · ${connectedSessions}`
-                : "Muscle Link";
+          const primaryRouteLabel =
+            activeSessions.length > 0 && activeSessions[0]?.route
+              ? routeMeta(activeSessions[0].route).label
+              : "";
           const tooltip = !isOnline
-            ? "BSLab Muscle Link (守护进程离线)"
+            ? "BSLab Muscle Link · 守护进程离线"
             : isLocked
-              ? "BSLab Muscle Link (已熔断锁定)"
-              : `BSLab Muscle Link (已连接 ${connectedSessions} 台)`;
+              ? "BSLab Muscle Link · 已全员熔断锁定"
+              : connectedSessions > 0
+                ? `BSLab Muscle Link · 已连接 ${connectedSessions} 台${primaryRouteLabel ? `（${primaryRouteLabel}）` : ""}`
+                : "BSLab Muscle Link · 守护进程就绪（等待手机连接）";
           const displayError = errorText || statusError;
+          const useAccountRowPortal = Boolean(
+            wide && createPortal && accountRowTarget && accountRowTarget.isConnected !== false
+          );
+          const microBadgeText = isLocked
+            ? "!"
+            : connectedSessions > 0
+              ? connectedSessions > 9
+                ? "9+"
+                : String(connectedSessions)
+              : "";
 
           const buttonEl = h(
             "button",
             {
+              ref: useAccountRowPortal ? undefined : anchorRef,
               type: "button",
               className: "dml-trigger",
               "data-compact": wide ? "0" : "1",
+              "data-inline": useAccountRowPortal ? "1" : "0",
+              "aria-label": tooltip,
               "aria-expanded": open ? "true" : "false",
               title: tooltip,
               onClick: () => setOpen((v) => !v)
             },
+            createLinkIcon(h, 16),
             h("span", { className: "dml-dot", "data-state": dotState, "aria-hidden": "true" }),
-            createLinkIcon(h),
-            wide ? h("span", null, label) : null
+            microBadgeText
+              ? h(
+                  "span",
+                  {
+                    className: "dml-count-badge",
+                    "data-state": isLocked ? "lockdown" : "connected",
+                    "aria-hidden": "true"
+                  },
+                  microBadgeText
+                )
+              : null
           );
 
-          if (!open) return buttonEl;
+          const triggerNode = useAccountRowPortal
+            ? h(
+                React.Fragment,
+                null,
+                h("span", { ref: anchorRef, className: "dml-slot-anchor", "aria-hidden": "true" }),
+                createPortal(buttonEl, accountRowTarget)
+              )
+            : buttonEl;
+
+          if (!open) return triggerNode;
 
           const osGuide = onboardingCommandForOs(selectedOs);
           const osTabs = ["macos", "windows", "linux"].map((key) => onboardingCommandForOs(key));
@@ -2105,7 +2269,7 @@ body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
             createPortal && typeof document !== "undefined" && document.body
               ? createPortal(modalEl, document.body)
               : modalEl;
-          return h(React.Fragment, null, buttonEl, renderedModal);
+          return h(React.Fragment, null, triggerNode, renderedModal);
         }
 
         const slots = ctx?.slots;
@@ -2156,6 +2320,7 @@ body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
     exports.RELEASE_DOWNLOAD_URL = RELEASE_DOWNLOAD_URL;
     exports.detectHostOs = detectHostOs;
     exports.onboardingCommandForOs = onboardingCommandForOs;
+    exports.findAccountTriggerRow = findAccountTriggerRow;
     return module.exports;
   }
 });
