@@ -257,12 +257,95 @@ export function createAttentionTracker({ now = () => Date.now(), onChange = null
     return changed;
   }
 
-  function observeStreamFrame(endpoint, frame) {
+  function observeStreamFrame(endpoint, frame, contextSessionId = null) {
     if (!frame || typeof frame !== "object") return;
     if (endpoint === "$events") {
+      // DSH 0.4.0 RemoteEventDownlinkFrame protocol:
+      // { type: "waterfall", event: "approval/request"|"user-questions/request", eventId, agentId, request }
+      // { type: "cancel", eventId }
+      // { type: "emit", event: "api-session/status"|"api-session/error"|"api-session/removed", args: [...] }
+      if (frame.type === "ready") return;
+      if (frame.type === "cancel") {
+        const cancelId = frame.eventId ?? frame.requestId ?? frame.id ?? null;
+        if (cancelId) observeEventResult({ requestId: cancelId });
+        return;
+      }
+      if (frame.type === "waterfall") {
+        const evName = String(frame.event || "");
+        const req = frame.request && typeof frame.request === "object" ? frame.request : {};
+        const sid = frame.agentId ?? frame.sessionId ?? req.sessionId ?? req.agentId ?? contextSessionId;
+        const rid = frame.eventId ?? frame.requestId ?? frame.id ?? req.requestId ?? req.id ?? null;
+        recordEvent({
+          type: evName,
+          sessionId: sid,
+          requestId: rid,
+          workspaceId: frame.workspaceId ?? req.workspaceId ?? null,
+          title: frame.title ?? req.title ?? req.toolName ?? req.question ?? "",
+          summary: frame.summary ?? req.summary ?? req.reason ?? req.command ?? ""
+        });
+        return;
+      }
+      if (frame.type === "emit") {
+        const evName = String(frame.event || "").toLowerCase();
+        const evArgs = Array.isArray(frame.args) ? frame.args : [];
+        const firstArg = evArgs[0];
+        const secondArg = evArgs[1];
+        const sid =
+          (typeof firstArg === "string" ? firstArg : firstArg?.sessionId ?? firstArg?.agentId ?? firstArg?.id) ??
+          frame.agentId ??
+          frame.sessionId ??
+          contextSessionId;
+        if (evName === "api-session/removed" && sid) {
+          let changed = runningSessions.delete(String(sid));
+          if (deleteMatching("waiting_approval", { sessionId: sid })) changed = true;
+          if (deleteMatching("waiting_question", { sessionId: sid })) changed = true;
+          if (changed) emitChange();
+          return;
+        }
+        if (evName === "api-session/error" && sid) {
+          const errMsg =
+            typeof secondArg === "string"
+              ? secondArg
+              : secondArg?.message ?? firstArg?.error?.message ?? firstArg?.message ?? "";
+          recordEvent({ type: "turn_failed", sessionId: sid, summary: errMsg });
+          return;
+        }
+        if (evName === "api-session/status" && sid) {
+          const rawStatus =
+            typeof secondArg === "string"
+              ? secondArg
+              : secondArg?.status ?? secondArg?.state ?? firstArg?.status ?? firstArg?.state ?? "";
+          const st = String(rawStatus).toLowerCase();
+          if (st === "running" || st === "streaming" || st === "in_progress" || st === "busy") {
+            recordEvent({ type: "session_running", sessionId: sid });
+          } else if (st === "failed" || st === "error") {
+            recordEvent({
+              type: "turn_failed",
+              sessionId: sid,
+              summary: secondArg?.error ?? secondArg?.message ?? ""
+            });
+          } else if ((st === "idle" || st === "completed" || st === "done") && runningSessions.has(String(sid))) {
+            recordEvent({ type: "turn_completed", sessionId: sid });
+          }
+          return;
+        }
+        if (evName) {
+          recordEvent({
+            type: evName,
+            sessionId: sid,
+            requestId: frame.eventId ?? frame.requestId ?? secondArg?.requestId ?? null,
+            workspaceId: frame.workspaceId ?? firstArg?.workspaceId ?? null,
+            title: frame.title ?? firstArg?.title ?? "",
+            summary: frame.summary ?? firstArg?.summary ?? ""
+          });
+        }
+        return;
+      }
+
+      // Legacy flat event frame fallback
       recordEvent({
-        type: frame.type ?? frame.event ?? frame.kind,
-        sessionId: frame.sessionId ?? frame.data?.sessionId,
+        type: frame.event ?? frame.type ?? frame.kind,
+        sessionId: frame.sessionId ?? frame.agentId ?? frame.data?.sessionId ?? contextSessionId,
         requestId: frame.requestId ?? frame.eventId ?? frame.id ?? frame.data?.requestId,
         workspaceId: frame.workspaceId ?? frame.data?.workspaceId,
         title: frame.title ?? frame.data?.title,
@@ -271,7 +354,43 @@ export function createAttentionTracker({ now = () => Date.now(), onChange = null
       return;
     }
     if (endpoint === "session/follow") {
-      const sessionId = frame.sessionId ?? frame.session?.id ?? frame.data?.sessionId;
+      // DSH 0.4.0 SessionFollowFrame: { type: "event", event: { type: "turn/start"|"turn/end", data } }
+      if (frame.type === "event" && frame.event && typeof frame.event === "object") {
+        const sid =
+          frame.sessionId ??
+          frame.event.sessionId ??
+          frame.event.data?.sessionId ??
+          contextSessionId;
+        const evType = String(frame.event.type || "").toLowerCase();
+        if (!sid || !evType) return;
+        if (evType === "turn/start" || evType === "turn_start") {
+          recordEvent({ type: "session_running", sessionId: sid, workspaceId: frame.workspaceId, title: frame.title });
+          return;
+        }
+        if (evType === "turn/end" || evType === "turn_end") {
+          const endReason = String(frame.event.data?.reason ?? frame.event.data?.status ?? "").toLowerCase();
+          if (endReason === "error" || endReason === "failed") {
+            recordEvent({
+              type: "turn_failed",
+              sessionId: sid,
+              workspaceId: frame.workspaceId,
+              title: frame.title,
+              summary: frame.event.data?.error ?? frame.event.data?.message ?? ""
+            });
+          } else if (runningSessions.has(String(sid))) {
+            recordEvent({
+              type: "turn_completed",
+              sessionId: sid,
+              workspaceId: frame.workspaceId,
+              title: frame.title,
+              summary: frame.event.data?.summary ?? ""
+            });
+          }
+          return;
+        }
+      }
+
+      const sessionId = frame.sessionId ?? frame.session?.id ?? frame.data?.sessionId ?? contextSessionId;
       const status = String(frame.status ?? frame.turnStatus ?? frame.state ?? "").toLowerCase();
       if (!sessionId || !status) return;
       if (status === "running" || status === "streaming" || status === "in_progress") {
@@ -396,7 +515,17 @@ export function createAttentionTracker({ now = () => Date.now(), onChange = null
           continue;
         }
         try {
-          const stream = await gatewayAdapter.openStream("$events", {}, controller.signal);
+          // Use interactions: "none" so background attention watching never claims
+          // ownership of approval/user-question waterfalls or blocks settlement.
+          const observerPeer =
+            typeof gatewayAdapter.getObserverPeer === "function" ? gatewayAdapter.getObserverPeer() : null;
+          if (observerPeer && observerPeer.interactions && observerPeer.interactions !== "none") {
+            // Connection rejected non-answering peer; do not open an answering $events stream in background.
+            return;
+          }
+          const stream = await gatewayAdapter.openStream("$events", {}, controller.signal, undefined, {
+            interactions: "none"
+          });
           backoffMs = baseBackoffMs;
           for await (const _frame of stream) {
             if (controller.signal.aborted) break;

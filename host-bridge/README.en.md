@@ -34,12 +34,14 @@ The default `--direct-scope lan-only` posture keeps zero public IPv6 ports persi
   launchctl print gui/$(id -u)/com.bslab.dsh-hostd
   ```
 - **Windows / Linux**: Use `deploy/friend-kit/install-windows.ps1` or `deploy/friend-kit/install-linux.sh` to register the Scheduled Task or `systemd --user` service and link this plugin automatically.
+- **Managed Auto-Start with DSH Desktop (Optional)**: Set `autoStartHostd: true` under the `muscle-link` entry in `cordis.patch.yml` (with optional `hostdBinaryPath`, `hostdRelayUrl`, `hostdDirectScope`, `hostdAllowRoots`, `hostdDeviceName`, `hostdRescueTerminalEnabled`, `hostdStopOnDispose`). If an external `dsh-hostd` is already running, the launcher reuses it without spawning a duplicate or killing it on exit.
 
 Rescue terminal access is disabled by default; set `HOSTD_RESCUE_TERMINAL_ENABLED=true` (or pass `--rescue-terminal-enabled`) only if required. Restrict direct file transfer roots with one or more `--allow-root <path>` flags.
 
 ## Modules
 
 - `ipc-client.mjs`: NDJSON IPC client for `dsh-hostd` (Unix Socket `~/.dsh/muscle-link/hostd.sock` on macOS/Linux; loopback authenticated `ipc-endpoint.json` on Windows) with 8 MiB line cap, exponential reconnect, surrogate sanitization, and stream cleanup.
+- `hostd-launcher.mjs`: Optional managed lifecycle launcher that starts `dsh-hostd` alongside DSH Desktop (`windowsHide: true` on Windows), reuses an already-running external daemon if present, restarts on unexpected exit with backoff, and stops cleanly on dispose.
 - `gateway-adapter.mjs`: Adapts DSH `typertGateway` with wire-stream compatibility fallbacks, atomic workspace-pin persistence, local directory picker fallback, and prototype-pollution guards.
 - `attention-tracker.mjs`: Cross-host attention digest state machine with automatic full resync on reconnect.
 - `phone-push-server.mjs`: Keeps `~/.dsh/phone-bridge.sock` compatible while sending encrypted `PhonePush (0x0C)` / `PhoneAck (0x0D)` frames directly via `dsh-hostd`.

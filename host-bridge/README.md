@@ -34,12 +34,14 @@
   launchctl print gui/$(id -u)/com.bslab.dsh-hostd
   ```
 - **Windows / Linux**：推荐直接使用 `deploy/friend-kit/` 中的 `install-windows.ps1` 或 `install-linux.sh`，自动注册登录自启计划任务或 `systemd --user` 服务并挂载桌面端插件。
+- **伴随 DSH 桌面端自动启停（可选）**：如不想额外维护系统服务/计划任务，可在 `cordis.patch.yml` 的 `muscle-link` 配置中开启 `autoStartHostd: true`（可按需配置 `hostdBinaryPath`、`hostdRelayUrl`、`hostdDirectScope`、`hostdAllowRoots`、`hostdDeviceName`、`hostdRescueTerminalEnabled`、`hostdStopOnDispose`）。若本机已有外部运行的 `dsh-hostd`，插件会自动探测并复用，不会重复拉起也不会在退出时误杀外部进程。
 
 如需启用应急终端，将 `HOSTD_RESCUE_TERMINAL_ENABLED` 设为 `true`（或传 `--rescue-terminal-enabled`）；默认保持关闭。如需限制二进制文件直传根目录，可传一个或多个 `--allow-root <路径>`。
 
 ## 组成模块
 
 - `ipc-client.mjs`：连接 `dsh-hostd`（macOS/Linux Unix Socket `~/.dsh/muscle-link/hostd.sock`，Windows 本机环回鉴权端点 `ipc-endpoint.json`）的 NDJSON 客户端，支持 8 MiB 行上限防护、退避重连、孤立代理项清洗与断线流级联清理。
+- `hostd-launcher.mjs`：可选的 `dsh-hostd` 随 DSH 桌面端托管启动器，优先探测并复用已运行的外部守护进程，未运行时按配置拉起（Windows 隐藏控制台窗口）、支持崩溃退避重启与插件卸载时优雅停止。
 - `gateway-adapter.mjs`：适配 DSH `typertGateway`，提供流兼容回退、工作区置顶原子持久化、本地目录选择回退与原型污染防护。
 - `attention-tracker.mjs`：跨主机待办状态机，断线重连后自动全量同步至 `dsh-hostd`。
 - `phone-push-server.mjs`：兼容 `~/.dsh/phone-bridge.sock`，将手机操控请求直接经 `dsh-hostd` 发送加密 `PhonePush (0x0C)` 帧并等待 `PhoneAck (0x0D)`。

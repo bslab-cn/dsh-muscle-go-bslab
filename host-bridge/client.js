@@ -29,6 +29,8 @@ window.__ModuleLoader__.load({
           label: "Windows",
           shell: "PowerShell",
           lanCommand: ".\\dsh-hostd.exe --direct-scope lan-only",
+          enrollCommand:
+            ".\\dsh-hostd.exe enroll --relay-url https://relay.example.com/mlnk --email you@example.com --password-stdin",
           relayCommand: ".\\dsh-hostd.exe --direct-scope lan-only --relay-url https://relay.example.com/mlnk",
           downloadLabel: "下载 Windows 版 dsh-hostd.exe"
         };
@@ -39,6 +41,8 @@ window.__ModuleLoader__.load({
           label: "Linux",
           shell: "Terminal",
           lanCommand: "./dsh-hostd --direct-scope lan-only",
+          enrollCommand:
+            "./dsh-hostd enroll --relay-url https://relay.example.com/mlnk --email you@example.com --password-stdin",
           relayCommand: "./dsh-hostd --direct-scope lan-only --relay-url https://relay.example.com/mlnk",
           downloadLabel: "下载 Linux 版 dsh-hostd"
         };
@@ -48,6 +52,8 @@ window.__ModuleLoader__.load({
         label: "macOS",
         shell: "Terminal",
         lanCommand: "./dsh-hostd --direct-scope lan-only",
+        enrollCommand:
+          "./dsh-hostd enroll --relay-url https://relay.example.com/mlnk --email you@example.com --password-stdin",
         relayCommand: "./dsh-hostd --direct-scope lan-only --relay-url https://relay.example.com/mlnk",
         downloadLabel: "下载 macOS 版 dsh-hostd"
       };
@@ -55,54 +61,192 @@ window.__ModuleLoader__.load({
 
     function buildUiCss() {
       return `
+.dml-slot-anchor {
+  display: none !important;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
 .dml-trigger {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle, rgba(128, 134, 148, 0.24));
-  background: var(--bg-subtle, rgba(128, 134, 148, 0.08));
-  color: var(--text-secondary, currentColor);
+  justify-content: center;
+  flex: 0 0 auto;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2, var(--border-subtle, rgba(128, 134, 148, 0.24)));
+  background: var(--dsw-alias-bg-layer-2, var(--bg-subtle, rgba(128, 134, 148, 0.08)));
+  color: var(--dsw-alias-label-secondary, var(--text-secondary, #4b5563));
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
-.dml-trigger:hover {
-  background: var(--bg-hover, rgba(128, 134, 148, 0.16));
-  border-color: var(--border-default, rgba(128, 134, 148, 0.38));
-  color: var(--text-primary, currentColor);
+.dml-trigger:hover,
+.dml-trigger[aria-expanded="true"] {
+  background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-state-hover, var(--bg-hover, rgba(128, 134, 148, 0.16))));
+  border-color: var(--dsw-alias-border-l1, var(--border-default, rgba(128, 134, 148, 0.38)));
+  color: var(--dsw-alias-label-primary, var(--text-primary, #111827));
 }
-.dml-trigger[data-compact="1"] {
-  width: 28px;
-  padding: 0;
-  justify-content: center;
+.dml-trigger[data-state="connected"] {
+  background: rgba(16, 185, 129, 0.11);
+  border-color: rgba(16, 185, 129, 0.34);
+  color: #047857;
+}
+.dml-trigger[data-state="connected"]:hover,
+.dml-trigger[data-state="connected"][aria-expanded="true"] {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.5);
+  color: #065f46;
+}
+.dml-trigger[data-state="lockdown"] {
+  background: rgba(239, 68, 68, 0.11);
+  border-color: rgba(239, 68, 68, 0.38);
+  color: #b91c1c;
+}
+.dml-trigger[data-state="lockdown"]:hover,
+.dml-trigger[data-state="lockdown"][aria-expanded="true"] {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #991b1b;
+}
+.dml-trigger[data-state="offline"] {
+  background: rgba(245, 158, 11, 0.09);
+  border-color: rgba(245, 158, 11, 0.32);
+  color: #b45309;
+}
+.dml-trigger[data-state="offline"]:hover,
+.dml-trigger[data-state="offline"][aria-expanded="true"] {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.48);
+  color: #92400e;
+}
+.dml-trigger[data-inline="1"] {
+  margin-inline-end: 2px;
+}
+.dml-phone-icon {
+  display: block;
+  flex: 0 0 auto;
 }
 .dml-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   flex: 0 0 auto;
+  pointer-events: none;
 }
 .dml-dot[data-state="connected"] {
   background: #10b981;
-  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
 }
 .dml-dot[data-state="ready"] {
   background: #0ea5e9;
-  box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.22);
+  box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.24);
 }
 .dml-dot[data-state="offline"] {
   background: #f59e0b;
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.24);
 }
 .dml-dot[data-state="lockdown"] {
   background: #ef4444;
-  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.26);
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.28);
+}
+.dml-count-badge {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  pointer-events: none;
+}
+.dml-trigger[data-compact="1"] {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  gap: 0;
+  border-radius: 12px;
+}
+.dml-trigger[data-compact="1"] .dml-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, var(--bg-surface, #ffffff));
+}
+.dml-trigger[data-compact="1"] .dml-count-badge {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 999px;
+  font-size: 9px;
+  line-height: 13px;
+  text-align: center;
+  color: #ffffff;
+  background: #10b981;
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, var(--bg-surface, #ffffff));
+}
+.dml-trigger[data-compact="1"] .dml-count-badge[data-state="lockdown"] {
+  background: #ef4444;
+}
+body[data-ds-dark-theme] .dml-trigger[data-state="connected"] {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.36);
+  color: #34d399;
+}
+body[data-ds-dark-theme] .dml-trigger[data-state="connected"]:hover,
+body[data-ds-dark-theme] .dml-trigger[data-state="connected"][aria-expanded="true"] {
+  background: rgba(16, 185, 129, 0.24);
+  color: #6ee7b7;
+}
+body[data-ds-dark-theme] .dml-trigger[data-state="lockdown"] {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(248, 113, 113, 0.42);
+  color: #fca5a5;
+}
+body[data-ds-dark-theme] .dml-trigger[data-state="offline"] {
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(251, 191, 36, 0.36);
+  color: #fcd34d;
+}
+body[data-ds-dark-theme] .dml-trigger[data-compact="1"] .dml-dot,
+body[data-ds-dark-theme] .dml-trigger[data-compact="1"] .dml-count-badge {
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, #171a21);
+}
+@media (prefers-color-scheme: dark) {
+  .dml-trigger[data-state="connected"] {
+    background: rgba(16, 185, 129, 0.16);
+    border-color: rgba(52, 211, 153, 0.36);
+    color: #34d399;
+  }
+  .dml-trigger[data-state="connected"]:hover,
+  .dml-trigger[data-state="connected"][aria-expanded="true"] {
+    background: rgba(16, 185, 129, 0.24);
+    color: #6ee7b7;
+  }
+  .dml-trigger[data-state="lockdown"] {
+    background: rgba(239, 68, 68, 0.16);
+    border-color: rgba(248, 113, 113, 0.42);
+    color: #fca5a5;
+  }
+  .dml-trigger[data-state="offline"] {
+    background: rgba(245, 158, 11, 0.15);
+    border-color: rgba(251, 191, 36, 0.36);
+    color: #fcd34d;
+  }
+  .dml-trigger[data-compact="1"] .dml-dot,
+  .dml-trigger[data-compact="1"] .dml-count-badge {
+    box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, #171a21);
+  }
 }
 .dml-backdrop {
   position: fixed;
@@ -121,19 +265,24 @@ window.__ModuleLoader__.load({
   max-height: calc(100vh - 36px);
   overflow: auto;
   border-radius: 14px;
-  border: 1px solid var(--border-default, rgba(128, 134, 148, 0.28));
-  background: var(--bg-elevated, var(--bg-surface, #ffffff));
-  color: var(--text-primary, #111827);
+  border: 1px solid var(--dsw-alias-border-l1, var(--border-default, rgba(128, 134, 148, 0.28)));
+  background: var(--dsw-alias-bg-layer-1, var(--bg-elevated, var(--bg-surface, #ffffff)));
+  color: var(--dsw-alias-label-primary, var(--text-primary, #111827));
   box-shadow: 0 18px 48px rgba(15, 23, 42, 0.28);
   padding: 16px;
   font-size: 12.5px;
   line-height: 1.5;
 }
+body[data-ds-dark-theme] .dml-modal {
+  background: var(--dsw-alias-bg-layer-1, var(--bg-elevated, var(--bg-surface, #171a21)));
+  color: var(--dsw-alias-label-primary, var(--text-primary, #e5e7eb));
+  border-color: var(--dsw-alias-border-l1, var(--border-default, rgba(255, 255, 255, 0.12)));
+}
 @media (prefers-color-scheme: dark) {
   .dml-modal {
-    background: var(--bg-elevated, var(--bg-surface, #171a21));
-    color: var(--text-primary, #e5e7eb);
-    border-color: var(--border-default, rgba(255, 255, 255, 0.12));
+    background: var(--dsw-alias-bg-layer-1, var(--bg-elevated, var(--bg-surface, #171a21)));
+    color: var(--dsw-alias-label-primary, var(--text-primary, #e5e7eb));
+    border-color: var(--dsw-alias-border-l1, var(--border-default, rgba(255, 255, 255, 0.12)));
   }
 }
 .dml-header {
@@ -588,6 +737,20 @@ window.__ModuleLoader__.load({
   cursor: pointer;
   user-select: none;
 }
+body[data-ds-dark-theme] .dml-chip { color: #34d399; border-color: rgba(52, 211, 153, 0.28); }
+body[data-ds-dark-theme] .dml-chip-muted { color: #94a3b8; border-color: rgba(148, 163, 184, 0.28); }
+body[data-ds-dark-theme] .dml-lockdown-banner { color: #fca5a5; border-color: rgba(248, 113, 113, 0.42); background: rgba(239, 68, 68, 0.16); }
+body[data-ds-dark-theme] .dml-btn-danger { color: #f87171; border-color: rgba(248, 113, 113, 0.45); background: rgba(239, 68, 68, 0.16); }
+body[data-ds-dark-theme] .dml-btn-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.26); }
+body[data-ds-dark-theme] .dml-audit-warn { color: #f87171; }
+body[data-ds-dark-theme] .dml-onboard-hero { background: rgba(14, 165, 233, 0.12); border-color: rgba(56, 189, 248, 0.28); }
+body[data-ds-dark-theme] .dml-onboard-sub,
+body[data-ds-dark-theme] .dml-step-desc,
+body[data-ds-dark-theme] .dml-relay-details { color: #9ca3af; }
+body[data-ds-dark-theme] .dml-os-tab[data-active="1"] { background: rgba(255, 255, 255, 0.12); color: #f3f4f6; }
+body[data-ds-dark-theme] .dml-onboard-link { color: #38bdf8; border-color: rgba(56, 189, 248, 0.36); background: rgba(14, 165, 233, 0.14); }
+body[data-ds-dark-theme] .dml-cmd-box { background: rgba(0, 0, 0, 0.28); }
+body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
 @media (prefers-color-scheme: dark) {
   .dml-chip { color: #34d399; border-color: rgba(52, 211, 153, 0.28); }
   .dml-chip-muted { color: #94a3b8; border-color: rgba(148, 163, 184, 0.28); }
@@ -619,12 +782,57 @@ window.__ModuleLoader__.load({
       document.getElementById(STYLE_ID)?.remove();
     }
 
-    function createLinkIcon(h) {
+    /** Crisp 16x16 pixel-aligned smartphone + link signal glyph for 1x/2x DPI displays. */
+    function createMobileLinkGlyph(h, state = "ready", size = 16) {
+      const children = [
+        h("rect", {
+          x: "2.25",
+          y: "1.75",
+          width: "8.5",
+          height: "12.5",
+          rx: "2"
+        }),
+        h("line", { x1: "5.25", y1: "11.75", x2: "7.75", y2: "11.75" })
+      ];
+      if (state === "connected") {
+        children.push(
+          h("path", { d: "M12.5 5.4a2.9 2.9 0 0 1 0 3.6" }),
+          h("path", { d: "M14.3 3.7a5.1 5.1 0 0 1 0 7" })
+        );
+      } else if (state === "ready") {
+        children.push(h("path", { d: "M12.75 5.6a2.7 2.7 0 0 1 0 3.3", opacity: "0.75" }));
+      } else if (state === "offline") {
+        children.push(h("line", { x1: "1.75", y1: "14.25", x2: "14.25", y2: "1.75" }));
+      } else if (state === "lockdown") {
+        children.push(
+          h("line", { x1: "13.5", y1: "4.25", x2: "13.5", y2: "8.5" }),
+          h("circle", { cx: "13.5", cy: "11", r: "0.6", fill: "currentColor", stroke: "none" })
+        );
+      }
       return h(
         "svg",
         {
-          width: 14,
-          height: 14,
+          className: "dml-phone-icon",
+          width: size,
+          height: size,
+          viewBox: "0 0 16 16",
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 1.5,
+          strokeLinecap: "round",
+          strokeLinejoin: "round",
+          "aria-hidden": "true"
+        },
+        ...children
+      );
+    }
+
+    function createLinkIcon(h, size = 16) {
+      return h(
+        "svg",
+        {
+          width: size,
+          height: size,
           viewBox: "0 0 24 24",
           fill: "none",
           stroke: "currentColor",
@@ -638,8 +846,95 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function findSidebarFootArea(anchorEl, doc) {
+      const targetDoc = anchorEl?.ownerDocument || doc || (typeof document !== "undefined" ? document : null);
+      let cur = anchorEl?.parentElement || null;
+      for (let i = 0; i < 6 && cur; i += 1) {
+        if (cur.querySelector?.('[data-slot="sidebar.settings"]')) {
+          return cur;
+        }
+        const next = cur.nextElementSibling;
+        if (
+          next &&
+          next.querySelector?.('button[aria-haspopup="menu"], button[aria-haspopup="dialog"], [data-slot="settings.launcher"]')
+        ) {
+          return cur.parentElement || cur;
+        }
+        cur = cur.parentElement;
+      }
+      const settingsSlot = targetDoc?.querySelector?.('[data-slot="sidebar.settings"]');
+      return settingsSlot?.parentElement?.parentElement || settingsSlot?.parentElement || settingsSlot || null;
+    }
+
+    function findAccountTriggerRow(anchorEl, doc) {
+      const targetDoc = anchorEl?.ownerDocument || doc || (typeof document !== "undefined" ? document : null);
+      if (!targetDoc || typeof targetDoc.querySelector !== "function") return null;
+
+      let settingsArea = null;
+      let cur = anchorEl?.parentElement || null;
+      for (let i = 0; i < 6 && cur; i += 1) {
+        const slot = cur.querySelector?.('[data-slot="sidebar.settings"]');
+        if (slot) {
+          settingsArea = slot;
+          break;
+        }
+        const next = cur.nextElementSibling;
+        if (
+          next &&
+          next.querySelector?.('button[aria-haspopup="menu"], button[aria-haspopup="dialog"], [data-slot="settings.launcher"]')
+        ) {
+          settingsArea = next;
+          break;
+        }
+        cur = cur.parentElement;
+      }
+      if (!settingsArea) {
+        settingsArea = targetDoc.querySelector('[data-slot="sidebar.settings"]');
+      }
+      if (!settingsArea) return null;
+
+      const isFlexVisibleRow = (el) => {
+        if (!el || el.hidden) return false;
+        const st = targetDoc.defaultView?.getComputedStyle?.(el);
+        if (!st) return true;
+        return (st.display === "flex" || st.display === "inline-flex") && st.height !== "0px";
+      };
+
+      const launcher = settingsArea.querySelector?.('[data-slot="settings.launcher"]');
+      if (launcher?.parentElement && launcher.parentElement !== settingsArea && isFlexVisibleRow(launcher.parentElement)) {
+        return launcher.parentElement;
+      }
+
+      const triggerBtn = settingsArea.querySelector?.(
+        'button[aria-haspopup="menu"], button[aria-haspopup="dialog"], button'
+      );
+      if (!triggerBtn) return null;
+      let bestRow = null;
+      let node = triggerBtn.parentElement;
+      while (node && node !== settingsArea) {
+        if (!node.hasAttribute?.("data-slot") && isFlexVisibleRow(node)) {
+          bestRow = node;
+        }
+        node = node.parentElement;
+      }
+      return bestRow;
+    }
+
+    function resolvePluginUrl(apiPath) {
+      if (typeof document !== "undefined" && typeof document.baseURI === "string" && document.baseURI) {
+        try {
+          const base = new URL(document.baseURI);
+          if (base.protocol === "http:" || base.protocol === "https:") {
+            const rel = String(apiPath || "").replace(/^\/+/, "");
+            return new URL(rel, base).toString();
+          }
+        } catch {}
+      }
+      return apiPath;
+    }
+
     async function fetchJson(url, options = undefined) {
-      const resp = await fetch(url, {
+      const resp = await fetch(resolvePluginUrl(url), {
         credentials: "same-origin",
         cache: "no-store",
         ...(options || {})
@@ -650,6 +945,27 @@ window.__ModuleLoader__.load({
         throw new Error(typeof msg === "string" ? msg : String(msg));
       }
       return data;
+    }
+
+    function normalizePairingUri(rawUri) {
+      const uri = String(rawUri || "").trim();
+      if (!uri || !/^dshmuscle:\/\/pair\?/i.test(uri)) return uri;
+      try {
+        const qIdx = uri.indexOf("?");
+        const prefix = uri.slice(0, qIdx + 1);
+        const params = new URLSearchParams(uri.slice(qIdx + 1));
+        const server = params.get("server");
+        if (!server) return uri;
+        const parsed = new URL(server.trim());
+        const trimmedPath = parsed.pathname.replace(/\/+$/, "");
+        if (trimmedPath === "/mlnk" && !parsed.search && !parsed.hash) {
+          params.set("server", parsed.origin);
+          return `${prefix}${params.toString()}`;
+        }
+        return uri;
+      } catch {
+        return uri;
+      }
     }
 
     function dotStateFromStatus(status) {
@@ -1265,34 +1581,87 @@ window.__ModuleLoader__.load({
           const [cmdCopied, setCmdCopied] = React.useState(false);
           const [relayCmdCopied, setRelayCmdCopied] = React.useState(false);
           const [recheckBusy, setRecheckBusy] = React.useState(false);
+          const [statusError, setStatusError] = React.useState("");
+          const [accountRowTarget, setAccountRowTarget] = React.useState(null);
+          const anchorRef = React.useRef(null);
+          const statusSeqRef = React.useRef(0);
+          const copyTimersRef = React.useRef(new Map());
 
-          const loadStatus = React.useCallback(async () => {
-            try {
-              const data = await fetchJson("/plugins/muscle-link/status");
-              setStatus(data);
-              setErrorText("");
-            } catch (err) {
-              setStatus((prev) => ({ ...(prev || {}), ok: false, ipcConnected: false }));
-              if (openRef.current) setErrorText(String(err?.message || err));
+          React.useEffect(() => {
+            if (!wide || !createPortal || typeof document === "undefined") {
+              setAccountRowTarget(null);
+              return undefined;
             }
-          }, []);
+            const syncTarget = () => {
+              const found = findAccountTriggerRow(anchorRef.current, document);
+              setAccountRowTarget((prev) => (prev === found ? prev : found));
+            };
+            syncTarget();
+            const obsRoot = findSidebarFootArea(anchorRef.current, document);
+            if (!obsRoot || typeof MutationObserver === "undefined") return undefined;
+            const observer = new MutationObserver(() => syncTarget());
+            observer.observe(obsRoot, { childList: true, subtree: true });
+            return () => observer.disconnect();
+          }, [wide]);
 
           const loadPeers = React.useCallback(async () => {
             try {
               const data = await fetchJson("/plugins/muscle-link/peers");
-              setPeers(Array.isArray(data?.peers) ? data.peers : []);
+              if (Array.isArray(data?.peers)) {
+                setPeers(data.peers);
+              }
             } catch {
-              setPeers([]);
+              // Keep last known peers instead of wiping the list on transient errors.
             }
           }, []);
 
           const loadAudit = React.useCallback(async () => {
             try {
               const data = await fetchJson("/plugins/muscle-link/audit?limit=12");
-              setAuditEntries(Array.isArray(data?.entries) ? data.entries : []);
+              if (Array.isArray(data?.entries)) {
+                setAuditEntries(data.entries);
+              }
             } catch {
-              setAuditEntries([]);
+              // Keep last known audit entries on transient errors.
             }
+          }, []);
+
+          const loadStatus = React.useCallback(async () => {
+            const seq = ++statusSeqRef.current;
+            try {
+              const data = await fetchJson("/plugins/muscle-link/status");
+              if (seq !== statusSeqRef.current) return;
+              setStatus(data);
+              setStatusError("");
+              if (!data?.ipcConnected || data?.lockdown === true) {
+                setPairInfo(null);
+              }
+              if (openRef.current && data?.ipcConnected) {
+                void loadPeers();
+                void loadAudit();
+              }
+            } catch (err) {
+              if (seq !== statusSeqRef.current) return;
+              setStatus((prev) => ({
+                ...(prev || {}),
+                ok: false,
+                ipcConnected: false,
+                connectedSessions: 0,
+                activeSessions: [],
+                lockdown: false
+              }));
+              setPairInfo(null);
+              if (openRef.current) setStatusError(String(err?.message || err));
+            }
+          }, [loadPeers, loadAudit]);
+
+          React.useEffect(() => {
+            return () => {
+              for (const t of copyTimersRef.current.values()) {
+                clearTimeout(t);
+              }
+              copyTimersRef.current.clear();
+            };
           }, []);
 
           React.useEffect(() => {
@@ -1328,7 +1697,14 @@ window.__ModuleLoader__.load({
           }, [loadStatus]);
 
           React.useEffect(() => {
-            if (!open) return undefined;
+            if (!open) {
+              setPairInfo(null);
+              setConfirmRevokeId(null);
+              setConfirmLockdown(false);
+              setErrorText("");
+              setStatusError("");
+              return undefined;
+            }
             void loadStatus();
             void loadPeers();
             void loadAudit();
@@ -1351,7 +1727,7 @@ window.__ModuleLoader__.load({
             setErrorText("");
             try {
               const res = await fetchJson("/plugins/muscle-link/pair", { method: "POST" });
-              setPairInfo(res);
+              setPairInfo(res && typeof res === "object" ? { ...res, uri: normalizePairingUri(res.uri || "") } : res);
             } catch (err) {
               setErrorText(String(err?.message || err));
             } finally {
@@ -1359,19 +1735,25 @@ window.__ModuleLoader__.load({
             }
           };
 
-          const handleCopyText = async (text, setter) => {
+          const handleCopyText = async (text, setter, timerKey = "default") => {
             if (!text) return;
             try {
               await navigator.clipboard.writeText(text);
               setter(true);
-              setTimeout(() => setter(false), 1800);
+              const prevTimer = copyTimersRef.current.get(timerKey);
+              if (prevTimer) clearTimeout(prevTimer);
+              const nextTimer = setTimeout(() => {
+                copyTimersRef.current.delete(timerKey);
+                setter(false);
+              }, 1800);
+              copyTimersRef.current.set(timerKey, nextTimer);
             } catch {
               setErrorText("复制失败，请手动选中复制");
             }
           };
 
           const handleCopyUri = async () => {
-            await handleCopyText(pairInfo?.uri || "", setCopied);
+            await handleCopyText(pairInfo?.uri || "", setCopied, "uri");
           };
 
           const handleRecheck = async () => {
@@ -1388,11 +1770,14 @@ window.__ModuleLoader__.load({
             setRevokeBusyId(deviceId);
             setErrorText("");
             try {
-              await fetchJson("/plugins/muscle-link/revoke", {
+              const res = await fetchJson("/plugins/muscle-link/revoke", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ deviceId })
               });
+              if (res?.revoked !== true) {
+                setErrorText("解绑未生效：设备不存在或已被移除");
+              }
               setConfirmRevokeId(null);
               await Promise.all([loadStatus(), loadPeers(), loadAudit()]);
             } catch (err) {
@@ -1411,6 +1796,7 @@ window.__ModuleLoader__.load({
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ enabled: Boolean(enabled), reason })
               });
+              if (enabled) setPairInfo(null);
               setConfirmLockdown(false);
               await Promise.all([loadStatus(), loadPeers(), loadAudit()]);
             } catch (err) {
@@ -1421,45 +1807,81 @@ window.__ModuleLoader__.load({
           };
 
           const dotState = dotStateFromStatus(status);
-          const isLocked = status?.lockdown === true;
+          const isOnline = status?.ipcConnected === true;
+          const isLocked = isOnline && status?.lockdown === true;
           const directScope = status?.directScope || "lan-only";
           const quicPunchReady = status?.quicPunchEnabled !== false;
-          const connectedSessions = Number(status?.connectedSessions || 0);
-          const activeStreams = Number(status?.activeStreams || 0);
-          const activeSessions = Array.isArray(status?.activeSessions) ? status.activeSessions : [];
+          const connectedSessions = isOnline ? Number(status?.connectedSessions || 0) : 0;
+          const activeStreams = isOnline ? Number(status?.activeStreams || 0) : 0;
+          const activeSessions = isOnline && Array.isArray(status?.activeSessions) ? status.activeSessions : [];
           const fingerprint = status?.host?.fingerprint || "—";
           const relays = Array.isArray(status?.relays) ? status.relays : [];
           const directList = [
             status?.directIpv4 ? `IPv4 ${status.directIpv4}` : null,
             status?.directIpv6 ? `IPv6 ${status.directIpv6}` : null
           ].filter(Boolean);
-          const label = isLocked
-            ? "Muscle Link · 已熔断"
-            : connectedSessions > 0
-              ? `Muscle Link · ${connectedSessions}`
-              : "Muscle Link";
-          const tooltip = !status?.ipcConnected
-            ? "BSLab Muscle Link (守护进程离线)"
+          const primaryRouteLabel =
+            activeSessions.length > 0 && activeSessions[0]?.route
+              ? routeMeta(activeSessions[0].route).label
+              : "";
+          const tooltip = !isOnline
+            ? "BSLab Muscle Link · 守护进程离线"
             : isLocked
-              ? "BSLab Muscle Link (已熔断锁定)"
-              : `BSLab Muscle Link (已连接 ${connectedSessions} 台)`;
+              ? "BSLab Muscle Link · 已全员熔断锁定"
+              : connectedSessions > 0
+                ? `BSLab Muscle Link · 已连接 ${connectedSessions} 台${primaryRouteLabel ? `（${primaryRouteLabel}）` : ""}`
+                : "BSLab Muscle Link · 守护进程就绪（等待手机连接）";
+          const displayError = errorText || statusError;
+          const useAccountRowPortal = Boolean(
+            wide && createPortal && accountRowTarget && accountRowTarget.isConnected !== false
+          );
+          const microBadgeText = isLocked
+            ? "!"
+            : connectedSessions > 0
+              ? connectedSessions > 9
+                ? "9+"
+                : String(connectedSessions)
+              : "";
 
           const buttonEl = h(
             "button",
             {
+              ref: useAccountRowPortal ? undefined : anchorRef,
               type: "button",
               className: "dml-trigger",
+              "data-state": dotState,
               "data-compact": wide ? "0" : "1",
+              "data-inline": useAccountRowPortal ? "1" : "0",
+              "aria-label": tooltip,
               "aria-expanded": open ? "true" : "false",
               title: tooltip,
               onClick: () => setOpen((v) => !v)
             },
             h("span", { className: "dml-dot", "data-state": dotState, "aria-hidden": "true" }),
-            createLinkIcon(h),
-            wide ? h("span", null, label) : null
+            createMobileLinkGlyph(h, dotState, 16),
+            microBadgeText
+              ? h(
+                  "span",
+                  {
+                    className: "dml-count-badge",
+                    "data-state": isLocked ? "lockdown" : "connected",
+                    "aria-hidden": "true"
+                  },
+                  microBadgeText
+                )
+              : null
           );
 
-          if (!open) return buttonEl;
+          const triggerNode = useAccountRowPortal
+            ? h(
+                React.Fragment,
+                null,
+                h("span", { ref: anchorRef, className: "dml-slot-anchor", "aria-hidden": "true" }),
+                createPortal(buttonEl, accountRowTarget)
+              )
+            : buttonEl;
+
+          if (!open) return triggerNode;
 
           const osGuide = onboardingCommandForOs(selectedOs);
           const osTabs = ["macos", "windows", "linux"].map((key) => onboardingCommandForOs(key));
@@ -1547,7 +1969,7 @@ window.__ModuleLoader__.load({
                     {
                       type: "button",
                       className: "dml-mini-btn",
-                      onClick: () => void handleCopyText(osGuide.lanCommand, setCmdCopied)
+                      onClick: () => void handleCopyText(osGuide.lanCommand, setCmdCopied, "lan")
                     },
                     cmdCopied ? "已复制" : "复制命令"
                   )
@@ -1558,6 +1980,16 @@ window.__ModuleLoader__.load({
                   h("summary", null, "需要跨外网远程连接？展开查看自建中转参数"),
                   h(
                     "div",
+                    { className: "dml-step-desc", style: { marginTop: "6px" } },
+                    "首次使用自建中转需先执行 enroll 注册主机身份（替换中转地址与邮箱），再带 --relay-url 启动："
+                  ),
+                  h(
+                    "div",
+                    { className: "dml-cmd-box" },
+                    h("code", { className: "dml-cmd-text" }, osGuide.enrollCommand)
+                  ),
+                  h(
+                    "div",
                     { className: "dml-cmd-box" },
                     h("code", { className: "dml-cmd-text" }, osGuide.relayCommand),
                     h(
@@ -1565,7 +1997,7 @@ window.__ModuleLoader__.load({
                       {
                         type: "button",
                         className: "dml-mini-btn",
-                        onClick: () => void handleCopyText(osGuide.relayCommand, setRelayCmdCopied)
+                        onClick: () => void handleCopyText(osGuide.relayCommand, setRelayCmdCopied, "relay")
                       },
                       relayCmdCopied ? "已复制" : "复制"
                     )
@@ -1611,7 +2043,7 @@ window.__ModuleLoader__.load({
               role: "dialog",
               "aria-modal": "true",
               "aria-label": "BSLab Muscle Link 状态",
-              onClick: (e) => {
+              onMouseDown: (e) => {
                 if (e.target === e.currentTarget) setOpen(false);
               }
             },
@@ -1651,7 +2083,7 @@ window.__ModuleLoader__.load({
                 )
               ),
               !status?.ipcConnected
-                ? h(React.Fragment, null, onboardingBodyEl, errorText ? h("div", { className: "dml-err" }, errorText) : null)
+                ? h(React.Fragment, null, onboardingBodyEl, displayError ? h("div", { className: "dml-err" }, displayError) : null)
                 : h(
                     React.Fragment,
                     null,
@@ -1924,7 +2356,7 @@ window.__ModuleLoader__.load({
                   {
                     type: "button",
                     className: "dml-btn dml-btn-primary",
-                    disabled: pairBusy || !status?.ipcConnected,
+                    disabled: pairBusy || !status?.ipcConnected || isLocked,
                     onClick: handleCreatePair
                   },
                   pairBusy ? "生成中…" : "生成配对码"
@@ -1944,29 +2376,42 @@ window.__ModuleLoader__.load({
                 )
               ),
               pairInfo?.uri
-                ? h(
-                    "div",
-                    { className: "dml-pair-box" },
-                    h("div", { className: "dml-stat-label" }, "配对二维码"),
-                    h("div", { className: "dml-qr-card" }, createQrReactElement(h, pairInfo.uri, 188)),
-                    h("div", { className: "dml-stat-label" }, "配对 URI"),
-                    h("div", { className: "dml-mono" }, pairInfo.uri),
-                    h(
+                ? (() => {
+                    const qrEl = createQrReactElement(h, pairInfo.uri, 188);
+                    return h(
                       "div",
-                      { className: "dml-actions" },
+                      { className: "dml-pair-box" },
+                      qrEl
+                        ? h(
+                            React.Fragment,
+                            null,
+                            h("div", { className: "dml-stat-label" }, "配对二维码"),
+                            h("div", { className: "dml-qr-card" }, qrEl)
+                          )
+                        : h(
+                            "div",
+                            { className: "dml-empty" },
+                            "配对 URI 超出二维码容量（>458 字节），请点击下方「复制」手动导入"
+                          ),
+                      h("div", { className: "dml-stat-label" }, "配对 URI"),
+                      h("div", { className: "dml-mono" }, pairInfo.uri),
                       h(
-                        "button",
-                        {
-                          type: "button",
-                          className: "dml-btn",
-                          onClick: handleCopyUri
-                        },
-                        copied ? "已复制" : "复制"
+                        "div",
+                        { className: "dml-actions" },
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            className: "dml-btn",
+                            onClick: handleCopyUri
+                          },
+                          copied ? "已复制" : "复制"
+                        )
                       )
-                    )
-                  )
+                    );
+                  })()
                 : null,
-              errorText ? h("div", { className: "dml-err" }, errorText) : null
+              displayError ? h("div", { className: "dml-err" }, displayError) : null
                     )
             )
           );
@@ -1975,7 +2420,7 @@ window.__ModuleLoader__.load({
             createPortal && typeof document !== "undefined" && document.body
               ? createPortal(modalEl, document.body)
               : modalEl;
-          return h(React.Fragment, null, buttonEl, renderedModal);
+          return h(React.Fragment, null, triggerNode, renderedModal);
         }
 
         const slots = ctx?.slots;
@@ -1985,7 +2430,7 @@ window.__ModuleLoader__.load({
               {
                 name: "sidebar.footer.action",
                 id: "dsh-muscle-link-status",
-                order: 0
+                order: 40
               },
               MuscleLinkFooterBadge
             );
@@ -2026,6 +2471,8 @@ window.__ModuleLoader__.load({
     exports.RELEASE_DOWNLOAD_URL = RELEASE_DOWNLOAD_URL;
     exports.detectHostOs = detectHostOs;
     exports.onboardingCommandForOs = onboardingCommandForOs;
+    exports.findAccountTriggerRow = findAccountTriggerRow;
+    exports.normalizePairingUri = normalizePairingUri;
     return module.exports;
   }
 });

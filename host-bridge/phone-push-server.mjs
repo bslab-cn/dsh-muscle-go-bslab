@@ -12,7 +12,7 @@ export function defaultPhoneSocketPath() {
 }
 
 function isWindowsNamedPipe(sockPath) {
-  return typeof sockPath === "string" && sockPath.startsWith("\\\\.\\pipe\\");
+  return typeof sockPath === "string" && /^(?:\\\\|\\\/|\/\/)[.?][\\/]pipe[\\/]/i.test(sockPath);
 }
 
 function readJson(req, limit = 8 * 1024 * 1024) {
