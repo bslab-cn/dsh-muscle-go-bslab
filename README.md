@@ -7,7 +7,7 @@
 
 <h1>DSH Muscle Go · BSLab</h1>
 
-**简体中文** · [English](README_EN.md) · [更新日志](CHANGELOG.md) · [BSLab 官网](https://bslab.cn)
+[English](./README.en.md) | 简体中文 · [更新日志](CHANGELOG.md) · [BSLab 官网](https://bslab.cn)
 
 <sub><em>原仓库 <code>dsh-muscle-go</code> 已统一更名为 <code>dsh-muscle-go-bslab</code>（BSLab 系列）；旧链接自动 301 跳转，底层包名 <code>com.bslab.dshmuscle</code> 不变，已装手机可直接覆盖升级。</em></sub>
 
