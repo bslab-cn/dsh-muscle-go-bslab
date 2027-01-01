@@ -818,6 +818,27 @@ body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
       return data;
     }
 
+    function normalizePairingUri(rawUri) {
+      const uri = String(rawUri || "").trim();
+      if (!uri || !/^dshmuscle:\/\/pair\?/i.test(uri)) return uri;
+      try {
+        const qIdx = uri.indexOf("?");
+        const prefix = uri.slice(0, qIdx + 1);
+        const params = new URLSearchParams(uri.slice(qIdx + 1));
+        const server = params.get("server");
+        if (!server) return uri;
+        const parsed = new URL(server.trim());
+        const trimmedPath = parsed.pathname.replace(/\/+$/, "");
+        if (trimmedPath === "/mlnk" && !parsed.search && !parsed.hash) {
+          params.set("server", parsed.origin);
+          return `${prefix}${params.toString()}`;
+        }
+        return uri;
+      } catch {
+        return uri;
+      }
+    }
+
     function dotStateFromStatus(status) {
       if (!status?.ipcConnected) return "offline";
       if (status?.lockdown === true) return "lockdown";
@@ -1577,7 +1598,7 @@ body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
             setErrorText("");
             try {
               const res = await fetchJson("/plugins/muscle-link/pair", { method: "POST" });
-              setPairInfo(res);
+              setPairInfo(res && typeof res === "object" ? { ...res, uri: normalizePairingUri(res.uri || "") } : res);
             } catch (err) {
               setErrorText(String(err?.message || err));
             } finally {
@@ -2321,6 +2342,7 @@ body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
     exports.detectHostOs = detectHostOs;
     exports.onboardingCommandForOs = onboardingCommandForOs;
     exports.findAccountTriggerRow = findAccountTriggerRow;
+    exports.normalizePairingUri = normalizePairingUri;
     return module.exports;
   }
 });

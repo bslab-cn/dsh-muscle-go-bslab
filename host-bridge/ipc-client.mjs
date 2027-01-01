@@ -79,6 +79,32 @@ function makeOfflineError(message = "dsh-hostd IPC socket is offline") {
   return Object.assign(new Error(message), { code: "DSH_BRIDGE_OFFLINE", retryable: true });
 }
 
+/**
+ * Strips the `/mlnk` subpath from the `server` query parameter of `dshmuscle://pair?...` URIs
+ * so Android clients whose `PairingUri.normalizeServerUrl` rejects non-empty paths can import
+ * the QR code; `dsh-core` automatically probes `/mlnk/health` on bare origins.
+ */
+export function normalizePairingUri(rawUri) {
+  const uri = String(rawUri || "").trim();
+  if (!uri || !/^dshmuscle:\/\/pair\?/i.test(uri)) return uri;
+  try {
+    const qIdx = uri.indexOf("?");
+    const prefix = uri.slice(0, qIdx + 1);
+    const params = new URLSearchParams(uri.slice(qIdx + 1));
+    const server = params.get("server");
+    if (!server) return uri;
+    const parsed = new URL(server.trim());
+    const trimmedPath = parsed.pathname.replace(/\/+$/, "");
+    if (trimmedPath === "/mlnk" && !parsed.search && !parsed.hash) {
+      params.set("server", parsed.origin);
+      return `${prefix}${params.toString()}`;
+    }
+    return uri;
+  } catch {
+    return uri;
+  }
+}
+
 export function createAsyncQueue(signal, maxBuffer = 512) {
   const buffer = [];
   const waiters = [];
@@ -687,7 +713,7 @@ export function createIpcClient({
     },
     async createPairing(timeoutMs = 10_000) {
       const resp = await sendRpc("pairing.create", "pairing.created", {}, timeoutMs);
-      return { ticket: resp.ticket ?? null, uri: String(resp.uri || "") };
+      return { ticket: resp.ticket ?? null, uri: normalizePairingUri(resp.uri || "") };
     },
     async listPeers(timeoutMs = 10_000) {
       const resp = await sendRpc("peers.list", "peers.result", {}, timeoutMs);
