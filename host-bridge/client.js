@@ -72,55 +72,78 @@ window.__ModuleLoader__.load({
   position: relative;
   display: inline-flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: center;
   flex: 0 0 auto;
   gap: 5px;
-  height: 32px;
-  min-width: 46px;
-  padding: 0 8px 0 5px;
-  border-radius: var(--dsw-radius-md, 9px);
-  border: 1px solid var(--dsw-alias-border-l2, var(--border-subtle, rgba(128, 134, 148, 0.22)));
+  height: 30px;
+  padding: 0 9px 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2, var(--border-subtle, rgba(128, 134, 148, 0.24)));
   background: var(--dsw-alias-bg-layer-2, var(--bg-subtle, rgba(128, 134, 148, 0.08)));
-  color: var(--dsw-alias-label-secondary, var(--text-secondary, currentColor));
-  font-size: 11px;
+  color: var(--dsw-alias-label-secondary, var(--text-secondary, #4b5563));
+  font-size: 12px;
   font-weight: 600;
   line-height: 1;
   cursor: pointer;
-  overflow: visible;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 .dml-trigger:hover,
 .dml-trigger[aria-expanded="true"] {
   background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-state-hover, var(--bg-hover, rgba(128, 134, 148, 0.16))));
-  border-color: var(--dsw-alias-border-l1, var(--border-default, rgba(128, 134, 148, 0.36)));
-  color: var(--dsw-alias-label-primary, var(--text-primary, currentColor));
+  border-color: var(--dsw-alias-border-l1, var(--border-default, rgba(128, 134, 148, 0.38)));
+  color: var(--dsw-alias-label-primary, var(--text-primary, #111827));
+}
+.dml-trigger[data-state="connected"] {
+  background: rgba(16, 185, 129, 0.11);
+  border-color: rgba(16, 185, 129, 0.34);
+  color: #047857;
+}
+.dml-trigger[data-state="connected"]:hover,
+.dml-trigger[data-state="connected"][aria-expanded="true"] {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.5);
+  color: #065f46;
+}
+.dml-trigger[data-state="lockdown"] {
+  background: rgba(239, 68, 68, 0.11);
+  border-color: rgba(239, 68, 68, 0.38);
+  color: #b91c1c;
+}
+.dml-trigger[data-state="lockdown"]:hover,
+.dml-trigger[data-state="lockdown"][aria-expanded="true"] {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #991b1b;
+}
+.dml-trigger[data-state="offline"] {
+  background: rgba(245, 158, 11, 0.09);
+  border-color: rgba(245, 158, 11, 0.32);
+  color: #b45309;
+}
+.dml-trigger[data-state="offline"]:hover,
+.dml-trigger[data-state="offline"][aria-expanded="true"] {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.48);
+  color: #92400e;
 }
 .dml-trigger[data-inline="1"] {
   margin-inline-end: 2px;
 }
-.dml-logo {
+.dml-phone-icon {
   display: block;
   flex: 0 0 auto;
-  border-radius: 6px;
-}
-.dml-status-corner {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  align-self: flex-end;
-  margin-bottom: 5px;
-  pointer-events: none;
 }
 .dml-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   flex: 0 0 auto;
   pointer-events: none;
 }
 .dml-dot[data-state="connected"] {
   background: #10b981;
-  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.24);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
 }
 .dml-dot[data-state="ready"] {
   background: #0ea5e9;
@@ -135,68 +158,94 @@ window.__ModuleLoader__.load({
   box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.28);
 }
 .dml-count-badge {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  color: #059669;
+  letter-spacing: -0.02em;
   pointer-events: none;
 }
-.dml-count-badge[data-state="lockdown"] {
-  color: #dc2626;
-}
 .dml-trigger[data-compact="1"] {
-  justify-content: center;
   width: 36px;
-  min-width: 36px;
   height: 36px;
   padding: 0;
   gap: 0;
   border-radius: 12px;
-  border-color: transparent;
-  background: transparent;
-}
-.dml-trigger[data-compact="1"]:hover,
-.dml-trigger[data-compact="1"][aria-expanded="true"] {
-  background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-state-hover, var(--bg-hover, rgba(128, 134, 148, 0.16))));
-}
-.dml-trigger[data-compact="1"] .dml-status-corner {
-  position: absolute;
-  right: 1px;
-  bottom: 1px;
-  margin-bottom: 0;
-  padding: 1px 3px;
-  border-radius: 999px;
-  background: var(--dsw-alias-bg-base, var(--bg-surface, #ffffff));
-  box-shadow: 0 0 0 1px rgba(128, 134, 148, 0.18);
-  gap: 2px;
 }
 .dml-trigger[data-compact="1"] .dml-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
   width: 6px;
   height: 6px;
-  box-shadow: none;
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, var(--bg-surface, #ffffff));
 }
 .dml-trigger[data-compact="1"] .dml-count-badge {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 999px;
   font-size: 9px;
+  line-height: 13px;
+  text-align: center;
+  color: #ffffff;
+  background: #10b981;
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, var(--bg-surface, #ffffff));
 }
-body[data-ds-dark-theme] .dml-count-badge {
+.dml-trigger[data-compact="1"] .dml-count-badge[data-state="lockdown"] {
+  background: #ef4444;
+}
+body[data-ds-dark-theme] .dml-trigger[data-state="connected"] {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.36);
   color: #34d399;
 }
-body[data-ds-dark-theme] .dml-count-badge[data-state="lockdown"] {
-  color: #f87171;
+body[data-ds-dark-theme] .dml-trigger[data-state="connected"]:hover,
+body[data-ds-dark-theme] .dml-trigger[data-state="connected"][aria-expanded="true"] {
+  background: rgba(16, 185, 129, 0.24);
+  color: #6ee7b7;
 }
-body[data-ds-dark-theme] .dml-trigger[data-compact="1"] .dml-status-corner {
-  background: var(--dsw-alias-bg-base, #171a21);
+body[data-ds-dark-theme] .dml-trigger[data-state="lockdown"] {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(248, 113, 113, 0.42);
+  color: #fca5a5;
+}
+body[data-ds-dark-theme] .dml-trigger[data-state="offline"] {
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(251, 191, 36, 0.36);
+  color: #fcd34d;
+}
+body[data-ds-dark-theme] .dml-trigger[data-compact="1"] .dml-dot,
+body[data-ds-dark-theme] .dml-trigger[data-compact="1"] .dml-count-badge {
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, #171a21);
 }
 @media (prefers-color-scheme: dark) {
-  .dml-count-badge {
+  .dml-trigger[data-state="connected"] {
+    background: rgba(16, 185, 129, 0.16);
+    border-color: rgba(52, 211, 153, 0.36);
     color: #34d399;
   }
-  .dml-count-badge[data-state="lockdown"] {
-    color: #f87171;
+  .dml-trigger[data-state="connected"]:hover,
+  .dml-trigger[data-state="connected"][aria-expanded="true"] {
+    background: rgba(16, 185, 129, 0.24);
+    color: #6ee7b7;
   }
-  .dml-trigger[data-compact="1"] .dml-status-corner {
-    background: var(--dsw-alias-bg-base, #171a21);
+  .dml-trigger[data-state="lockdown"] {
+    background: rgba(239, 68, 68, 0.16);
+    border-color: rgba(248, 113, 113, 0.42);
+    color: #fca5a5;
+  }
+  .dml-trigger[data-state="offline"] {
+    background: rgba(245, 158, 11, 0.15);
+    border-color: rgba(251, 191, 36, 0.36);
+    color: #fcd34d;
+  }
+  .dml-trigger[data-compact="1"] .dml-dot,
+  .dml-trigger[data-compact="1"] .dml-count-badge {
+    box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, #171a21);
   }
 }
 .dml-backdrop {
@@ -733,70 +782,48 @@ body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
       document.getElementById(STYLE_ID)?.remove();
     }
 
-    function createBrandLogo(h, size = 22) {
+    /** Crisp 16x16 pixel-aligned smartphone + link signal glyph for 1x/2x DPI displays. */
+    function createMobileLinkGlyph(h, state = "ready", size = 16) {
+      const children = [
+        h("rect", {
+          x: "2.25",
+          y: "1.75",
+          width: "8.5",
+          height: "12.5",
+          rx: "2"
+        }),
+        h("line", { x1: "5.25", y1: "11.75", x2: "7.75", y2: "11.75" })
+      ];
+      if (state === "connected") {
+        children.push(
+          h("path", { d: "M12.5 5.4a2.9 2.9 0 0 1 0 3.6" }),
+          h("path", { d: "M14.3 3.7a5.1 5.1 0 0 1 0 7" })
+        );
+      } else if (state === "ready") {
+        children.push(h("path", { d: "M12.75 5.6a2.7 2.7 0 0 1 0 3.3", opacity: "0.75" }));
+      } else if (state === "offline") {
+        children.push(h("line", { x1: "1.75", y1: "14.25", x2: "14.25", y2: "1.75" }));
+      } else if (state === "lockdown") {
+        children.push(
+          h("line", { x1: "13.5", y1: "4.25", x2: "13.5", y2: "8.5" }),
+          h("circle", { cx: "13.5", cy: "11", r: "0.6", fill: "currentColor", stroke: "none" })
+        );
+      }
       return h(
         "svg",
         {
-          className: "dml-logo",
+          className: "dml-phone-icon",
           width: size,
           height: size,
-          viewBox: "0 0 128 128",
+          viewBox: "0 0 16 16",
           fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 1.5,
+          strokeLinecap: "round",
+          strokeLinejoin: "round",
           "aria-hidden": "true"
         },
-        h(
-          "defs",
-          null,
-          h(
-            "linearGradient",
-            { id: "dml-logo-bg", x1: "0", y1: "0", x2: "128", y2: "128", gradientUnits: "userSpaceOnUse" },
-            h("stop", { offset: "0%", stopColor: "#0f172a" }),
-            h("stop", { offset: "100%", stopColor: "#0b2228" })
-          ),
-          h(
-            "linearGradient",
-            { id: "dml-logo-glow", x1: "28", y1: "28", x2: "100", y2: "100", gradientUnits: "userSpaceOnUse" },
-            h("stop", { offset: "0%", stopColor: "#34d399" }),
-            h("stop", { offset: "55%", stopColor: "#10b981" }),
-            h("stop", { offset: "100%", stopColor: "#0ea5e9" })
-          )
-        ),
-        h("rect", { x: "4", y: "4", width: "120", height: "120", rx: "28", fill: "url(#dml-logo-bg)" }),
-        h("rect", {
-          x: "4.75",
-          y: "4.75",
-          width: "118.5",
-          height: "118.5",
-          rx: "27.25",
-          stroke: "rgba(52,211,153,0.34)",
-          strokeWidth: "2"
-        }),
-        h("path", {
-          d: "M64 20L98 34V61C98 82.8 83.4 99.6 64 108C44.6 99.6 30 82.8 30 61V34L64 20Z",
-          fill: "rgba(16,185,129,0.1)",
-          stroke: "rgba(52,211,153,0.38)",
-          strokeWidth: "2.5",
-          strokeLinejoin: "round"
-        }),
-        h(
-          "g",
-          {
-            stroke: "url(#dml-logo-glow)",
-            strokeWidth: "8.5",
-            strokeLinecap: "round",
-            strokeLinejoin: "round"
-          },
-          h("path", {
-            d: "M56 72L48.5 79.5C43.25 84.75 34.75 84.75 29.5 79.5C24.25 74.25 24.25 65.75 29.5 60.5L40 50C45.25 44.75 53.75 44.75 59 50",
-            transform: "translate(15 -2)"
-          }),
-          h("path", {
-            d: "M72 56L79.5 48.5C84.75 43.25 93.25 43.25 98.5 48.5C103.75 53.75 103.75 62.25 98.5 67.5L88 78C82.75 83.25 74.25 83.25 69 78",
-            transform: "translate(-15 2)"
-          }),
-          h("line", { x1: "56", y1: "72", x2: "72", y2: "56" })
-        ),
-        h("circle", { cx: "92", cy: "36", r: "6.5", fill: "#10b981" })
+        ...children
       );
     }
 
@@ -1822,6 +1849,7 @@ body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
               ref: useAccountRowPortal ? undefined : anchorRef,
               type: "button",
               className: "dml-trigger",
+              "data-state": dotState,
               "data-compact": wide ? "0" : "1",
               "data-inline": useAccountRowPortal ? "1" : "0",
               "aria-label": tooltip,
@@ -1829,22 +1857,19 @@ body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
               title: tooltip,
               onClick: () => setOpen((v) => !v)
             },
-            createBrandLogo(h, 22),
-            h(
-              "span",
-              { className: "dml-status-corner", "aria-hidden": "true" },
-              h("span", { className: "dml-dot", "data-state": dotState }),
-              microBadgeText
-                ? h(
-                    "span",
-                    {
-                      className: "dml-count-badge",
-                      "data-state": isLocked ? "lockdown" : "connected"
-                    },
-                    microBadgeText
-                  )
-                : null
-            )
+            h("span", { className: "dml-dot", "data-state": dotState, "aria-hidden": "true" }),
+            createMobileLinkGlyph(h, dotState, 16),
+            microBadgeText
+              ? h(
+                  "span",
+                  {
+                    className: "dml-count-badge",
+                    "data-state": isLocked ? "lockdown" : "connected",
+                    "aria-hidden": "true"
+                  },
+                  microBadgeText
+                )
+              : null
           );
 
           const triggerNode = useAccountRowPortal
