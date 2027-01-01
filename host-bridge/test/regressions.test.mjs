@@ -17,7 +17,7 @@ import {
   isAllowedOrigin,
   mountMuscleLinkRoutes
 } from "../index.js";
-import { createIpcClient, sanitizeJsonValue } from "../ipc-client.mjs";
+import { createIpcClient, normalizePairingUri, sanitizeJsonValue } from "../ipc-client.mjs";
 
 function makeTcpEndpointServer(handler) {
   return new Promise((resolve, reject) => {
@@ -618,4 +618,22 @@ test("legacy /phone-bridge poll honors timeoutMs to prevent tight-loop spam and 
   } finally {
     await runtime.dispose();
   }
+});
+
+test("normalizePairingUri strips /mlnk subpath from server param for Android PairingUri compatibility", () => {
+  const raw =
+    "dshmuscle://pair?server=https%3A%2F%2F121.43.120.179%2Fmlnk&host=h1&fp=63BD+85DD+A908&direct=192.168.100.2%3A9443&token=tok1&proto=mlnk1&name=PC";
+  const normalized = normalizePairingUri(raw);
+  const params = new URLSearchParams(normalized.slice(normalized.indexOf("?") + 1));
+  assert.equal(params.get("server"), "https://121.43.120.179");
+  assert.equal(params.get("host"), "h1");
+  assert.equal(params.get("fp"), "63BD 85DD A908");
+  assert.equal(params.get("direct"), "192.168.100.2:9443");
+  assert.equal(params.get("token"), "tok1");
+  assert.equal(params.get("proto"), "mlnk1");
+  assert.equal(params.get("name"), "PC");
+
+  // Non-/mlnk paths or bare origins are preserved untouched
+  const bare = "dshmuscle://pair?server=https%3A%2F%2Frelay.example.com&host=h1&token=t";
+  assert.equal(normalizePairingUri(bare), bare);
 });
