@@ -43,15 +43,26 @@ function isMethodNotFoundError(err) {
   const msg = String(err?.message || "").toLowerCase();
   return (
     code === "method_not_found" ||
-    code === "not_found" ||
     code === "unknown_method" ||
     code === "unknown_endpoint" ||
     code === "unsupported_method" ||
+    code === "unimplemented" ||
+    code === "not_implemented" ||
+    code === "gateway/invocation-unavailable" ||
+    code === "gateway/method-unavailable" ||
     msg.includes("method not found") ||
     msg.includes("unknown method") ||
     msg.includes("unknown endpoint") ||
-    msg.includes("not found")
+    msg.includes("no active remote method")
   );
+}
+
+function isFullyQualifiedHostPath(rawPath, platform = process.platform) {
+  if (typeof rawPath !== "string" || !rawPath || rawPath.includes("\0")) return false;
+  if (platform === "win32") {
+    return /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+)/.test(rawPath);
+  }
+  return path.isAbsolute(rawPath);
 }
 
 function needsDirectoryFallback(code, message) {
@@ -87,30 +98,34 @@ export function hydrateRpcValue(value, attachments) {
     return Buffer.from(value).toString("base64");
   }
   let root = value;
-  if (Array.isArray(attachments) && attachments.length > 0 && root !== null && typeof root === "object") {
-    root = structuredClone(root);
-    for (const att of attachments) {
-      if (!att || !Array.isArray(att.path) || !(att.bytes instanceof Uint8Array)) continue;
-      if (att.path.length === 0) {
-        root = Buffer.from(att.bytes).toString("base64");
-        continue;
-      }
-      if (att.path.some((seg) => typeof seg === "string" && UNSAFE_KEYS.has(seg))) continue;
-      let cursor = root;
-      for (let i = 0; i < att.path.length - 1; i++) {
-        const seg = att.path[i];
-        if (cursor === null || typeof cursor !== "object" || !Object.prototype.hasOwnProperty.call(cursor, seg)) {
-          cursor = null;
-          break;
-        }
-        cursor = cursor[seg];
-      }
-      const leaf = att.path[att.path.length - 1];
-      if (cursor !== null && typeof cursor === "object" && !UNSAFE_KEYS.has(String(leaf))) {
-        cursor[leaf] = Buffer.from(att.bytes).toString("base64");
-      }
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    const rootAtt = attachments.find(
+      (att) => att && Array.isArray(att.path) && att.path.length === 0 && att.bytes instanceof Uint8Array
+    );
+    if (rootAtt) {
+      return Buffer.from(rootAtt.bytes).toString("base64");
     }
-    return root;
+    if (root !== null && typeof root === "object") {
+      root = structuredClone(root);
+      for (const att of attachments) {
+        if (!att || !Array.isArray(att.path) || !(att.bytes instanceof Uint8Array)) continue;
+        if (att.path.some((seg) => typeof seg === "string" && UNSAFE_KEYS.has(seg))) continue;
+        let cursor = root;
+        for (let i = 0; i < att.path.length - 1; i++) {
+          const seg = att.path[i];
+          if (cursor === null || typeof cursor !== "object" || !Object.prototype.hasOwnProperty.call(cursor, seg)) {
+            cursor = null;
+            break;
+          }
+          cursor = cursor[seg];
+        }
+        const leaf = att.path[att.path.length - 1];
+        if (cursor !== null && typeof cursor === "object" && !UNSAFE_KEYS.has(String(leaf))) {
+          cursor[leaf] = Buffer.from(att.bytes).toString("base64");
+        }
+      }
+      return root;
+    }
   }
   if (root !== null && typeof root === "object" && !Array.isArray(root) && root.data instanceof Uint8Array) {
     return { ...root, data: Buffer.from(root.data).toString("base64") };
@@ -245,7 +260,7 @@ export async function listHostDirectory(rawPath, signal) {
   const home = path.resolve(os.homedir());
   let target = home;
   if (rawPath !== undefined && rawPath !== null && rawPath.trim() !== "") {
-    if (rawPath.includes("\0") || !path.isAbsolute(rawPath)) {
+    if (!isFullyQualifiedHostPath(rawPath)) {
       throw rpcError("directory-picker/unreadable", "The directory path must be absolute.");
     }
     target = path.resolve(rawPath);
@@ -284,9 +299,7 @@ export async function listHostDirectory(rawPath, signal) {
 
 export async function createHostChildDirectory(parent, folderName) {
   if (
-    typeof parent !== "string" ||
-    !path.isAbsolute(parent) ||
-    parent.includes("\0") ||
+    !isFullyQualifiedHostPath(parent) ||
     typeof folderName !== "string" ||
     !folderName.trim() ||
     folderName === "." ||
@@ -306,11 +319,11 @@ export async function createHostChildDirectory(parent, folderName) {
   }
 }
 
-export function createOwnerPeer(ctx, connectionOverride = null) {
+export function createOwnerPeer(ctx, connectionOverride = null, { interactions = "answer" } = {}) {
   try {
     const conn = connectionOverride ?? ctx?.get?.("connection") ?? ctx?.connection ?? null;
     if (conn && typeof conn.createPeer === "function") {
-      const peer = conn.createPeer({ principal: { kind: "owner" }, interactions: "answer" });
+      const peer = conn.createPeer({ principal: { kind: "owner" }, interactions });
       if (peer && peer.signal && peer.signal.aborted === false) return peer;
     }
   } catch {}
@@ -319,7 +332,7 @@ export function createOwnerPeer(ctx, connectionOverride = null) {
   return {
     id,
     principal: { kind: "owner" },
-    interactions: "answer",
+    interactions,
     signal: ac.signal,
     dispose() {
       if (!ac.signal.aborted) ac.abort(new Error(`Peer ${id} was disposed`));
@@ -337,7 +350,8 @@ export function createGatewayAdapter(
 ) {
   let injectedGateway = null;
   let injectedConnection = null;
-  let ownerPeer = createOwnerPeer(ctx, injectedConnection);
+  let ownerPeer = createOwnerPeer(ctx, injectedConnection, { interactions: "answer" });
+  let observerPeer = null;
   let pinQueue = Promise.resolve();
 
   const withPinLock = (fn) => {
@@ -373,15 +387,26 @@ export function createGatewayAdapter(
       try {
         ownerPeer?.dispose?.();
       } catch {}
-      ownerPeer = createOwnerPeer(ctx, injectedConnection);
+      try {
+        observerPeer?.dispose?.();
+      } catch {}
+      ownerPeer = createOwnerPeer(ctx, injectedConnection, { interactions: "answer" });
+      observerPeer = null;
     }
   };
 
   const ensureOwnerPeer = () => {
     if (!ownerPeer || ownerPeer.signal?.aborted) {
-      ownerPeer = createOwnerPeer(ctx, getConnection());
+      ownerPeer = createOwnerPeer(ctx, getConnection(), { interactions: "answer" });
     }
     return ownerPeer;
+  };
+
+  const ensureObserverPeer = () => {
+    if (!observerPeer || observerPeer.signal?.aborted) {
+      observerPeer = createOwnerPeer(ctx, getConnection(), { interactions: "none" });
+    }
+    return observerPeer;
   };
 
   const hasRpcDispatcher = (gw) =>
@@ -456,7 +481,19 @@ export function createGatewayAdapter(
       return withPinLock(async () => {
         const current = await readPinnedWorkspacesFile(pinnedWorkspacesFile);
         let validIds = null;
-        if (hasRpcDispatcher(gw)) {
+        try {
+          const registry = ctx?.get?.("workspaceRegistry") ?? ctx?.workspaceRegistry ?? null;
+          if (registry) {
+            const listed =
+              typeof registry.list === "function"
+                ? await registry.list()
+                : typeof registry.getAll === "function"
+                  ? await registry.getAll()
+                  : null;
+            validIds = extractWorkspaceIds(listed);
+          }
+        } catch {}
+        if (!validIds && hasRpcDispatcher(gw)) {
           try {
             validIds = extractWorkspaceIds(await invokeGateway(gw, "workspace/list", {}, signal));
           } catch {}
@@ -487,16 +524,7 @@ export function createGatewayAdapter(
       });
     }
 
-    const effectiveArgs =
-      endpoint === "terminal/environment"
-        ? {
-            ...args,
-            maxBufferedBytes:
-              Number.isFinite(args.maxBufferedBytes) && args.maxBufferedBytes > 0
-                ? args.maxBufferedBytes
-                : DEFAULT_TERMINAL_BUFFER_BYTES
-          }
-        : args;
+    const effectiveArgs = args;
 
     const gw = getGateway();
     const timeoutSig = AbortSignal.timeout(timeoutMsFor(endpoint));
@@ -508,6 +536,12 @@ export function createGatewayAdapter(
       const value = await invokeGateway(gw, endpoint, effectiveArgs, signal);
       if (endpoint === "$events/result") {
         attentionTracker?.observeEventResult?.(effectiveArgs, value);
+      }
+      if (endpoint === "terminal/environment" && value && typeof value === "object" && !Array.isArray(value)) {
+        if (!(Number.isFinite(value.maxBufferedBytes) && value.maxBufferedBytes > 0)) {
+          return { ...value, maxBufferedBytes: DEFAULT_TERMINAL_BUFFER_BYTES };
+        }
+        return value;
       }
       if (endpoint === "session/events" || endpoint === "session/page") {
         return slimSessionPage(value);
@@ -541,13 +575,19 @@ export function createGatewayAdapter(
 
   async function* emptyAsyncIterable() {}
 
-  async function openStream(endpoint, args = {}, signal, uplinkIterable = undefined) {
+  async function openStream(endpoint, args = {}, signal, uplinkIterable = undefined, options = undefined) {
     const gw = getGateway();
     if (!hasStreamDispatcher(gw)) {
       throw rpcError("gateway_unavailable", `typertGateway stream unavailable for ${endpoint}`, true);
     }
-    const peer = ensureOwnerPeer();
+    const peer = options?.interactions === "none" ? ensureObserverPeer() : ensureOwnerPeer();
     const targetEndpoint = endpoint === "terminal/attach" ? "terminal/attach" : endpoint;
+    const contextSessionId =
+      typeof args?.sessionId === "string" && args.sessionId.trim()
+        ? args.sessionId.trim()
+        : typeof args?.request?.sessionId === "string" && args.request.sessionId.trim()
+          ? args.request.sessionId.trim()
+          : null;
 
     const linkControl = new AbortController();
     const onOuterAbort = () => {
@@ -687,7 +727,7 @@ export function createGatewayAdapter(
           } else {
             value = hydrateRpcValue(frame);
           }
-          attentionTracker?.observeStreamFrame?.(targetEndpoint, value);
+          attentionTracker?.observeStreamFrame?.(targetEndpoint, value, contextSessionId);
           const outValue = targetEndpoint === "session/follow" ? slimSessionFollowFrame(value) : value;
           return { value: outValue, done: false };
         } catch (err) {
@@ -713,13 +753,18 @@ export function createGatewayAdapter(
     openStream,
     setServices,
     getOwnerPeer: ensureOwnerPeer,
+    getObserverPeer: ensureObserverPeer,
     hasRpc: () => hasRpcDispatcher(getGateway()),
     hasStreams: () => hasStreamDispatcher(getGateway()),
     dispose() {
       try {
         ownerPeer?.dispose?.();
       } catch {}
+      try {
+        observerPeer?.dispose?.();
+      } catch {}
       ownerPeer = null;
+      observerPeer = null;
       injectedGateway = null;
       injectedConnection = null;
     }

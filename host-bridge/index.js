@@ -1,6 +1,7 @@
 // DSH Desktop plugin entry for BSLab Muscle Link (MLNK v1).
 import { createAttentionTracker } from "./attention-tracker.mjs";
 import { createGatewayAdapter } from "./gateway-adapter.mjs";
+import { buildHostdArgs, createHostdLauncher } from "./hostd-launcher.mjs";
 import { createIpcClient, defaultHostdSocketPath } from "./ipc-client.mjs";
 import { defaultPhoneSocketPath, startPhonePushServer } from "./phone-push-server.mjs";
 
@@ -123,14 +124,33 @@ function readJsonBody(req, maxBytes = 8192) {
   });
 }
 
+function isOwnerPeer(peer) {
+  if (!peer || typeof peer !== "object") return false;
+  if (peer.signal?.aborted) return false;
+  if (peer.principal && typeof peer.principal === "object" && "kind" in peer.principal) {
+    return peer.principal.kind === "owner";
+  }
+  return true;
+}
+
 export function checkDshConnectionRejection(connection, req) {
   if (!connection) return 401;
   if (typeof connection.requestRejection === "function") {
-    return connection.requestRejection(req);
+    try {
+      return connection.requestRejection(req);
+    } catch {
+      return 503;
+    }
   }
   if (typeof connection.admit === "function") {
-    const admission = connection.admit(req);
-    return admission && "rejection" in admission ? admission.rejection : undefined;
+    try {
+      const admission = connection.admit(req);
+      if (admission && "rejection" in admission) return admission.rejection;
+      if (admission?.peer && !isOwnerPeer(admission.peer)) return 403;
+      return undefined;
+    } catch {
+      return 503;
+    }
   }
   return 401;
 }
@@ -145,6 +165,8 @@ export function isAllowedOrigin(req) {
   try {
     const parsed = new URL(origin);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const reqHost = String(req?.headers?.host || "").trim().toLowerCase();
+    if (reqHost && parsed.host.toLowerCase() === reqHost) return true;
     return (
       parsed.hostname === "localhost" ||
       parsed.hostname === "127.0.0.1" ||
@@ -158,13 +180,18 @@ export function isAllowedOrigin(req) {
 
 export function guardDshRouteHandler(connection, handler) {
   return (req, res, peer) => {
-    const preAdmitted = Boolean(peer && typeof peer === "object" && !peer.signal?.aborted);
-    if (!preAdmitted) {
+    const hasPeer = Boolean(peer && typeof peer === "object");
+    if (hasPeer && !peer.signal?.aborted) {
+      if (!isOwnerPeer(peer)) {
+        sendJson(res, 403, { ok: false, error: "forbidden" });
+        return;
+      }
+    } else {
       const rejection = checkDshConnectionRejection(connection, req);
       if (rejection !== undefined) {
         sendJson(res, rejection, {
           ok: false,
-          error: rejection === 401 ? "unauthorized" : "forbidden"
+          error: rejection === 401 ? "unauthorized" : rejection === 503 ? "service unavailable" : "forbidden"
         });
         return;
       }
@@ -413,7 +440,24 @@ export function mountMuscleLinkRoutes(scope, webServer, connection, runtime) {
   ];
 
   const registerAll = () => {
-    entry.disposers = routes.map((route) => webServer.register(route));
+    const registered = [];
+    try {
+      for (const route of routes) {
+        registered.push(webServer.register(route));
+      }
+      entry.disposers = registered;
+    } catch (err) {
+      for (const disposer of registered) {
+        try {
+          if (typeof disposer === "function") disposer();
+          else disposer?.dispose?.();
+        } catch {}
+      }
+      if (mountedMap.get(webServer) === entry) {
+        mountedMap.delete(webServer);
+      }
+      throw err;
+    }
     return () => {
       entry.owners.delete(ownerToken);
       if (entry.owners.size === 0 && mountedMap.get(webServer) === entry) {
@@ -440,6 +484,9 @@ export function createMuscleLinkRuntime(ctx, config = {}) {
   const hostdSocketPath = config.hostdSocketPath || defaultHostdSocketPath();
   const phoneSocketPath = config.phoneSocketPath || defaultPhoneSocketPath();
   const enablePhoneServer = config.enablePhoneServer !== false;
+  const autoStartHostd =
+    config.autoStartHostd === true ||
+    (typeof config.hostdBinaryPath === "string" && config.hostdBinaryPath.trim().length > 0);
 
   const attentionTracker = createAttentionTracker();
   const gatewayAdapter = createGatewayAdapter(ctx, {
@@ -451,6 +498,21 @@ export function createMuscleLinkRuntime(ctx, config = {}) {
     gatewayAdapter,
     getAttentionSnapshot: () => attentionTracker.getSnapshot()
   });
+
+  let hostdLauncher = null;
+  if (autoStartHostd) {
+    hostdLauncher = createHostdLauncher({
+      socketPath: hostdSocketPath,
+      binaryPath: config.hostdBinaryPath || null,
+      args: buildHostdArgs(config),
+      stopOnDispose: config.hostdStopOnDispose !== false,
+      onReady: () => ipcClient.reconnectNow(),
+      onError: (err) => {
+        console.error("[dsh-muscle-link-bslab] managed dsh-hostd error:", err?.message || err);
+      }
+    });
+    void hostdLauncher.start();
+  }
 
   const unsubscribeAttention = attentionTracker.onChange((snap) => {
     ipcClient.syncAttention(snap.digest, snap.items);
@@ -563,7 +625,8 @@ export function createMuscleLinkRuntime(ctx, config = {}) {
       activeSessions,
       activeStreams: ipcClient.getActiveStreamCount(),
       attention: attentionTracker.getSnapshot().digest,
-      phoneBridge: phoneServer ? phoneServer.getStatus() : null
+      phoneBridge: phoneServer ? phoneServer.getStatus() : null,
+      hostdLauncher: hostdLauncher ? hostdLauncher.getState() : null
     };
   }
 
@@ -654,6 +717,7 @@ export function createMuscleLinkRuntime(ctx, config = {}) {
     },
     getPhoneServer: () => phoneServer,
     waitPhoneServer: () => phoneServerPromise ?? Promise.resolve(null),
+    getHostdLauncher: () => hostdLauncher,
     handleMuscleLinkCommand,
     handleLegacyPhoneBridgeCommand,
     async dispose() {
@@ -666,6 +730,9 @@ export function createMuscleLinkRuntime(ctx, config = {}) {
       const srv = phoneServer || (phoneServerPromise ? await phoneServerPromise : null);
       if (srv) await srv.close();
       phoneServer = null;
+      if (hostdLauncher) {
+        await hostdLauncher.stop();
+      }
     }
   };
 }
@@ -675,7 +742,16 @@ export function apply(ctx, entryConfig = {}) {
   const commandsSvc = readOptionalService(ctx, "commands");
   const disposers = [];
   let disposed = false;
-  let routesMounted = false;
+
+  ctx.effect?.(() => () => {
+    disposed = true;
+    for (const d of disposers) {
+      try {
+        d();
+      } catch {}
+    }
+    return runtime.dispose();
+  });
 
   if (commandsSvc && typeof commandsSvc.register === "function") {
     const register = (spec) => {
@@ -690,13 +766,17 @@ export function apply(ctx, entryConfig = {}) {
       handler: runtime.handleMuscleLinkCommand
     });
     if (entryConfig.registerLegacyPhoneBridge !== false) {
-      register({
-        name: "phone-bridge",
-        description: "DSH Go 手机远程操作桥接兼容指令（过渡期）",
-        input: { hint: "<json>" },
-        recordInput: false,
-        handler: runtime.handleLegacyPhoneBridgeCommand
-      });
+      try {
+        register({
+          name: "phone-bridge",
+          description: "DSH Go 手机远程操作桥接兼容指令（过渡期）",
+          input: { hint: "<json>" },
+          recordInput: false,
+          handler: runtime.handleLegacyPhoneBridgeCommand
+        });
+      } catch (err) {
+        console.warn("[dsh-muscle-link-bslab] skipping legacy /phone-bridge registration:", err?.message || err);
+      }
     }
   }
 
@@ -715,13 +795,14 @@ export function apply(ctx, entryConfig = {}) {
   };
 
   const tryMountRoutes = (scope) => {
-    if (disposed || routesMounted) return;
+    if (disposed) return false;
     const ws = readOptionalService(scope, "webServer") ?? readOptionalService(ctx, "webServer");
     const conn = readOptionalService(scope, "connection") ?? readOptionalService(ctx, "connection");
     if (ws && conn) {
       bindConnection(conn);
-      routesMounted = mountMuscleLinkRoutes(scope, ws, conn, runtime);
+      return mountMuscleLinkRoutes(scope, ws, conn, runtime);
     }
+    return false;
   };
 
   const initialGw = readOptionalService(ctx, "typertGateway");
@@ -738,22 +819,10 @@ export function apply(ctx, entryConfig = {}) {
       bindConnection(readOptionalService(sub, "connection"));
       tryMountRoutes(sub);
     });
-    if (!routesMounted) {
-      ctx.inject(["webServer", "connection"], (sub) => {
-        tryMountRoutes(sub);
-      });
-    }
+    ctx.inject(["webServer", "connection"], (sub) => {
+      tryMountRoutes(sub);
+    });
   }
-
-  ctx.effect?.(() => () => {
-    disposed = true;
-    for (const d of disposers) {
-      try {
-        d();
-      } catch {}
-    }
-    void runtime.dispose();
-  });
 }
 
 export default { name, inject, apply };

@@ -29,6 +29,8 @@ window.__ModuleLoader__.load({
           label: "Windows",
           shell: "PowerShell",
           lanCommand: ".\\dsh-hostd.exe --direct-scope lan-only",
+          enrollCommand:
+            ".\\dsh-hostd.exe enroll --relay-url https://relay.example.com/mlnk --email you@example.com --password-stdin",
           relayCommand: ".\\dsh-hostd.exe --direct-scope lan-only --relay-url https://relay.example.com/mlnk",
           downloadLabel: "下载 Windows 版 dsh-hostd.exe"
         };
@@ -39,6 +41,8 @@ window.__ModuleLoader__.load({
           label: "Linux",
           shell: "Terminal",
           lanCommand: "./dsh-hostd --direct-scope lan-only",
+          enrollCommand:
+            "./dsh-hostd enroll --relay-url https://relay.example.com/mlnk --email you@example.com --password-stdin",
           relayCommand: "./dsh-hostd --direct-scope lan-only --relay-url https://relay.example.com/mlnk",
           downloadLabel: "下载 Linux 版 dsh-hostd"
         };
@@ -48,6 +52,8 @@ window.__ModuleLoader__.load({
         label: "macOS",
         shell: "Terminal",
         lanCommand: "./dsh-hostd --direct-scope lan-only",
+        enrollCommand:
+          "./dsh-hostd enroll --relay-url https://relay.example.com/mlnk --email you@example.com --password-stdin",
         relayCommand: "./dsh-hostd --direct-scope lan-only --relay-url https://relay.example.com/mlnk",
         downloadLabel: "下载 macOS 版 dsh-hostd"
       };
@@ -59,28 +65,42 @@ window.__ModuleLoader__.load({
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  flex-shrink: 1;
   height: 28px;
   padding: 0 9px;
   border-radius: 999px;
-  border: 1px solid var(--border-subtle, rgba(128, 134, 148, 0.24));
-  background: var(--bg-subtle, rgba(128, 134, 148, 0.08));
-  color: var(--text-secondary, currentColor);
+  border: 1px solid var(--dsw-alias-border-l2, var(--border-subtle, rgba(128, 134, 148, 0.24)));
+  background: var(--dsw-alias-bg-layer-2, var(--bg-subtle, rgba(128, 134, 148, 0.08)));
+  color: var(--dsw-alias-label-secondary, var(--text-secondary, currentColor));
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
+  overflow: hidden;
   transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 .dml-trigger:hover {
-  background: var(--bg-hover, rgba(128, 134, 148, 0.16));
-  border-color: var(--border-default, rgba(128, 134, 148, 0.38));
-  color: var(--text-primary, currentColor);
+  background: var(--dsw-alias-state-hover, var(--bg-hover, rgba(128, 134, 148, 0.16)));
+  border-color: var(--dsw-alias-border-l1, var(--border-default, rgba(128, 134, 148, 0.38)));
+  color: var(--dsw-alias-label-primary, var(--text-primary, currentColor));
 }
 .dml-trigger[data-compact="1"] {
-  width: 28px;
+  position: relative;
+  width: 32px;
+  height: 32px;
   padding: 0;
+  gap: 0;
   justify-content: center;
+  overflow: visible;
+}
+.dml-trigger[data-compact="1"] .dml-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
 }
 .dml-dot {
   width: 7px;
@@ -121,19 +141,24 @@ window.__ModuleLoader__.load({
   max-height: calc(100vh - 36px);
   overflow: auto;
   border-radius: 14px;
-  border: 1px solid var(--border-default, rgba(128, 134, 148, 0.28));
-  background: var(--bg-elevated, var(--bg-surface, #ffffff));
-  color: var(--text-primary, #111827);
+  border: 1px solid var(--dsw-alias-border-l1, var(--border-default, rgba(128, 134, 148, 0.28)));
+  background: var(--dsw-alias-bg-layer-1, var(--bg-elevated, var(--bg-surface, #ffffff)));
+  color: var(--dsw-alias-label-primary, var(--text-primary, #111827));
   box-shadow: 0 18px 48px rgba(15, 23, 42, 0.28);
   padding: 16px;
   font-size: 12.5px;
   line-height: 1.5;
 }
+body[data-ds-dark-theme] .dml-modal {
+  background: var(--dsw-alias-bg-layer-1, var(--bg-elevated, var(--bg-surface, #171a21)));
+  color: var(--dsw-alias-label-primary, var(--text-primary, #e5e7eb));
+  border-color: var(--dsw-alias-border-l1, var(--border-default, rgba(255, 255, 255, 0.12)));
+}
 @media (prefers-color-scheme: dark) {
   .dml-modal {
-    background: var(--bg-elevated, var(--bg-surface, #171a21));
-    color: var(--text-primary, #e5e7eb);
-    border-color: var(--border-default, rgba(255, 255, 255, 0.12));
+    background: var(--dsw-alias-bg-layer-1, var(--bg-elevated, var(--bg-surface, #171a21)));
+    color: var(--dsw-alias-label-primary, var(--text-primary, #e5e7eb));
+    border-color: var(--dsw-alias-border-l1, var(--border-default, rgba(255, 255, 255, 0.12)));
   }
 }
 .dml-header {
@@ -588,6 +613,20 @@ window.__ModuleLoader__.load({
   cursor: pointer;
   user-select: none;
 }
+body[data-ds-dark-theme] .dml-chip { color: #34d399; border-color: rgba(52, 211, 153, 0.28); }
+body[data-ds-dark-theme] .dml-chip-muted { color: #94a3b8; border-color: rgba(148, 163, 184, 0.28); }
+body[data-ds-dark-theme] .dml-lockdown-banner { color: #fca5a5; border-color: rgba(248, 113, 113, 0.42); background: rgba(239, 68, 68, 0.16); }
+body[data-ds-dark-theme] .dml-btn-danger { color: #f87171; border-color: rgba(248, 113, 113, 0.45); background: rgba(239, 68, 68, 0.16); }
+body[data-ds-dark-theme] .dml-btn-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.26); }
+body[data-ds-dark-theme] .dml-audit-warn { color: #f87171; }
+body[data-ds-dark-theme] .dml-onboard-hero { background: rgba(14, 165, 233, 0.12); border-color: rgba(56, 189, 248, 0.28); }
+body[data-ds-dark-theme] .dml-onboard-sub,
+body[data-ds-dark-theme] .dml-step-desc,
+body[data-ds-dark-theme] .dml-relay-details { color: #9ca3af; }
+body[data-ds-dark-theme] .dml-os-tab[data-active="1"] { background: rgba(255, 255, 255, 0.12); color: #f3f4f6; }
+body[data-ds-dark-theme] .dml-onboard-link { color: #38bdf8; border-color: rgba(56, 189, 248, 0.36); background: rgba(14, 165, 233, 0.14); }
+body[data-ds-dark-theme] .dml-cmd-box { background: rgba(0, 0, 0, 0.28); }
+body[data-ds-dark-theme] .dml-cmd-text { color: #e5e7eb; }
 @media (prefers-color-scheme: dark) {
   .dml-chip { color: #34d399; border-color: rgba(52, 211, 153, 0.28); }
   .dml-chip-muted { color: #94a3b8; border-color: rgba(148, 163, 184, 0.28); }
@@ -638,8 +677,21 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function resolvePluginUrl(apiPath) {
+      if (typeof document !== "undefined" && typeof document.baseURI === "string" && document.baseURI) {
+        try {
+          const base = new URL(document.baseURI);
+          if (base.protocol === "http:" || base.protocol === "https:") {
+            const rel = String(apiPath || "").replace(/^\/+/, "");
+            return new URL(rel, base).toString();
+          }
+        } catch {}
+      }
+      return apiPath;
+    }
+
     async function fetchJson(url, options = undefined) {
-      const resp = await fetch(url, {
+      const resp = await fetch(resolvePluginUrl(url), {
         credentials: "same-origin",
         cache: "no-store",
         ...(options || {})
@@ -1265,34 +1317,68 @@ window.__ModuleLoader__.load({
           const [cmdCopied, setCmdCopied] = React.useState(false);
           const [relayCmdCopied, setRelayCmdCopied] = React.useState(false);
           const [recheckBusy, setRecheckBusy] = React.useState(false);
-
-          const loadStatus = React.useCallback(async () => {
-            try {
-              const data = await fetchJson("/plugins/muscle-link/status");
-              setStatus(data);
-              setErrorText("");
-            } catch (err) {
-              setStatus((prev) => ({ ...(prev || {}), ok: false, ipcConnected: false }));
-              if (openRef.current) setErrorText(String(err?.message || err));
-            }
-          }, []);
+          const [statusError, setStatusError] = React.useState("");
+          const statusSeqRef = React.useRef(0);
+          const copyTimersRef = React.useRef(new Map());
 
           const loadPeers = React.useCallback(async () => {
             try {
               const data = await fetchJson("/plugins/muscle-link/peers");
-              setPeers(Array.isArray(data?.peers) ? data.peers : []);
+              if (Array.isArray(data?.peers)) {
+                setPeers(data.peers);
+              }
             } catch {
-              setPeers([]);
+              // Keep last known peers instead of wiping the list on transient errors.
             }
           }, []);
 
           const loadAudit = React.useCallback(async () => {
             try {
               const data = await fetchJson("/plugins/muscle-link/audit?limit=12");
-              setAuditEntries(Array.isArray(data?.entries) ? data.entries : []);
+              if (Array.isArray(data?.entries)) {
+                setAuditEntries(data.entries);
+              }
             } catch {
-              setAuditEntries([]);
+              // Keep last known audit entries on transient errors.
             }
+          }, []);
+
+          const loadStatus = React.useCallback(async () => {
+            const seq = ++statusSeqRef.current;
+            try {
+              const data = await fetchJson("/plugins/muscle-link/status");
+              if (seq !== statusSeqRef.current) return;
+              setStatus(data);
+              setStatusError("");
+              if (!data?.ipcConnected || data?.lockdown === true) {
+                setPairInfo(null);
+              }
+              if (openRef.current && data?.ipcConnected) {
+                void loadPeers();
+                void loadAudit();
+              }
+            } catch (err) {
+              if (seq !== statusSeqRef.current) return;
+              setStatus((prev) => ({
+                ...(prev || {}),
+                ok: false,
+                ipcConnected: false,
+                connectedSessions: 0,
+                activeSessions: [],
+                lockdown: false
+              }));
+              setPairInfo(null);
+              if (openRef.current) setStatusError(String(err?.message || err));
+            }
+          }, [loadPeers, loadAudit]);
+
+          React.useEffect(() => {
+            return () => {
+              for (const t of copyTimersRef.current.values()) {
+                clearTimeout(t);
+              }
+              copyTimersRef.current.clear();
+            };
           }, []);
 
           React.useEffect(() => {
@@ -1328,7 +1414,14 @@ window.__ModuleLoader__.load({
           }, [loadStatus]);
 
           React.useEffect(() => {
-            if (!open) return undefined;
+            if (!open) {
+              setPairInfo(null);
+              setConfirmRevokeId(null);
+              setConfirmLockdown(false);
+              setErrorText("");
+              setStatusError("");
+              return undefined;
+            }
             void loadStatus();
             void loadPeers();
             void loadAudit();
@@ -1359,19 +1452,25 @@ window.__ModuleLoader__.load({
             }
           };
 
-          const handleCopyText = async (text, setter) => {
+          const handleCopyText = async (text, setter, timerKey = "default") => {
             if (!text) return;
             try {
               await navigator.clipboard.writeText(text);
               setter(true);
-              setTimeout(() => setter(false), 1800);
+              const prevTimer = copyTimersRef.current.get(timerKey);
+              if (prevTimer) clearTimeout(prevTimer);
+              const nextTimer = setTimeout(() => {
+                copyTimersRef.current.delete(timerKey);
+                setter(false);
+              }, 1800);
+              copyTimersRef.current.set(timerKey, nextTimer);
             } catch {
               setErrorText("复制失败，请手动选中复制");
             }
           };
 
           const handleCopyUri = async () => {
-            await handleCopyText(pairInfo?.uri || "", setCopied);
+            await handleCopyText(pairInfo?.uri || "", setCopied, "uri");
           };
 
           const handleRecheck = async () => {
@@ -1388,11 +1487,14 @@ window.__ModuleLoader__.load({
             setRevokeBusyId(deviceId);
             setErrorText("");
             try {
-              await fetchJson("/plugins/muscle-link/revoke", {
+              const res = await fetchJson("/plugins/muscle-link/revoke", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ deviceId })
               });
+              if (res?.revoked !== true) {
+                setErrorText("解绑未生效：设备不存在或已被移除");
+              }
               setConfirmRevokeId(null);
               await Promise.all([loadStatus(), loadPeers(), loadAudit()]);
             } catch (err) {
@@ -1411,6 +1513,7 @@ window.__ModuleLoader__.load({
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ enabled: Boolean(enabled), reason })
               });
+              if (enabled) setPairInfo(null);
               setConfirmLockdown(false);
               await Promise.all([loadStatus(), loadPeers(), loadAudit()]);
             } catch (err) {
@@ -1421,28 +1524,32 @@ window.__ModuleLoader__.load({
           };
 
           const dotState = dotStateFromStatus(status);
-          const isLocked = status?.lockdown === true;
+          const isOnline = status?.ipcConnected === true;
+          const isLocked = isOnline && status?.lockdown === true;
           const directScope = status?.directScope || "lan-only";
           const quicPunchReady = status?.quicPunchEnabled !== false;
-          const connectedSessions = Number(status?.connectedSessions || 0);
-          const activeStreams = Number(status?.activeStreams || 0);
-          const activeSessions = Array.isArray(status?.activeSessions) ? status.activeSessions : [];
+          const connectedSessions = isOnline ? Number(status?.connectedSessions || 0) : 0;
+          const activeStreams = isOnline ? Number(status?.activeStreams || 0) : 0;
+          const activeSessions = isOnline && Array.isArray(status?.activeSessions) ? status.activeSessions : [];
           const fingerprint = status?.host?.fingerprint || "—";
           const relays = Array.isArray(status?.relays) ? status.relays : [];
           const directList = [
             status?.directIpv4 ? `IPv4 ${status.directIpv4}` : null,
             status?.directIpv6 ? `IPv6 ${status.directIpv6}` : null
           ].filter(Boolean);
-          const label = isLocked
-            ? "Muscle Link · 已熔断"
-            : connectedSessions > 0
-              ? `Muscle Link · ${connectedSessions}`
-              : "Muscle Link";
-          const tooltip = !status?.ipcConnected
+          const label = !isOnline
+            ? "Muscle Link"
+            : isLocked
+              ? "Muscle Link · 已熔断"
+              : connectedSessions > 0
+                ? `Muscle Link · ${connectedSessions}`
+                : "Muscle Link";
+          const tooltip = !isOnline
             ? "BSLab Muscle Link (守护进程离线)"
             : isLocked
               ? "BSLab Muscle Link (已熔断锁定)"
               : `BSLab Muscle Link (已连接 ${connectedSessions} 台)`;
+          const displayError = errorText || statusError;
 
           const buttonEl = h(
             "button",
@@ -1547,7 +1654,7 @@ window.__ModuleLoader__.load({
                     {
                       type: "button",
                       className: "dml-mini-btn",
-                      onClick: () => void handleCopyText(osGuide.lanCommand, setCmdCopied)
+                      onClick: () => void handleCopyText(osGuide.lanCommand, setCmdCopied, "lan")
                     },
                     cmdCopied ? "已复制" : "复制命令"
                   )
@@ -1558,6 +1665,16 @@ window.__ModuleLoader__.load({
                   h("summary", null, "需要跨外网远程连接？展开查看自建中转参数"),
                   h(
                     "div",
+                    { className: "dml-step-desc", style: { marginTop: "6px" } },
+                    "首次使用自建中转需先执行 enroll 注册主机身份（替换中转地址与邮箱），再带 --relay-url 启动："
+                  ),
+                  h(
+                    "div",
+                    { className: "dml-cmd-box" },
+                    h("code", { className: "dml-cmd-text" }, osGuide.enrollCommand)
+                  ),
+                  h(
+                    "div",
                     { className: "dml-cmd-box" },
                     h("code", { className: "dml-cmd-text" }, osGuide.relayCommand),
                     h(
@@ -1565,7 +1682,7 @@ window.__ModuleLoader__.load({
                       {
                         type: "button",
                         className: "dml-mini-btn",
-                        onClick: () => void handleCopyText(osGuide.relayCommand, setRelayCmdCopied)
+                        onClick: () => void handleCopyText(osGuide.relayCommand, setRelayCmdCopied, "relay")
                       },
                       relayCmdCopied ? "已复制" : "复制"
                     )
@@ -1611,7 +1728,7 @@ window.__ModuleLoader__.load({
               role: "dialog",
               "aria-modal": "true",
               "aria-label": "BSLab Muscle Link 状态",
-              onClick: (e) => {
+              onMouseDown: (e) => {
                 if (e.target === e.currentTarget) setOpen(false);
               }
             },
@@ -1651,7 +1768,7 @@ window.__ModuleLoader__.load({
                 )
               ),
               !status?.ipcConnected
-                ? h(React.Fragment, null, onboardingBodyEl, errorText ? h("div", { className: "dml-err" }, errorText) : null)
+                ? h(React.Fragment, null, onboardingBodyEl, displayError ? h("div", { className: "dml-err" }, displayError) : null)
                 : h(
                     React.Fragment,
                     null,
@@ -1924,7 +2041,7 @@ window.__ModuleLoader__.load({
                   {
                     type: "button",
                     className: "dml-btn dml-btn-primary",
-                    disabled: pairBusy || !status?.ipcConnected,
+                    disabled: pairBusy || !status?.ipcConnected || isLocked,
                     onClick: handleCreatePair
                   },
                   pairBusy ? "生成中…" : "生成配对码"
@@ -1944,29 +2061,42 @@ window.__ModuleLoader__.load({
                 )
               ),
               pairInfo?.uri
-                ? h(
-                    "div",
-                    { className: "dml-pair-box" },
-                    h("div", { className: "dml-stat-label" }, "配对二维码"),
-                    h("div", { className: "dml-qr-card" }, createQrReactElement(h, pairInfo.uri, 188)),
-                    h("div", { className: "dml-stat-label" }, "配对 URI"),
-                    h("div", { className: "dml-mono" }, pairInfo.uri),
-                    h(
+                ? (() => {
+                    const qrEl = createQrReactElement(h, pairInfo.uri, 188);
+                    return h(
                       "div",
-                      { className: "dml-actions" },
+                      { className: "dml-pair-box" },
+                      qrEl
+                        ? h(
+                            React.Fragment,
+                            null,
+                            h("div", { className: "dml-stat-label" }, "配对二维码"),
+                            h("div", { className: "dml-qr-card" }, qrEl)
+                          )
+                        : h(
+                            "div",
+                            { className: "dml-empty" },
+                            "配对 URI 超出二维码容量（>458 字节），请点击下方「复制」手动导入"
+                          ),
+                      h("div", { className: "dml-stat-label" }, "配对 URI"),
+                      h("div", { className: "dml-mono" }, pairInfo.uri),
                       h(
-                        "button",
-                        {
-                          type: "button",
-                          className: "dml-btn",
-                          onClick: handleCopyUri
-                        },
-                        copied ? "已复制" : "复制"
+                        "div",
+                        { className: "dml-actions" },
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            className: "dml-btn",
+                            onClick: handleCopyUri
+                          },
+                          copied ? "已复制" : "复制"
+                        )
                       )
-                    )
-                  )
+                    );
+                  })()
                 : null,
-              errorText ? h("div", { className: "dml-err" }, errorText) : null
+              displayError ? h("div", { className: "dml-err" }, displayError) : null
                     )
             )
           );
@@ -1985,7 +2115,7 @@ window.__ModuleLoader__.load({
               {
                 name: "sidebar.footer.action",
                 id: "dsh-muscle-link-status",
-                order: 0
+                order: 40
               },
               MuscleLinkFooterBadge
             );
