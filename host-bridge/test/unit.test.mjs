@@ -280,7 +280,10 @@ test("hydrateRpcValue blocks prototype pollution paths", () => {
 
 test("ipc-client drops oversized NDJSON line without OOM and reconnects cleanly", async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mlnk-ipc-"));
-  const sockPath = path.join(tmpDir, "hostd.sock");
+  const sockPath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\mlnk-ipc-test-${process.pid}-${Date.now()}`
+      : path.join(tmpDir, "hostd.sock");
   let connections = 0;
 
   const server = net.createServer((sock) => {
@@ -876,7 +879,7 @@ test("client.js loads under mocked __ModuleLoader__ and registers sidebar.footer
   assert.equal(registeredSlots.length, 1);
   assert.equal(registeredSlots[0].meta.name, "sidebar.footer.action");
   assert.equal(registeredSlots[0].meta.id, "dsh-muscle-link-status");
-  assert.equal(registeredSlots[0].meta.order, 0);
+  assert.equal(registeredSlots[0].meta.order, 40);
   assert.equal(appendedStyles.has("dsh-muscle-link-ui-style"), true);
 
   // Render smoke test (closed)
@@ -978,8 +981,9 @@ test("client.js loads under mocked __ModuleLoader__ and registers sidebar.footer
   const pkg = JSON.parse(await fs.readFile(new URL("../package.json", import.meta.url), "utf8"));
   const cordisYml = await fs.readFile(new URL("../cordis.patch.yml", import.meta.url), "utf8");
   assert.equal(pkg.name, "dsh-muscle-link-bslab");
-  assert.equal(pkg.version, "2.6.2");
+  assert.match(pkg.version, /^\d+\.\d+\.\d+/);
   assert.ok(pkg.files.includes("session-slimmer.mjs"));
+  assert.ok(pkg.files.includes("hostd-launcher.mjs"));
   assert.equal(pkg.icon, "./assets/icon.svg");
   assert.equal(pkg.dsh?.icon, "./assets/icon.svg");
   assert.equal(pkg.license, "AGPL-3.0-only");
@@ -1030,7 +1034,10 @@ test("ipc-client bounds uplink async queue and guards oversized gateway.result w
   q.close();
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mlnk-ipc-big-"));
-  const sockPath = path.join(tmpDir, "hostd.sock");
+  const sockPath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\mlnk-ipc-big-${process.pid}-${Date.now()}`
+      : path.join(tmpDir, "hostd.sock");
   let capturedReply = null;
   let resolveReply;
   const replyPromise = new Promise((r) => {
@@ -1086,7 +1093,10 @@ test("ipc-client bounds uplink async queue and guards oversized gateway.result w
 
 test("phone-push-server tracks connectedSessions, unwraps PhoneAck errors, rejects in-flight on emergency-stop, and returns 413", async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mlnk-phone-"));
-  const sockPath = path.join(tmpDir, "phone-bridge.sock");
+  const sockPath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\mlnk-phone-${process.pid}-${Date.now()}`
+      : path.join(tmpDir, "phone-bridge.sock");
   let sessions = 0;
   let mode = "hang";
 

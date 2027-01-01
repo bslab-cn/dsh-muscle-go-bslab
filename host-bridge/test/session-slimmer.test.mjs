@@ -280,7 +280,10 @@ test("gatewayAdapter bidirectionally falls back between session/events and sessi
 
 test("ipc-client closes stream with PAYLOAD_TOO_LARGE instead of silent completed on oversized stream frame", async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mlnk-ipc-ovf-"));
-  const sockPath = path.join(tmpDir, "hostd.sock");
+  const sockPath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\mlnk-ipc-ovf-${process.pid}-${Date.now()}`
+      : path.join(tmpDir, "hostd.sock");
   const receivedMessages = [];
   let resolveClose = null;
   const closeSeen = new Promise((r) => { resolveClose = r; });
