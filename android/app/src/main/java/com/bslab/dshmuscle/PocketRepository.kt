@@ -9,6 +9,10 @@ import com.bslab.dshmuscle.data.IncomingEventRouter
 import com.bslab.dshmuscle.data.LanDirectClient
 import com.bslab.dshmuscle.data.LanRpcOutcome
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,6 +20,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -114,6 +119,56 @@ internal class SequentialHostEventDispatcher(
 
     fun close() {
         queue.close()
+    }
+}
+
+/**
+ * Runs a blocking call on [Dispatchers.IO] inside [scope] so caller cancellation immediately
+ * triggers [onCancel] during the `Cancelling` phase (instead of waiting for the blocking call
+ * to finish via `Job.invokeOnCompletion`).
+ */
+internal suspend fun <T> runCancellableBlockingIo(
+    scope: CoroutineScope,
+    onCancel: () -> Unit,
+    block: () -> T,
+): T = suspendCancellableCoroutine { cont ->
+    val finished = AtomicBoolean(false)
+    cont.invokeOnCancellation {
+        if (!finished.get()) {
+            runCatching { onCancel() }
+        }
+    }
+    scope.launch(Dispatchers.IO) {
+        if (!cont.isActive) {
+            finished.set(true)
+            return@launch
+        }
+        try {
+            val value = block()
+            finished.set(true)
+            if (cont.isActive) {
+                cont.resume(value)
+            }
+        } catch (ce: CancellationException) {
+            finished.set(true)
+            if (cont.isActive) {
+                cont.cancel(ce)
+            }
+        } catch (e: PocketException.Failure) {
+            finished.set(true)
+            if (cont.isActive) {
+                if (e.code == "CANCELLED") {
+                    cont.cancel(CancellationException("下载已取消"))
+                } else {
+                    cont.resumeWithException(PocketFailure(e.code, e.detail))
+                }
+            }
+        } catch (t: Throwable) {
+            finished.set(true)
+            if (cont.isActive) {
+                cont.resumeWithException(t)
+            }
+        }
     }
 }
 
@@ -458,17 +513,24 @@ class PocketRepository(context: Context) {
         destFile: File,
         resumeOffset: Long = 0L,
         onProgress: (receivedBytes: Long, totalBytes: Long) -> Unit,
-    ): FfiBlobDownloadSummary = io {
-        bridge.downloadBlobToPath(
-            remotePath = remotePath,
-            localPath = destFile.absolutePath,
-            resumeOffset = resumeOffset.toULong(),
-            listener = object : FfiBlobProgressListener {
-                override fun onProgress(receivedBytes: ULong, totalBytes: ULong) {
-                    onProgress(receivedBytes.toLong(), totalBytes.toLong())
-                }
-            },
-        )
+    ): FfiBlobDownloadSummary {
+        val transferId = java.util.UUID.randomUUID().toString()
+        return runCancellableBlockingIo(
+            scope = hostEventScope,
+            onCancel = { bridge.cancelBlobDownload(transferId) },
+        ) {
+            bridge.downloadBlobToPathCancellable(
+                transferId = transferId,
+                remotePath = remotePath,
+                localPath = destFile.absolutePath,
+                resumeOffset = resumeOffset.toULong(),
+                listener = object : FfiBlobProgressListener {
+                    override fun onProgress(receivedBytes: ULong, totalBytes: ULong) {
+                        onProgress(receivedBytes.toLong(), totalBytes.toLong())
+                    }
+                },
+            )
+        }
     }
 
     suspend fun replyPhonePush(pushId: String, resultJson: String) = io {

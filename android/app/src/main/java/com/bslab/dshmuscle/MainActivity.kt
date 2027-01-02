@@ -369,6 +369,9 @@ class MainActivity : ComponentActivity() {
                             onShareQQ = { vm.shareLocalFileToQQ(vid.file) },
                             onShare = { vm.shareLocalFile(vid.file) },
                             onClose = vm::closeVideoPreview,
+                            onTranscribeVoice = vm::transcribeAudioBytes,
+                            onSendReviewBatch = vm::sendVideoReviewBatch,
+                            onStageReviewBatch = vm::stageVideoReviewBatch,
                         )
                     }
                     s.audioPreview?.let { aud ->

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::fs::OpenOptions;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -33,6 +33,9 @@ use crate::rest::relay_v2_connect_ws_url;
 
 pub const PHONE_PUSH_EVENT: &str = "muscle.phone.push";
 pub const HAPPY_EYEBALLS_HEADSTART: Duration = Duration::from_millis(500);
+pub const RELAY_TUNNEL_PING_INTERVAL: Duration = Duration::from_secs(25);
+pub const RELAY_TUNNEL_LIVENESS_TIMEOUT: Duration = Duration::from_secs(65);
+pub const RELAY_TUNNEL_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_PHONE_PUSH_REPLY_TIMEOUT: Duration = Duration::from_secs(75);
 const BLOB_PROGRESS_THROTTLE: Duration = Duration::from_millis(60);
 
@@ -1075,14 +1078,38 @@ impl MuscleLinkClientSession {
     where
         F: Fn(u64, u64) + Send + Sync + 'static,
     {
+        let (_tx, rx) = watch::channel(false);
+        self.download_blob_to_path_cancellable(remote_path, local_path, resume_offset, rx, on_progress)
+            .await
+    }
+
+    pub async fn download_blob_to_path_cancellable<F>(
+        &self,
+        remote_path: &str,
+        local_path: &str,
+        resume_offset: u64,
+        mut cancel_rx: watch::Receiver<bool>,
+        on_progress: F,
+    ) -> Result<BlobFileSummary>
+    where
+        F: Fn(u64, u64) + Send + Sync + 'static,
+    {
+        if *cancel_rx.borrow() {
+            return Err(blob_cancelled_error());
+        }
+
         let mut ephemeral_quic: Option<(MuxSession, String)> = None;
-        if self.route == "relay_mlnk"
-            && self.quic_punch_supported()
-            && let Ok((q_sess, _peer, q_route)) = self
-                .try_open_quic_punch("blob", Duration::from_millis(1600))
-                .await
-        {
-            ephemeral_quic = Some((q_sess, q_route));
+        if self.route == "relay_mlnk" && self.quic_punch_supported() {
+            let quic_res = tokio::select! {
+                biased;
+                _ = wait_blob_cancelled(&mut cancel_rx) => {
+                    return Err(blob_cancelled_error());
+                }
+                res = self.try_open_quic_punch("blob", Duration::from_millis(1600)) => res,
+            };
+            if let Ok((q_sess, _peer, q_route)) = quic_res {
+                ephemeral_quic = Some((q_sess, q_route));
+            }
         }
 
         let (active_session, active_route) = match &ephemeral_quic {
@@ -1096,6 +1123,7 @@ impl MuscleLinkClientSession {
             remote_path,
             local_path,
             resume_offset,
+            &mut cancel_rx,
             on_progress,
         )
         .await;
@@ -1107,17 +1135,57 @@ impl MuscleLinkClientSession {
     }
 }
 
+fn blob_cancelled_error() -> DshError {
+    DshError::Rpc {
+        code: "CANCELLED".into(),
+        message: "下载已取消".into(),
+        retryable: false,
+    }
+}
+
+async fn wait_blob_cancelled(rx: &mut watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow_and_update() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
+async fn start_blob_download_cancellable(
+    session: &MuxSession,
+    remote_path: &str,
+    offset: u64,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> std::result::Result<std::result::Result<dsh_link_proto::BlobDownloadHandle, LinkError>, DshError> {
+    if *cancel_rx.borrow() {
+        return Err(blob_cancelled_error());
+    }
+    tokio::select! {
+        biased;
+        _ = wait_blob_cancelled(cancel_rx) => Err(blob_cancelled_error()),
+        res = session.start_blob_download(remote_path, offset, None) => Ok(res),
+    }
+}
+
 async fn download_blob_over_session<F>(
     session: &MuxSession,
     route: &str,
     remote_path: &str,
     local_path: &str,
     resume_offset: u64,
+    cancel_rx: &mut watch::Receiver<bool>,
     on_progress: F,
 ) -> Result<BlobFileSummary>
 where
     F: Fn(u64, u64) + Send + Sync + 'static,
 {
+    if *cancel_rx.borrow() {
+        return Err(blob_cancelled_error());
+    }
     let dest = Path::new(local_path);
         if let Some(parent) = dest.parent()
             && !parent.as_os_str().is_empty()
@@ -1189,10 +1257,7 @@ where
 
         let mut handle = if effective_offset > 0 {
             let expected = saved_meta.as_ref().unwrap();
-            match session
-                .start_blob_download(remote_path, effective_offset, None)
-                .await
-            {
+            match start_blob_download_cancellable(session, remote_path, effective_offset, cancel_rx).await? {
                 Ok(h)
                     if h.meta.offset == effective_offset
                         && h.meta.size == expected.size
@@ -1211,9 +1276,8 @@ where
                     file.set_len(0)
                         .await
                         .map_err(|e| DshError::Network(format!("截断本地文件失败: {e}")))?;
-                    session
-                        .start_blob_download(remote_path, 0, None)
-                        .await
+                    start_blob_download_cancellable(session, remote_path, 0, cancel_rx)
+                        .await?
                         .map_err(map_link_error)?
                 }
                 Err(LinkError::Blob { ref code, .. })
@@ -1230,17 +1294,15 @@ where
                     file.set_len(0)
                         .await
                         .map_err(|e| DshError::Network(format!("截断本地文件失败: {e}")))?;
-                    session
-                        .start_blob_download(remote_path, 0, None)
-                        .await
+                    start_blob_download_cancellable(session, remote_path, 0, cancel_rx)
+                        .await?
                         .map_err(map_link_error)?
                 }
                 Err(err) => return Err(map_link_error(err)),
             }
         } else {
-            session
-                .start_blob_download(remote_path, 0, None)
-                .await
+            start_blob_download_cancellable(session, remote_path, 0, cancel_rx)
+                .await?
                 .map_err(map_link_error)?
         };
 
@@ -1269,7 +1331,19 @@ where
         let mut written_this_run = 0u64;
         let mut last_emit = Instant::now() - BLOB_PROGRESS_THROTTLE;
 
-        while let Some(ev) = handle.next_event().await {
+        loop {
+            let next_ev = tokio::select! {
+                biased;
+                _ = wait_blob_cancelled(cancel_rx) => {
+                    drop(handle);
+                    drop(writer);
+                    return Err(blob_cancelled_error());
+                }
+                ev = handle.next_event() => ev,
+            };
+            let Some(ev) = next_ev else {
+                break;
+            };
             match ev {
                 BlobEvent::Chunk { offset, data } => {
                     let expected = effective_offset
@@ -1426,6 +1500,134 @@ async fn connect_direct_one(
     ))
 }
 
+async fn wait_tunnel_stop(rx: &mut watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow_and_update() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
+/// Drives bidirectional WebSocket relay framing with active Ping/Pong keepalive,
+/// bounded send timeouts, and silent-blackhole liveness teardown.
+pub(crate) fn spawn_relay_ws_tunnel<S>(
+    ws_stream: S,
+    mut out_rx: mpsc::Receiver<WirePacket>,
+    in_tx: mpsc::Sender<WirePacket>,
+    ping_interval: Duration,
+    liveness_timeout: Duration,
+    write_timeout: Duration,
+) where
+    S: futures_util::Stream<
+            Item = std::result::Result<Message, tokio_tungstenite::tungstenite::Error>,
+        > + futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
+        + Unpin
+        + Send
+        + 'static,
+{
+    let (mut ws_tx, mut ws_rx) = ws_stream.split();
+    let started = Instant::now();
+    let last_rx_ms = Arc::new(AtomicU64::new(0));
+    let liveness_timeout_ms = liveness_timeout.as_millis().min(u64::MAX as u128) as u64;
+    let (pong_tx, mut pong_rx) = mpsc::channel::<tokio_tungstenite::tungstenite::Bytes>(8);
+    let (stop_tx, mut stop_rx_w) = watch::channel(false);
+    let mut stop_rx_r = stop_tx.subscribe();
+
+    let last_rx_w = Arc::clone(&last_rx_ms);
+    let stop_tx_w = stop_tx.clone();
+    tokio::spawn(async move {
+        let mut ping_ticker = tokio::time::interval(ping_interval);
+        ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Consume the immediate first tick so ping fires after one full interval.
+        ping_ticker.tick().await;
+
+        loop {
+            tokio::select! {
+                biased;
+                _ = wait_tunnel_stop(&mut stop_rx_w) => break,
+                maybe_pong = pong_rx.recv() => {
+                    if let Some(payload) = maybe_pong {
+                        match tokio::time::timeout(write_timeout, ws_tx.send(Message::Pong(payload))).await {
+                            Ok(Ok(())) => {}
+                            _ => break,
+                        }
+                    }
+                }
+                _ = ping_ticker.tick() => {
+                    let now_ms = started.elapsed().as_millis() as u64;
+                    let last_ms = last_rx_w.load(Ordering::Relaxed);
+                    if now_ms.saturating_sub(last_ms) >= liveness_timeout_ms {
+                        tracing::debug!(
+                            elapsed_ms = now_ms.saturating_sub(last_ms),
+                            timeout_ms = liveness_timeout_ms,
+                            "relay ws tunnel liveness timeout; closing"
+                        );
+                        break;
+                    }
+                    let ping_msg = Message::Ping(tokio_tungstenite::tungstenite::Bytes::new());
+                    match tokio::time::timeout(write_timeout, ws_tx.send(ping_msg)).await {
+                        Ok(Ok(())) => {}
+                        _ => break,
+                    }
+                }
+                maybe_pkt = out_rx.recv() => {
+                    let Some(pkt) = maybe_pkt else {
+                        break;
+                    };
+                    let Ok(raw) = encode_packet(&pkt) else {
+                        break;
+                    };
+                    match tokio::time::timeout(write_timeout, ws_tx.send(Message::Binary(raw))).await {
+                        Ok(Ok(())) => {}
+                        _ => break,
+                    }
+                }
+            }
+        }
+        let _ = stop_tx_w.send(true);
+        let _ = tokio::time::timeout(write_timeout.min(Duration::from_secs(2)), ws_tx.close()).await;
+    });
+
+    let last_rx_r = Arc::clone(&last_rx_ms);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                _ = wait_tunnel_stop(&mut stop_rx_r) => break,
+                next = ws_rx.next() => {
+                    match next {
+                        Some(Ok(Message::Binary(raw))) => {
+                            last_rx_r.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+                            match decode_packet(raw) {
+                                Ok(pkt) => {
+                                    if in_tx.send(pkt).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        Some(Ok(Message::Ping(payload))) => {
+                            last_rx_r.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+                            let _ = pong_tx.try_send(payload);
+                        }
+                        Some(Ok(Message::Pong(_))) => {
+                            last_rx_r.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+                        }
+                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                        Some(Ok(_)) => {}
+                    }
+                }
+            }
+        }
+        let _ = stop_tx.send(true);
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn connect_relay_one(
     server_origin: &str,
@@ -1471,38 +1673,17 @@ async fn connect_relay_one(
             message: "relay WS upgrade missing X-MLNK-Connection-Id header".into(),
         })?;
 
-    let (mut ws_tx, mut ws_rx) = ws_stream.split();
-    let (out_tx, mut out_rx) = mpsc::channel::<WirePacket>(64);
+    let (out_tx, out_rx) = mpsc::channel::<WirePacket>(64);
     let (in_tx, mut in_rx) = mpsc::channel::<WirePacket>(64);
 
-    tokio::spawn(async move {
-        while let Some(pkt) = out_rx.recv().await {
-            let Ok(raw) = encode_packet(&pkt) else {
-                break;
-            };
-            if ws_tx.send(Message::Binary(raw)).await.is_err() {
-                break;
-            }
-        }
-        let _ = ws_tx.close().await;
-    });
-
-    tokio::spawn(async move {
-        while let Some(Ok(msg)) = ws_rx.next().await {
-            match msg {
-                Message::Binary(raw) => match decode_packet(raw) {
-                    Ok(pkt) => {
-                        if in_tx.send(pkt).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                },
-                Message::Close(_) => break,
-                _ => {}
-            }
-        }
-    });
+    spawn_relay_ws_tunnel(
+        ws_stream,
+        out_rx,
+        in_tx,
+        RELAY_TUNNEL_PING_INTERVAL,
+        RELAY_TUNNEL_LIVENESS_TIMEOUT,
+        RELAY_TUNNEL_WRITE_TIMEOUT,
+    );
 
     let outcome = client_handshake_channels(
         &out_tx,
@@ -1617,5 +1798,110 @@ mod tests {
             blob_meta_sidecar_path(p),
             PathBuf::from("/tmp/downloads/video.part.mlnk-meta")
         );
+    }
+
+    #[tokio::test]
+    async fn relay_ws_tunnel_stays_alive_with_pong_and_replies_to_ping() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (server_pong_tx, server_pong_rx) = oneshot::channel::<Vec<u8>>();
+
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let (mut tx, mut rx) = ws.split();
+            let mut ping_count = 0usize;
+            let mut sent_ping = false;
+            let mut pong_tx = Some(server_pong_tx);
+            while let Some(Ok(msg)) = rx.next().await {
+                match msg {
+                    Message::Ping(p) => {
+                        ping_count += 1;
+                        tx.send(Message::Pong(p)).await.unwrap();
+                        if !sent_ping {
+                            sent_ping = true;
+                            tx.send(Message::Ping(tokio_tungstenite::tungstenite::Bytes::from_static(b"srv")))
+                                .await
+                                .unwrap();
+                        }
+                    }
+                    Message::Pong(p) => {
+                        if let Some(ch) = pong_tx.take() {
+                            let _ = ch.send(p.to_vec());
+                        }
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            ping_count
+        });
+
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        let (_out_tx, out_rx) = mpsc::channel::<WirePacket>(8);
+        let (in_tx, mut in_rx) = mpsc::channel::<WirePacket>(8);
+
+        spawn_relay_ws_tunnel(
+            ws,
+            out_rx,
+            in_tx,
+            Duration::from_millis(40),
+            Duration::from_millis(160),
+            Duration::from_millis(500),
+        );
+
+        let echoed = tokio::time::timeout(Duration::from_secs(2), server_pong_rx)
+            .await
+            .expect("client must reply pong to server ping")
+            .unwrap();
+        assert_eq!(echoed, b"srv");
+
+        // Keep alive well beyond liveness_timeout because server answers pings with pongs.
+        tokio::time::sleep(Duration::from_millis(260)).await;
+        assert!(
+            in_rx.try_recv().is_err(),
+            "tunnel should stay open while pongs arrive"
+        );
+        drop(_out_tx);
+        let pings = tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("server task should terminate cleanly")
+            .unwrap();
+        assert!(pings >= 3, "expected periodic keepalive pings, got {pings}");
+    }
+
+    #[tokio::test]
+    async fn relay_ws_tunnel_closes_on_silent_blackhole() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            // Do not poll ws so tungstenite never auto-replies Pong (simulates a 5G NAT blackhole).
+            let _keep_open = ws;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        let (out_tx, out_rx) = mpsc::channel::<WirePacket>(8);
+        let (in_tx, mut in_rx) = mpsc::channel::<WirePacket>(8);
+
+        spawn_relay_ws_tunnel(
+            ws,
+            out_rx,
+            in_tx,
+            Duration::from_millis(35),
+            Duration::from_millis(120),
+            Duration::from_millis(500),
+        );
+
+        let closed = tokio::time::timeout(Duration::from_secs(2), in_rx.recv()).await;
+        assert!(
+            matches!(closed, Ok(None)),
+            "tunnel must close in_rx on silent blackhole, got {closed:?}"
+        );
+        assert!(out_tx.is_closed(), "writer task must exit and close out_rx");
+        server.abort();
     }
 }

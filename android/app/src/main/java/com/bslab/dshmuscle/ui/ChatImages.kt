@@ -78,6 +78,7 @@ class ChatImageSource(
 }
 
 val LocalChatImages = compositionLocalOf<ChatImageSource?> { null }
+val LocalChatLinkOnline = compositionLocalOf { true }
 
 /**
  * Decodes chat previews with bounded concurrency, memory and disk. Entries are keyed by
@@ -148,23 +149,16 @@ class ChatImageLoader(
         val mem = memory.get(sk)
         val diskEntry = if (mem == null) disk.get(sk) else null
         val knownFp = mem?.fingerprint ?: diskEntry?.fingerprint
-        if (knownFp != null) {
-            val live = try {
-                ChatImageFetcher.probe(read)
-            } catch (e: ChatImageException) {
-                if (e.kind == ChatImageErrorKind.Network) {
-                    if (mem != null) return mem.image
-                    if (diskEntry != null) {
-                        val img = decodeOrNull(diskEntry.bytes)
-                        if (img != null) {
-                            if (gen == generation) memory.put(sk, Cached(img, diskEntry.fingerprint))
-                            return img
-                        }
-                    }
-                }
-                throw e
-            }
-            if (ChatImageFetcher.fingerprintsMatch(knownFp, live)) {
+        val nativeDl = source.downloadNative
+        val outcome = ChatImageFetcher.revalidateOrFetch(
+            knownFp = knownFp,
+            chunkSize = source.chunkSize,
+            tempDir = diskDir,
+            downloadNative = if (nativeDl != null) ({ tempFile -> nativeDl(key.path, tempFile) }) else null,
+            readChunk = read,
+        )
+        val fetched = when (outcome) {
+            is ChatImageFetcher.RevalidateResult.UseCache -> {
                 if (mem != null) return mem.image
                 if (diskEntry != null) {
                     val img = decodeOrNull(diskEntry.bytes)
@@ -174,15 +168,16 @@ class ChatImageLoader(
                     }
                     disk.remove(sk)
                 }
+                if (outcome.networkError != null) throw outcome.networkError
+                ChatImageFetcher.fetchWithNativeFallback(
+                    chunkSize = source.chunkSize,
+                    tempDir = diskDir,
+                    downloadNative = if (nativeDl != null) ({ tempFile -> nativeDl(key.path, tempFile) }) else null,
+                    readChunk = read,
+                )
             }
+            is ChatImageFetcher.RevalidateResult.Fresh -> outcome.image
         }
-        val nativeDl = source.downloadNative
-        val fetched = ChatImageFetcher.fetchWithNativeFallback(
-            chunkSize = source.chunkSize,
-            tempDir = diskDir,
-            downloadNative = if (nativeDl != null) ({ tempFile -> nativeDl(key.path, tempFile) }) else null,
-            readChunk = read,
-        )
         val img = decodeSampled(fetched.bytes)
         if (gen == generation) {
             disk.put(sk, fetched.fingerprint, fetched.bytes)
@@ -235,6 +230,7 @@ private val SingleMaxHeight = 320.dp
 @Composable
 private fun rememberTileState(path: String): Pair<TileState, () -> Unit> {
     val src = LocalChatImages.current
+    val online = LocalChatLinkOnline.current
     val key = remember(src, path) { src?.key(path) }
     var attempt by remember(key) { mutableIntStateOf(0) }
     var state by remember(key) {
@@ -242,6 +238,18 @@ private fun rememberTileState(path: String): Pair<TileState, () -> Unit> {
             key?.let { src?.loader?.peek(it) }?.let { TileState.Ready(it) }
                 ?: if (src == null) TileState.Failed(ChatImageErrorKind.Denied, false) else TileState.Loading,
         )
+    }
+    var wasOffline by remember(key) { mutableStateOf(!online) }
+    LaunchedEffect(key, online) {
+        if (!online) {
+            wasOffline = true
+        } else if (wasOffline) {
+            wasOffline = false
+            val cur = state
+            if (cur is TileState.Loading || (cur is TileState.Failed && cur.kind == ChatImageErrorKind.Network)) {
+                attempt++
+            }
+        }
     }
     LaunchedEffect(key, attempt) {
         val s = src ?: return@LaunchedEffect

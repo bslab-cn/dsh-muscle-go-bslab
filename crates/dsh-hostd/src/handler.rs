@@ -131,7 +131,10 @@ pub struct HostContext {
 
 impl HostContext {
     pub fn new(config: HostdConfig, trust: Arc<TrustStore>) -> Self {
-        let blob_guard = BlobGuard::new(&config.allowed_roots);
+        let blob_guard = BlobGuard::with_readonly_roots(
+            &config.allowed_roots,
+            &config.readonly_download_roots,
+        );
         let audit = Arc::new(AuditLedger::open(&config.data_dir));
         let lockdown_path = config.data_dir.join("lockdown.json");
         let persisted_lock = load_lockdown(&lockdown_path);

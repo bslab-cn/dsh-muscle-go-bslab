@@ -1295,3 +1295,99 @@ test("createIpcClient supports Windows TCP loopback endpoint JSON with ipcToken 
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("gatewayAdapter converts legacy workspaceFiles flat path to location and resolves relative paths", async () => {
+  const seen = [];
+  const gw = {
+    async dispatchRpc(endpoint, envelope) {
+      seen.push({ endpoint, args: envelope.args });
+      if (endpoint === "workspace/list") {
+        return {
+          ok: true,
+          value: [{ id: "ws-1", path: "/Users/demo/project", sessionIds: ["sess-1"] }]
+        };
+      }
+      if (endpoint === "workspaceFiles/readBytes") {
+        assert.ok(envelope.args.location && !("path" in envelope.args));
+        return { ok: true, value: { data: new Uint8Array([1, 2, 3]), eof: true, bytes: 3, offset: 0 } };
+      }
+      if (endpoint === "workspaceFiles/list") {
+        assert.ok(envelope.args.location && !("path" in envelope.args));
+        return { ok: true, value: { path: "", entries: [], truncated: false } };
+      }
+      return { ok: true, value: {} };
+    }
+  };
+  const adapter = createGatewayAdapter({ typertGateway: gw });
+
+  // 1) Absolute path from legacy client (e.g. v2.6.8 clicking APK link)
+  const chunk = await adapter.call("workspaceFiles/readBytes", {
+    workspaceFileScopeId: "sess-1",
+    path: "/Users/demo/v2.6.9.apk",
+    options: { range: { offset: 0, length: 65536 } }
+  });
+  assert.equal(chunk.data, Buffer.from([1, 2, 3]).toString("base64"));
+  assert.deepEqual(seen[0].args.location, { path: "/Users/demo/v2.6.9.apk" });
+
+  // 2) Relative "." from legacy client resolves against workspace root
+  await adapter.call("workspaceFiles/list", { workspaceFileScopeId: "sess-1", path: "." });
+  const listCall = seen.find((c) => c.endpoint === "workspaceFiles/list");
+  assert.deepEqual(listCall.args.location, { path: "/Users/demo/project" });
+
+  // 3) Relative child path resolves against cached workspace root (no second workspace/list)
+  const beforeWsCalls = seen.filter((c) => c.endpoint === "workspace/list").length;
+  await adapter.call("workspaceFiles/read", {
+    workspaceFileScopeId: "sess-1",
+    path: "docs/readme.md",
+    range: { offset: 1, limit: 100 }
+  });
+  const readCall = seen.find((c) => c.endpoint === "workspaceFiles/read");
+  assert.deepEqual(readCall.args.location, { path: "/Users/demo/project/docs/readme.md" });
+  assert.equal(seen.filter((c) => c.endpoint === "workspace/list").length, beforeWsCalls);
+
+  // 4) Relative path with options.baseFile stays relative
+  await adapter.call("workspaceFiles/readBytes", {
+    workspaceFileScopeId: "sess-1",
+    path: "img.png",
+    options: { baseFile: "/Users/demo/project/README.md" }
+  });
+  const baseCall = seen[seen.length - 1];
+  assert.deepEqual(baseCall.args.location, { path: "img.png" });
+});
+
+test("gatewayAdapter falls back to legacy workspaceFiles flat path when older DSH rejects location", async () => {
+  const seen = [];
+  const gw = {
+    async dispatchRpc(endpoint, envelope) {
+      seen.push({ endpoint, args: envelope.args });
+      if ("location" in envelope.args) {
+        return {
+          ok: false,
+          error: {
+            code: "INVALID_ARGS",
+            message: 'typert gateway: workspaceFiles/readBytes: args fields do not match the descriptor: missing "path"; unexpected "location"'
+          }
+        };
+      }
+      return { ok: true, value: { data: new Uint8Array([9, 8]), eof: true, bytes: 2, offset: 0 } };
+    }
+  };
+  const adapter = createGatewayAdapter({ typertGateway: gw });
+  const r1 = await adapter.call("workspaceFiles/readBytes", {
+    workspaceFileScopeId: "sess-old",
+    location: { path: "/tmp/a.bin" },
+    options: { range: { offset: 0, length: 64 } }
+  });
+  assert.equal(r1.data, Buffer.from([9, 8]).toString("base64"));
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].args.path, "/tmp/a.bin");
+  assert.equal("location" in seen[1].args, false);
+
+  // Subsequent call uses cached legacy dialect directly (1 call, not 2)
+  await adapter.call("workspaceFiles/readBytes", {
+    workspaceFileScopeId: "sess-old",
+    location: { path: "/tmp/b.bin" }
+  });
+  assert.equal(seen.length, 3);
+  assert.equal(seen[2].args.path, "/tmp/b.bin");
+});

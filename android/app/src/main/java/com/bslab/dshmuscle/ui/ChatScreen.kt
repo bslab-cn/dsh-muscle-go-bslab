@@ -523,6 +523,7 @@ fun ChatScreen(
                 } else {
                     CompositionLocalProvider(
                         LocalChatImages provides imageSource,
+                        LocalChatLinkOnline provides (state.link == Link.Online),
                         LocalDeliveredPaths provides deliveredPaths,
                     ) {
                         LazyColumn(
@@ -810,6 +811,7 @@ fun ChatScreen(
                         onDraftChange = { t -> vm.saveDraft(chat.sessionId, t) },
                         onConsumeInsert = vm::consumeInsert,
                         onConsumeImage = vm::consumeCapturedImage,
+                        onConsumeImages = vm::consumeCapturedImages,
                         onQueryFileRefs = vm::queryFileReferences,
                         onClearFileRefs = vm::clearFileReferences,
                         onAttachFile = vm::stageAttachmentFile,
@@ -836,6 +838,7 @@ fun ChatScreen(
                         initialDraft = initialDraft,
                         pendingInsert = state.pendingInsert,
                         pendingImage = state.pendingCapturedImage,
+                        pendingImages = state.pendingCapturedImages,
                         running = chat.running,
                         enabled = state.link == Link.Online,
                         offlineQueueEnabled = state.link != Link.Online && state.host != null,

@@ -2,6 +2,13 @@ package com.bslab.dshmuscle.data
 
 import com.bslab.dshmuscle.FileDownload
 import com.bslab.dshmuscle.PocketFailure
+import com.bslab.dshmuscle.runCancellableBlockingIo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,6 +17,9 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class WorkspaceDownloadCoordinatorTest {
     @Test
@@ -402,6 +412,170 @@ class WorkspaceDownloadCoordinatorTest {
             }
         } finally {
             dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun nativeBinaryDownloadCancellationCleansTempFilesWithoutRetryOrFallback() = runBlocking {
+        val dir = Files.createTempDirectory("dsh_dl_cancel_test").toFile()
+        try {
+            val resumeStore = WorkspaceResumeStore(File(dir, "resume"))
+            val tmpFile = File(dir, "video.part")
+            val sidecarFile = File("${tmpFile.absolutePath}.mlnk-meta")
+            val destFile = File(dir, "video.mp4")
+            var nativeCalls = 0
+            var fallbackCalls = 0
+
+            val coord = WorkspaceDownloadCoordinator(
+                resumeStore = resumeStore,
+                transientErrorCodes = setOf("NETWORK_ERROR", "CANCELLED"),
+                hasHostOps = { false },
+                fetchCommands = {
+                    fallbackCalls++
+                    emptyList()
+                },
+                onHostOpsDiscovered = { _, _ -> },
+                executeCommand = { _, _ ->
+                    fallbackCalls++
+                    null
+                },
+                readWorkspaceBytes = { _, _, _, _ ->
+                    fallbackCalls++
+                    error("must not fall back to chunk download on cancel")
+                },
+                findCoveringSession = { _, _ -> null },
+                isLanRpcActive = { false },
+                commitAtomically = { _, _ ->
+                    fallbackCalls++
+                    false
+                },
+                nativeBinaryDownloader = { _, tmp, _, _ ->
+                    nativeCalls++
+                    tmp.writeBytes(byteArrayOf(1, 2, 3, 4))
+                    sidecarFile.writeText("""{"size":1024,"mtimeMs":123}""")
+                    throw PocketFailure("CANCELLED", "下载已取消")
+                },
+            )
+
+            try {
+                coord.downloadToDestination(
+                    hostId = "h1",
+                    sessionId = "s1",
+                    cleanPath = "/tmp/video.mp4",
+                    fileName = "video.mp4",
+                    tmpFile = tmpFile,
+                    destFile = destFile,
+                    cacheBaseDir = dir,
+                    startedAtMs = 1000L,
+                    isCurrent = { true },
+                    onProgress = {},
+                )
+                fail("expected CancellationException")
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                // Expected.
+            }
+
+            assertEquals("must not retry on CANCELLED", 1, nativeCalls)
+            assertEquals("must not fall back or commit on CANCELLED", 0, fallbackCalls)
+            assertFalse("temp file must be deleted on cancel", tmpFile.exists())
+            assertFalse("sidecar meta file must be deleted on cancel", sidecarFile.exists())
+            assertFalse("dest file must not be created on cancel", destFile.exists())
+
+            // Direct CancellationException thrown by downloader must also clean up temp and sidecar files.
+            val ceTmp = File(dir, "ce.part")
+            val ceSidecar = File("${ceTmp.absolutePath}.mlnk-meta")
+            val ceDest = File(dir, "ce.mp4")
+            val ceCoord = WorkspaceDownloadCoordinator(
+                resumeStore = resumeStore,
+                transientErrorCodes = setOf("NETWORK_ERROR"),
+                hasHostOps = { false },
+                fetchCommands = { error("must not fall back") },
+                onHostOpsDiscovered = { _, _ -> },
+                executeCommand = { _, _ -> error("must not fall back") },
+                readWorkspaceBytes = { _, _, _, _ -> error("must not fall back") },
+                findCoveringSession = { _, _ -> null },
+                isLanRpcActive = { false },
+                commitAtomically = { _, _ -> error("must not commit") },
+                nativeBinaryDownloader = { _, tmp, _, _ ->
+                    tmp.writeBytes(byteArrayOf(5, 6, 7))
+                    ceSidecar.writeText("""{"size":1024,"mtimeMs":456}""")
+                    throw CancellationException("下载已取消")
+                },
+            )
+            try {
+                ceCoord.downloadToDestination(
+                    hostId = "h1",
+                    sessionId = "s1",
+                    cleanPath = "/tmp/ce.mp4",
+                    fileName = "ce.mp4",
+                    tmpFile = ceTmp,
+                    destFile = ceDest,
+                    cacheBaseDir = dir,
+                    startedAtMs = 1000L,
+                    isCurrent = { true },
+                    onProgress = {},
+                )
+                fail("expected CancellationException")
+            } catch (_: CancellationException) {
+                // Expected.
+            }
+            assertFalse("temp file must be deleted on CancellationException", ceTmp.exists())
+            assertFalse("sidecar meta file must be deleted on CancellationException", ceSidecar.exists())
+            assertFalse("dest file must not be created on CancellationException", ceDest.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun runCancellableBlockingIoSignalsCancelImmediatelyWhileWorkerBlocks() = runBlocking {
+        val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val startedLatch = CountDownLatch(1)
+            val releaseLatch = CountDownLatch(1)
+            val workerExitedLatch = CountDownLatch(1)
+            val cancelSignalled = AtomicBoolean(false)
+            val cancelSignalledLatch = CountDownLatch(1)
+            val callerCancelled = AtomicBoolean(false)
+
+            val job = launch(Dispatchers.Default) {
+                try {
+                    runCancellableBlockingIo(
+                        scope = ioScope,
+                        onCancel = {
+                            cancelSignalled.set(true)
+                            cancelSignalledLatch.countDown()
+                            releaseLatch.countDown()
+                        },
+                    ) {
+                        startedLatch.countDown()
+                        try {
+                            releaseLatch.await(10, TimeUnit.SECONDS)
+                        } finally {
+                            workerExitedLatch.countDown()
+                        }
+                    }
+                } catch (_: CancellationException) {
+                    callerCancelled.set(true)
+                }
+            }
+
+            assertTrue("blocking worker should start", startedLatch.await(2, TimeUnit.SECONDS))
+            job.cancel()
+
+            assertTrue(
+                "onCancel must fire immediately while worker is blocked",
+                cancelSignalledLatch.await(1, TimeUnit.SECONDS),
+            )
+            assertTrue(cancelSignalled.get())
+            assertTrue(
+                "blocking worker must exit cleanly after cancel signal",
+                workerExitedLatch.await(1, TimeUnit.SECONDS),
+            )
+            job.join()
+            assertTrue("caller coroutine must observe CancellationException", callerCancelled.get())
+        } finally {
+            ioScope.cancel()
         }
     }
 }

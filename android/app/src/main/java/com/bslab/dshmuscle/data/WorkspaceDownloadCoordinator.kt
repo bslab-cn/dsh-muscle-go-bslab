@@ -190,8 +190,15 @@ class WorkspaceDownloadCoordinator(
                 )
                 return NativeDownloadOutcome.Succeeded
             } catch (ce: CancellationException) {
+                if (tmpFile.exists()) runCatching { tmpFile.delete() }
+                if (sidecarFile.exists()) runCatching { sidecarFile.delete() }
                 throw ce
             } catch (pf: PocketFailure) {
+                if (pf.code == "CANCELLED") {
+                    if (tmpFile.exists()) tmpFile.delete()
+                    if (sidecarFile.exists()) sidecarFile.delete()
+                    throw CancellationException("下载已取消")
+                }
                 if (pf.code in NATIVE_FALLBACK_CODES) {
                     if (tmpFile.exists()) tmpFile.delete()
                     if (sidecarFile.exists()) sidecarFile.delete()

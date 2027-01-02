@@ -1285,3 +1285,111 @@ async fn offline_cloud_lan_discovery_connect_stealth_and_lockdown() {
     let _ = writer_task.await;
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn pocket_client_blob_download_cancel_stops_stream_and_skips_audit() {
+    const CANCEL_BLOB_SIZE: usize = 32 * 1024 * 1024;
+    let relay_dir = tempfile::tempdir().unwrap();
+    let host_dir = tempfile::tempdir().unwrap();
+    let media_dir = tempfile::tempdir().unwrap();
+    let download_dir = tempfile::tempdir().unwrap();
+
+    let (blob_bytes, _) = generate_test_bytes(CANCEL_BLOB_SIZE);
+    std::fs::write(media_dir.path().join("cancel_32mb.bin"), &blob_bytes).unwrap();
+
+    let relay = RelayServer::bind(RelayConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        data_dir: relay_dir.path().to_path_buf(),
+        admin_email: Some("owner@bslab.local".into()),
+        admin_password: Some("MuscleLink#2026".into()),
+        pbkdf2_iterations: 50_000,
+        ..RelayConfig::default()
+    })
+    .await
+    .unwrap();
+    let relay_origin = relay.http_origin();
+
+    let mut host_cfg = HostdConfig::default_with_data_dir(host_dir.path().to_path_buf());
+    host_cfg.device_id = Some("host-cancel-e2e".into());
+    host_cfg.device_name = "Mac Studio Cancel".into();
+    host_cfg.direct_ipv4_bind = Some("127.0.0.1:0".parse().unwrap());
+    host_cfg.direct_ipv6_bind = None;
+    host_cfg.advertise_loopback = true;
+    host_cfg.relay_url = Some(relay_origin.clone());
+    host_cfg.relay_email = Some("owner@bslab.local".into());
+    host_cfg.relay_password = Some("MuscleLink#2026".into());
+    host_cfg.allowed_roots = vec![media_dir.path().to_path_buf()];
+    let host = HostDaemon::start(host_cfg).await.unwrap();
+    let host_id = host.device_id().to_string();
+    let ticket = host.create_pairing_ticket();
+
+    let client = PocketClient::new(Some(&relay_origin), "TestPhoneCancel", "2.6.11").unwrap();
+    client
+        .login_with_password("owner@bslab.local", "MuscleLink#2026")
+        .await
+        .unwrap();
+    wait_host_online(&client, &host_id).await;
+    client
+        .set_pairing_hint(Some(host_id.clone()), ticket.token, ticket.direct)
+        .await;
+    client.connect_host(&host_id, None).await.unwrap();
+
+    // Verify pre-cancelled token returns CANCELLED immediately without contacting host.
+    let dest_pre = download_dir.path().join("pre_cancelled.bin");
+    let (_pre_tx, pre_rx) = tokio::sync::watch::channel(true);
+    let pre_err = client
+        .download_blob_to_path_cancellable("cancel_32mb.bin", dest_pre.to_str().unwrap(), 0, pre_rx, |_, _| {})
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(pre_err, dsh_core::DshError::Rpc { ref code, .. } if code == "CANCELLED"),
+        "expected CANCELLED for pre-cancelled download, got: {pre_err:?}"
+    );
+
+    // Cancel mid-stream after the first progress callback.
+    let dest = download_dir.path().join("cancelled.bin");
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let cancel_tx_cb = cancel_tx.clone();
+    let started = Instant::now();
+    let err = client
+        .download_blob_to_path_cancellable(
+            "cancel_32mb.bin",
+            dest.to_str().unwrap(),
+            0,
+            cancel_rx,
+            move |received, _total| {
+                if received > 0 {
+                    let _ = cancel_tx_cb.send(true);
+                }
+            },
+        )
+        .await
+        .unwrap_err();
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(err, dsh_core::DshError::Rpc { ref code, .. } if code == "CANCELLED"),
+        "expected CANCELLED error, got: {err:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "cancel should return promptly, took {elapsed:?}"
+    );
+
+    // Give hostd a brief moment to process BlobError(CANCELLED) and stop sending.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let completed_audit = host.recent_audit(100).into_iter().any(|entry| {
+        entry.event == "blob.download"
+            && entry
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("cancel_32mb.bin"))
+    });
+    assert!(
+        !completed_audit,
+        "cancelled download must not record blob.download completion in host audit ledger"
+    );
+
+    client.disconnect().await;
+    host.shutdown().await;
+    relay.shutdown().await;
+}

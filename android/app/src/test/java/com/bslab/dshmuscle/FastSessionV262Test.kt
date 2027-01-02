@@ -167,6 +167,54 @@ class FastSessionV262Test {
     }
 
     @Test
+    fun viewedPinPolicySkipsAcknowledgeWhenLoadErrorPresent() {
+        val errorChat = ChatState(
+            sessionId = "s1",
+            title = "Demo",
+            loading = false,
+            running = false,
+            loadError = ChatLoadTimeoutPolicy.FOLLOW_LOAD_TIMEOUT_MESSAGE,
+        )
+        assertFalse(
+            ViewedPinPolicy.shouldAcknowledgeViewed(
+                visible = true,
+                inWorkspace = true,
+                linkOnline = true,
+                chat = errorChat,
+                pinnedIds = listOf("s1"),
+                pendingRequestSessionIds = emptySet(),
+                runningSessionIds = emptySet(),
+            ),
+        )
+
+        val blankErrorChat = errorChat.copy(loadError = "   ")
+        assertTrue(
+            ViewedPinPolicy.shouldAcknowledgeViewed(
+                visible = true,
+                inWorkspace = true,
+                linkOnline = true,
+                chat = blankErrorChat,
+                pinnedIds = listOf("s1"),
+                pendingRequestSessionIds = emptySet(),
+                runningSessionIds = emptySet(),
+            ),
+        )
+
+        val healthyChat = errorChat.copy(loadError = null)
+        assertTrue(
+            ViewedPinPolicy.shouldAcknowledgeViewed(
+                visible = true,
+                inWorkspace = true,
+                linkOnline = true,
+                chat = healthyChat,
+                pinnedIds = listOf("s1"),
+                pendingRequestSessionIds = emptySet(),
+                runningSessionIds = emptySet(),
+            ),
+        )
+    }
+
+    @Test
     fun downloadRouteFormatterShowsDirectOpeningLabelWithoutMisleadingProbeText() {
         assertTrue(DownloadRouteFormatter.isDirectTransportRoute("direct_lan"))
         assertTrue(DownloadRouteFormatter.isDirectTransportRoute("direct_ipv6"))

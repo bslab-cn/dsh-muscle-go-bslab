@@ -8,7 +8,113 @@ import { slimSessionFollowFrame, slimSessionPage } from "./session-slimmer.mjs";
 
 const MAX_DIR_ENTRIES = 500;
 const DEFAULT_TERMINAL_BUFFER_BYTES = 256 * 1024;
+const WORKSPACE_LOCATION_ENDPOINTS = new Set([
+  "workspaceFiles/list",
+  "workspaceFiles/read",
+  "workspaceFiles/readBytes",
+  "workspaceFiles/stat"
+]);
+const MAX_SESSION_ROOT_CACHE = 200;
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const VIDEO_EXTS = new Set([".mp4", ".mov", ".m4v", ".webm", ".mkv"]);
+const IGNORED_VIDEO_SCAN_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".trash",
+  "dist",
+  "cache",
+  ".cache",
+  "tmp",
+  "build"
+]);
+const SENSITIVE_PATH_SEGMENTS = new Set([".ssh", ".aws", ".gnupg", ".kube", ".config"]);
+const MIN_VIDEO_SIZE_BYTES = 1024;
+const MAX_WORKSPACE_VIDEOS = 40;
+const MAX_WORKSPACE_SCAN_DEPTH = 4;
+
+function isSensitiveVideoPath(rawPath) {
+  if (typeof rawPath !== "string" || !rawPath || rawPath.includes("\0")) return true;
+  const segments = rawPath.split(/[/\\]+/).filter(Boolean);
+  for (const seg of segments) {
+    if (SENSITIVE_PATH_SEGMENTS.has(seg.toLowerCase())) return true;
+  }
+  const base = path.basename(rawPath).toLowerCase();
+  if (base.startsWith(".env")) return true;
+  return false;
+}
+
+async function scanWorkspaceVideos(
+  workspacePath,
+  { maxDepth = MAX_WORKSPACE_SCAN_DEPTH, limit = MAX_WORKSPACE_VIDEOS } = {}
+) {
+  if (
+    typeof workspacePath !== "string" ||
+    !workspacePath.trim() ||
+    workspacePath.includes("\0") ||
+    !path.isAbsolute(workspacePath) ||
+    isSensitiveVideoPath(workspacePath)
+  ) {
+    return [];
+  }
+  const resolvedRoot = path.resolve(workspacePath);
+  if (isSensitiveVideoPath(resolvedRoot)) return [];
+  let rootStat;
+  try {
+    rootStat = await fs.stat(resolvedRoot);
+  } catch {
+    return [];
+  }
+  if (!rootStat.isDirectory()) return [];
+
+  const projectName = path.basename(resolvedRoot);
+  const videos = [];
+
+  const walk = async (dir, depth) => {
+    if (videos.length >= limit || depth > maxDepth) return;
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (videos.length >= limit) return;
+      const entryName = ent.name;
+      if (entryName.startsWith(".") || entryName.startsWith("._")) continue;
+      const fullPath = path.join(dir, entryName);
+      if (isSensitiveVideoPath(fullPath)) continue;
+      if (ent.isDirectory()) {
+        if (IGNORED_VIDEO_SCAN_DIRS.has(entryName.toLowerCase())) continue;
+        await walk(fullPath, depth + 1);
+      } else if (ent.isFile()) {
+        const ext = path.extname(entryName).toLowerCase();
+        if (!VIDEO_EXTS.has(ext)) continue;
+        try {
+          const st = await fs.stat(fullPath);
+          if (!st.isFile() || st.size < MIN_VIDEO_SIZE_BYTES) continue;
+          videos.push({
+            path: fullPath,
+            fileName: entryName,
+            relPath: path.relative(resolvedRoot, fullPath),
+            trackId: "workspace",
+            trackName: "当前工作区",
+            projectName,
+            source: "workspace",
+            sizeBytes: st.size,
+            mtimeMs: st.mtimeMs,
+            modifiedAt: new Date(st.mtimeMs).toISOString()
+          });
+        } catch {}
+      }
+    }
+  };
+
+  await walk(resolvedRoot, 0);
+  return videos;
+}
 const VALID_PIN_ACTIONS = new Set([
   "pin",
   "move-top",
@@ -52,6 +158,60 @@ function isMethodNotFoundError(err) {
     msg.includes("unknown endpoint") ||
     msg.includes("not found")
   );
+}
+
+function isMissingLocationArgsError(err) {
+  const msg = String(err?.message || "");
+  return /missing\s+["']?location["']?/i.test(msg) || /unexpected\s+["']?path["']?/i.test(msg);
+}
+
+function isMissingPathArgsError(err) {
+  const msg = String(err?.message || "");
+  return /missing\s+["']?path["']?/i.test(msg) || /unexpected\s+["']?location["']?/i.test(msg);
+}
+
+function isAbsoluteWorkspacePath(rawPath) {
+  if (typeof rawPath !== "string" || !rawPath) return false;
+  return rawPath.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(rawPath) || rawPath.startsWith("\\\\");
+}
+
+function joinWorkspacePath(rootDir, rawPath) {
+  const trimmed = typeof rawPath === "string" ? rawPath.trim() : "";
+  if (!trimmed || trimmed === ".") return rootDir;
+  if (isAbsoluteWorkspacePath(trimmed)) return trimmed;
+  if (rootDir.startsWith("/")) {
+    return path.posix.resolve(rootDir, trimmed.replace(/\\/g, "/"));
+  }
+  return path.win32.resolve(rootDir, trimmed);
+}
+
+function extractWorkspaceRootForSession(workspaceListValue, sessionId) {
+  if (!sessionId) return null;
+  const list = Array.isArray(workspaceListValue)
+    ? workspaceListValue
+    : Array.isArray(workspaceListValue?.items)
+      ? workspaceListValue.items
+      : Array.isArray(workspaceListValue?.workspaces)
+        ? workspaceListValue.workspaces
+        : [];
+  for (const ws of list) {
+    if (!ws || typeof ws !== "object") continue;
+    const root =
+      (typeof ws.path === "string" && ws.path) ||
+      (typeof ws.rootDir === "string" && ws.rootDir) ||
+      (typeof ws.cwd === "string" && ws.cwd) ||
+      (typeof ws.directory === "string" && ws.directory) ||
+      "";
+    if (!root) continue;
+    if (Array.isArray(ws.sessionIds) && ws.sessionIds.includes(sessionId)) return root;
+    if (
+      Array.isArray(ws.sessions) &&
+      ws.sessions.some((s) => s === sessionId || (s && typeof s === "object" && (s.id === sessionId || s.sessionId === sessionId)))
+    ) {
+      return root;
+    }
+  }
+  return null;
 }
 
 function needsDirectoryFallback(code, message) {
@@ -332,13 +492,83 @@ export function createGatewayAdapter(
   {
     attentionTracker = null,
     timeoutMsFor = endpointTimeoutMs,
-    pinnedWorkspacesFile = path.join(os.homedir(), ".dsh", "storages", "pinned-workspaces.json")
+    pinnedWorkspacesFile = path.join(os.homedir(), ".dsh", "storages", "pinned-workspaces.json"),
+    tokenLedgerRuntime = undefined,
+    videoReviewRuntime = undefined
   } = {}
 ) {
   let injectedGateway = null;
   let injectedConnection = null;
   let ownerPeer = createOwnerPeer(ctx, injectedConnection);
   let pinQueue = Promise.resolve();
+  let workspaceFilesDialect = null; // "location" | "path" | null
+  const sessionRootCache = new Map(); // sessionId -> rootDir
+
+  const cacheSessionRoot = (sessionId, rootDir) => {
+    if (!sessionId || !rootDir) return;
+    if (sessionRootCache.size >= MAX_SESSION_ROOT_CACHE) {
+      const oldest = sessionRootCache.keys().next().value;
+      if (oldest !== undefined) sessionRootCache.delete(oldest);
+    }
+    sessionRootCache.set(sessionId, rootDir);
+  };
+
+  async function resolveSessionRootDir(gw, sessionId, signal) {
+    if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+    const cached = sessionRootCache.get(sessionId);
+    if (cached) return cached;
+
+    try {
+      const wfSvc = ctx?.get?.("workspaceFiles") ?? ctx?.workspaceFiles ?? null;
+      if (wfSvc && typeof wfSvc.scopeOf === "function") {
+        const scope = await wfSvc.scopeOf(sessionId, signal);
+        const rootDir = scope?.roots?.find((r) => typeof r?.rootDir === "string" && r.rootDir)?.rootDir;
+        if (rootDir) {
+          cacheSessionRoot(sessionId, rootDir);
+          return rootDir;
+        }
+      }
+    } catch {}
+
+    if (hasRpcDispatcher(gw)) {
+      try {
+        const wsList = await invokeGateway(gw, "workspace/list", {}, signal);
+        const rootDir = extractWorkspaceRootForSession(wsList, sessionId);
+        if (rootDir) {
+          cacheSessionRoot(sessionId, rootDir);
+          return rootDir;
+        }
+      } catch {}
+    }
+
+    return null;
+  }
+
+  async function buildWorkspaceLocationArgs(gw, endpoint, args, rawPath, signal) {
+    const keepRelativeForBaseFile =
+      endpoint === "workspaceFiles/readBytes" &&
+      typeof args?.options?.baseFile === "string" &&
+      args.options.baseFile.trim().length > 0;
+    let resolvedPath = rawPath;
+    if (!keepRelativeForBaseFile && !isAbsoluteWorkspacePath(resolvedPath)) {
+      const rootDir = await resolveSessionRootDir(gw, args.workspaceFileScopeId, signal);
+      if (rootDir) {
+        resolvedPath = joinWorkspacePath(rootDir, resolvedPath);
+      }
+    }
+    const next = { ...args };
+    delete next.path;
+    const existingLoc = args.location && typeof args.location === "object" && !Array.isArray(args.location) ? args.location : {};
+    next.location = { ...existingLoc, path: resolvedPath };
+    return next;
+  }
+
+  function buildWorkspaceLegacyPathArgs(args, rawPath) {
+    const next = { ...args };
+    delete next.location;
+    next.path = rawPath || ".";
+    return next;
+  }
 
   const withPinLock = (fn) => {
     const run = pinQueue.then(fn, fn);
@@ -432,6 +662,92 @@ export function createGatewayAdapter(
     if (endpoint === "session/canOpenWorkspacePath" || endpoint === "desktopFiles/canOpen") {
       return true;
     }
+    if (endpoint === "tokenLedger/summary") {
+      const runtime =
+        tokenLedgerRuntime !== undefined ? tokenLedgerRuntime : globalThis.__DSH_TOKEN_LEDGER_RUNTIME__;
+      if (!runtime || typeof runtime.summary !== "function") {
+        return {
+          ok: false,
+          installed: false,
+          error: "电脑端未启用 Token 账本插件（dsh-token-ledger-bslab）"
+        };
+      }
+      try {
+        const query = {
+          month: typeof args.month === "string" ? args.month : undefined,
+          view: typeof args.view === "string" ? args.view : undefined,
+          refresh: args.refresh === true || args.refresh === "1" || args.refresh === "true" ? "1" : undefined,
+          subs: typeof args.subs === "string" ? args.subs : undefined
+        };
+        const summary = await runtime.summary(query);
+        return { ok: true, installed: true, summary };
+      } catch (err) {
+        return {
+          ok: false,
+          installed: true,
+          error: String(err?.message || err).slice(0, 240)
+        };
+      }
+    }
+    if (endpoint === "videoReview/videos") {
+      const runtime =
+        videoReviewRuntime !== undefined ? videoReviewRuntime : globalThis.__DSH_VIDEO_REVIEW_RUNTIME__;
+      const hasPlugin = Boolean(runtime && typeof runtime.listVideos === "function");
+      const limit = Math.max(1, Math.min(Number(args.limit) || 80, 120));
+      const trackFilter = typeof args.track === "string" ? args.track : "";
+      const byPath = new Map();
+      let tracks = [];
+
+      const workspaceVideos = await scanWorkspaceVideos(args.workspacePath, {
+        maxDepth: MAX_WORKSPACE_SCAN_DEPTH,
+        limit: MAX_WORKSPACE_VIDEOS
+      });
+      for (const item of workspaceVideos) {
+        const key = path.resolve(item.path);
+        if (!byPath.has(key)) byPath.set(key, item);
+      }
+
+      if (hasPlugin) {
+        try {
+          const res = await runtime.listVideos(trackFilter);
+          if (Array.isArray(res?.tracks)) tracks = res.tracks;
+          if (Array.isArray(res?.videos)) {
+            for (const v of res.videos) {
+              if (!v || typeof v.path !== "string" || !v.path) continue;
+              if (isSensitiveVideoPath(v.path)) continue;
+              const key = path.resolve(v.path);
+              if (byPath.has(key)) continue;
+              const mtimeMs = Number.isFinite(Number(v.mtimeMs)) ? Number(v.mtimeMs) : 0;
+              byPath.set(key, {
+                path: v.path,
+                fileName: v.fileName || path.basename(v.path),
+                relPath: v.relPath || path.basename(v.path),
+                trackId: v.trackId || "review-studio",
+                trackName: v.trackName || "审片工坊",
+                projectName: v.projectName || "",
+                source: "review-studio",
+                sizeBytes: Number.isFinite(Number(v.sizeBytes)) ? Number(v.sizeBytes) : 0,
+                mtimeMs,
+                modifiedAt: v.modifiedAt || (mtimeMs > 0 ? new Date(mtimeMs).toISOString() : "")
+              });
+            }
+          }
+        } catch {
+          // keep workspace results if plugin listing fails
+        }
+      }
+
+      const videos = [...byPath.values()]
+        .sort((a, b) => (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0))
+        .slice(0, limit);
+
+      return {
+        ok: true,
+        pluginInstalled: hasPlugin,
+        tracks,
+        videos
+      };
+    }
     if (endpoint === "attention.list" && attentionTracker) {
       return attentionTracker.getSnapshot();
     }
@@ -501,6 +817,45 @@ export function createGatewayAdapter(
     const gw = getGateway();
     const timeoutSig = AbortSignal.timeout(timeoutMsFor(endpoint));
     const signal = outerSignal ? AbortSignal.any([timeoutSig, outerSignal]) : timeoutSig;
+
+    if (WORKSPACE_LOCATION_ENDPOINTS.has(endpoint)) {
+      const hasLocationPath =
+        effectiveArgs.location &&
+        typeof effectiveArgs.location === "object" &&
+        !Array.isArray(effectiveArgs.location) &&
+        typeof effectiveArgs.location.path === "string";
+      const hasFlatPath = typeof effectiveArgs.path === "string";
+      if (hasLocationPath || hasFlatPath) {
+        const rawPath = hasLocationPath ? effectiveArgs.location.path : effectiveArgs.path;
+        const preferLegacy = workspaceFilesDialect === "path";
+        const firstArgs = preferLegacy
+          ? buildWorkspaceLegacyPathArgs(effectiveArgs, rawPath)
+          : await buildWorkspaceLocationArgs(gw, endpoint, effectiveArgs, rawPath, signal);
+        attentionTracker?.observeCall?.(endpoint, firstArgs);
+        try {
+          const value = await invokeGateway(gw, endpoint, firstArgs, signal);
+          if (workspaceFilesDialect === null) {
+            workspaceFilesDialect = preferLegacy ? "path" : "location";
+          }
+          return value;
+        } catch (err) {
+          if (timeoutSig.aborted || err?.name === "TimeoutError" || err?.name === "AbortError") {
+            throw rpcError("TIMEOUT", err?.message || "gateway rpc timed out", true);
+          }
+          if (!preferLegacy && isMissingPathArgsError(err)) {
+            workspaceFilesDialect = "path";
+            const fallbackArgs = buildWorkspaceLegacyPathArgs(effectiveArgs, rawPath);
+            return invokeGateway(gw, endpoint, fallbackArgs, signal);
+          }
+          if (preferLegacy && isMissingLocationArgsError(err)) {
+            workspaceFilesDialect = "location";
+            const fallbackArgs = await buildWorkspaceLocationArgs(gw, endpoint, effectiveArgs, rawPath, signal);
+            return invokeGateway(gw, endpoint, fallbackArgs, signal);
+          }
+          throw err;
+        }
+      }
+    }
 
     attentionTracker?.observeCall?.(endpoint, effectiveArgs);
 

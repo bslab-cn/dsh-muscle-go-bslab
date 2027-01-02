@@ -239,32 +239,53 @@ class HostApi(private val repo: PocketRepository) {
     suspend fun historyPage(sessionId: String, throughSeq: Long, beforeSeq: Long, maxMessages: Int = 20): HistoryPage =
         callHistoryPageWithFallback(repo::call, sessionId, throughSeq, beforeSeq, maxMessages)
 
-    suspend fun listWorkspaceFiles(sessionId: String, path: String = ""): WorkspaceListing {
-        val wire = if (path.isBlank()) "." else path
-        val raw = repo.call("workspaceFiles/list", obj("workspaceFileScopeId" to sessionId, "path" to wire)) as? JSONObject
+    suspend fun listWorkspaceFiles(
+        sessionId: String,
+        path: String = "",
+        rootDir: String? = null,
+    ): WorkspaceListing {
+        val raw = callWorkspaceFilesWithLocationFallback(
+            call = repo::call,
+            endpoint = "workspaceFiles/list",
+            sessionId = sessionId,
+            path = path,
+            rootDir = rootDir,
+        ) as? JSONObject
         return WorkspaceListing.parse(raw, fallbackPath = path)
     }
 
-    suspend fun readWorkspaceFile(sessionId: String, path: String, offset: Int = 1, limit: Int = 400): WorkspaceFileText {
-        val raw = repo.call(
-            "workspaceFiles/read",
-            obj(
-                "workspaceFileScopeId" to sessionId,
-                "path" to path,
-                "range" to obj("offset" to offset, "limit" to limit),
-            ),
+    suspend fun readWorkspaceFile(
+        sessionId: String,
+        path: String,
+        offset: Int = 1,
+        limit: Int = 400,
+        rootDir: String? = null,
+    ): WorkspaceFileText {
+        val raw = callWorkspaceFilesWithLocationFallback(
+            call = repo::call,
+            endpoint = "workspaceFiles/read",
+            sessionId = sessionId,
+            path = path,
+            rootDir = rootDir,
+            extra = mapOf("range" to obj("offset" to offset, "limit" to limit)),
         ) as? JSONObject
         return WorkspaceFileText.parse(raw, path = path, fallbackOffset = offset)
     }
 
-    suspend fun readWorkspaceBytes(sessionId: String, path: String, offset: Long, length: Int): WorkspaceBytesChunk {
-        val raw = repo.call(
-            "workspaceFiles/readBytes",
-            obj(
-                "workspaceFileScopeId" to sessionId,
-                "path" to path,
-                "options" to obj("range" to obj("offset" to offset, "length" to length)),
-            ),
+    suspend fun readWorkspaceBytes(
+        sessionId: String,
+        path: String,
+        offset: Long,
+        length: Int,
+        rootDir: String? = null,
+    ): WorkspaceBytesChunk {
+        val raw = callWorkspaceFilesWithLocationFallback(
+            call = repo::call,
+            endpoint = "workspaceFiles/readBytes",
+            sessionId = sessionId,
+            path = path,
+            rootDir = rootDir,
+            extra = mapOf("options" to obj("range" to obj("offset" to offset, "length" to length))),
         ) as? JSONObject
         return WorkspaceBytesChunk.parse(raw)
     }
@@ -436,6 +457,34 @@ class HostApi(private val repo: PocketRepository) {
         return out
     }
 
+    // ---- Token Ledger & Video Review (host-bridge local RPCs) ---------------
+
+    suspend fun tokenLedgerSummary(
+        view: String = "month",
+        month: String? = null,
+        refresh: Boolean = false,
+    ): TokenLedgerResponse {
+        val args = obj(
+            "view" to view,
+            "month" to month,
+            "refresh" to if (refresh) true else null,
+        )
+        return TokenLedgerModel.parse(repo.call("tokenLedger/summary", args))
+    }
+
+    suspend fun listReviewVideos(
+        workspacePath: String? = null,
+        track: String? = null,
+        limit: Int = 80,
+    ): HostVideoCatalog {
+        val args = obj(
+            "workspacePath" to workspacePath,
+            "track" to track,
+            "limit" to limit,
+        )
+        return VideoReviewModel.parseHostVideoCatalog(repo.call("videoReview/videos", args))
+    }
+
     // ---- Remote Terminal (terminal/*) ---------------------------------------
 
     suspend fun listTerminals(sessionId: String): List<TerminalSession> =
@@ -522,6 +571,62 @@ class HostApi(private val repo: PocketRepository) {
                 "unknown method" in msg ||
                 "unknown endpoint" in msg ||
                 "not found" in msg
+        }
+
+        internal fun isLegacyWorkspacePathRequiredError(err: Throwable): Boolean {
+            val msg = err.message?.lowercase().orEmpty()
+            return ("missing \"path\"" in msg || "missing 'path'" in msg || "missing path" in msg) ||
+                ("unexpected \"location\"" in msg || "unexpected 'location'" in msg || "unexpected location" in msg)
+        }
+
+        internal fun isAbsoluteWorkspacePath(path: String): Boolean {
+            if (path.isEmpty()) return false
+            if (path.startsWith("/") || path.startsWith("\\\\")) return true
+            return path.length >= 3 && path[0].isLetter() && path[1] == ':' && (path[2] == '\\' || path[2] == '/')
+        }
+
+        internal fun resolveWorkspaceLocationPath(path: String, rootDir: String?): String {
+            val trimmed = path.trim()
+            if (isAbsoluteWorkspacePath(trimmed)) return trimmed
+            val root = rootDir?.trim().orEmpty()
+            if (root.isEmpty()) return if (trimmed.isEmpty()) "." else trimmed
+            val isPosix = root.startsWith("/")
+            val sep = if (isPosix) "/" else "\\"
+            val cleanRoot = if (root.length > 1) root.trimEnd('/', '\\') else root
+            if (trimmed.isEmpty() || trimmed == ".") return cleanRoot
+            val rel = trimmed.removePrefix("./").removePrefix(".\\")
+            if (rel.isEmpty() || rel == ".") return cleanRoot
+            val normalizedRel = if (isPosix) rel.replace('\\', '/') else rel.replace('/', '\\')
+            return "$cleanRoot$sep${normalizedRel.trimStart('/', '\\')}"
+        }
+
+        internal suspend fun callWorkspaceFilesWithLocationFallback(
+            call: suspend (String, JSONObject) -> Any?,
+            endpoint: String,
+            sessionId: String,
+            path: String,
+            rootDir: String? = null,
+            extra: Map<String, Any?> = emptyMap(),
+        ): Any? {
+            val locationPath = resolveWorkspaceLocationPath(path, rootDir)
+            val modernPayload = JSONObject()
+                .put("workspaceFileScopeId", sessionId)
+                .put("location", JSONObject().put("path", locationPath))
+            extra.forEach { (k, v) -> if (v != null) modernPayload.put(k, v) }
+            return try {
+                call(endpoint, modernPayload)
+            } catch (err: Throwable) {
+                if (isLegacyWorkspacePathRequiredError(err)) {
+                    val legacyPath = if (path.isBlank()) "." else path
+                    val legacyPayload = JSONObject()
+                        .put("workspaceFileScopeId", sessionId)
+                        .put("path", legacyPath)
+                    extra.forEach { (k, v) -> if (v != null) legacyPayload.put(k, v) }
+                    call(endpoint, legacyPayload)
+                } else {
+                    throw err
+                }
+            }
         }
 
         internal suspend fun callHistoryPageWithFallback(

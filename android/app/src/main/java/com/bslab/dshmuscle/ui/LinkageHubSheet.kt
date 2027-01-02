@@ -47,6 +47,7 @@ private enum class HubTab(val label: String) {
     Schedules("定时任务"),
     Jobs("后台任务"),
     Mcp("外接工具"),
+    Videos("审片视频"),
 }
 
 /**
@@ -75,10 +76,26 @@ fun LinkageHubSheet(
 
     var killingJob by remember { mutableStateOf<BgJob?>(null) }
 
+    LaunchedEffect(tab) {
+        if (tab == HubTab.Videos && state.reviewVideos.videos.isEmpty() && !state.reviewVideosBusy) {
+            vm.refreshReviewVideos()
+        }
+    }
+
     Sheet(
         onDismiss = vm::closeLinkageHub,
         title = "电脑联动",
-        headerAction = { IconBtn(Icons.refresh, "刷新", { vm.refreshLinkage() }, tint = p.text2, iconSize = 18.dp) },
+        headerAction = {
+            IconBtn(
+                Icons.refresh,
+                "刷新",
+                {
+                    if (tab == HubTab.Videos) vm.refreshReviewVideos() else vm.refreshLinkage()
+                },
+                tint = p.text2,
+                iconSize = 18.dp,
+            )
+        },
     ) {
         Column(Modifier.padding(horizontal = 16.dp).heightIn(min = 320.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (state.chat != null) {
@@ -96,6 +113,7 @@ fun LinkageHubSheet(
                         HubTab.Schedules -> state.schedules.size
                         HubTab.Jobs -> jobs.size
                         HubTab.Mcp -> state.mcpServers.size
+                        HubTab.Videos -> state.reviewVideos.videos.size
                     }
                     if (n > 0) "${it.label} $n" else it.label
                 },
@@ -103,7 +121,9 @@ fun LinkageHubSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Box(Modifier.fillMaxWidth().height(2.dp)) {
-                if (state.linkageBusy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = Color.Transparent)
+                if (state.linkageBusy || (tab == HubTab.Videos && state.reviewVideosBusy)) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = Color.Transparent)
+                }
             }
             when (tab) {
                 HubTab.Schedules -> if (state.schedules.isEmpty()) Nothing("还没有定时任务。可以直接对电脑说：每天早上九点汇总昨天的邮件。") else {
@@ -125,6 +145,16 @@ fun LinkageHubSheet(
                 HubTab.Mcp -> if (state.mcpServers.isEmpty()) Nothing("电脑上还没有外接工具（MCP）。") else {
                     state.mcpServers.forEach { m -> McpRow(m) { vm.restartMcp(m.name) } }
                 }
+                HubTab.Videos -> HostVideoPickerList(
+                    catalog = state.reviewVideos,
+                    busy = state.reviewVideosBusy,
+                    error = state.reviewVideosError,
+                    onRefresh = vm::refreshReviewVideos,
+                    onPickVideo = { item ->
+                        vm.closeLinkageHub()
+                        vm.openReviewVideo(item)
+                    },
+                )
             }
             if (state.hostCapabilities.hasHostOps) {
                 TextAction("电脑更新与重启", { vm.closeLinkageHub(); vm.openHostOps() }, color = p.text2, icon = Icons.computer)

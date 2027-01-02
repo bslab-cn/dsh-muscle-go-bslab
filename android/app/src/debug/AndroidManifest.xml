@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug builds only: renders the Token ledger page from a JSON file, for screenshots. -->
+        <activity
+            android:name="com.bslab.dshmuscle.debug.LedgerPreviewActivity"
+            android:exported="true" />
+    </application>
+</manifest>

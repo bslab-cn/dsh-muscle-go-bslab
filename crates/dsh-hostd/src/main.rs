@@ -186,6 +186,7 @@ async fn main() -> anyhow::Result<()> {
             .relay_session_token
             .or_else(|| env_str("HOSTD_RELAY_SESSION_TOKEN")),
         allowed_roots,
+        readonly_download_roots: dsh_hostd::blob::default_readonly_download_roots(),
         rescue_terminal_enabled,
         advertise_loopback: false,
     };

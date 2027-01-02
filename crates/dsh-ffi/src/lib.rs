@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dsh_core::{
@@ -7,6 +8,63 @@ use dsh_core::{
 };
 use dsh_core::relay::{DISCONNECTED_EVENT, LAGGED_EVENT};
 use serde_json::Value;
+
+const MAX_PRE_CANCELLED_IDS: usize = 256;
+
+#[derive(Default)]
+struct BlobCancelRegistry {
+    active: HashMap<String, tokio::sync::watch::Sender<bool>>,
+    pre_cancelled: VecDeque<String>,
+}
+
+impl BlobCancelRegistry {
+    fn register(&mut self, transfer_id: &str) -> Option<tokio::sync::watch::Receiver<bool>> {
+        if let Some(pos) = self.pre_cancelled.iter().position(|id| id == transfer_id) {
+            self.pre_cancelled.remove(pos);
+            return None;
+        }
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        self.active.insert(transfer_id.to_string(), tx);
+        Some(rx)
+    }
+
+    fn cancel(&mut self, transfer_id: &str) {
+        if let Some(tx) = self.active.get(transfer_id) {
+            let _ = tx.send(true);
+            return;
+        }
+        if !self.pre_cancelled.iter().any(|id| id == transfer_id) {
+            if self.pre_cancelled.len() >= MAX_PRE_CANCELLED_IDS {
+                self.pre_cancelled.pop_front();
+            }
+            self.pre_cancelled.push_back(transfer_id.to_string());
+        }
+    }
+
+    fn remove(&mut self, transfer_id: &str) {
+        self.active.remove(transfer_id);
+    }
+
+    fn cancel_all(&mut self) {
+        for (_, tx) in self.active.drain() {
+            let _ = tx.send(true);
+        }
+        self.pre_cancelled.clear();
+    }
+}
+
+struct BlobCancelGuard {
+    registry: Arc<Mutex<BlobCancelRegistry>>,
+    transfer_id: String,
+}
+
+impl Drop for BlobCancelGuard {
+    fn drop(&mut self) {
+        if let Ok(mut reg) = self.registry.lock() {
+            reg.remove(&self.transfer_id);
+        }
+    }
+}
 
 uniffi::setup_scaffolding!();
 
@@ -141,6 +199,7 @@ pub struct PocketBridge {
     rt: tokio::runtime::Runtime,
     /// Bumped per connect so a replaced session's listener goes quiet.
     generation: Arc<AtomicU64>,
+    blob_cancels: Arc<Mutex<BlobCancelRegistry>>,
 }
 
 /// All methods block: call them off the Android main thread, and never from
@@ -166,6 +225,7 @@ impl PocketBridge {
             client: Arc::new(client),
             rt,
             generation: Arc::new(AtomicU64::new(0)),
+            blob_cancels: Arc::new(Mutex::new(BlobCancelRegistry::default())),
         }))
     }
 
@@ -269,17 +329,19 @@ impl PocketBridge {
         expected_fingerprint: Option<String>,
         listener: Box<dyn HostEventListener>,
     ) -> Result<Vec<String>, PocketError> {
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let caps = self.rt.block_on(
+        let (caps, mut rx, attempt_id) = self.rt.block_on(
             self.client
-                .connect_host(&host_device_id, expected_fingerprint.as_deref()),
+                .connect_host_with_events(&host_device_id, expected_fingerprint.as_deref()),
         )?;
-        let mut rx = self.rt.block_on(self.client.subscribe_events())?;
-        let current = self.generation.clone();
+        let client = Arc::clone(&self.client);
+        let disconnect_gen = self.generation.load(Ordering::SeqCst);
+        let current_gen = Arc::clone(&self.generation);
         self.rt.spawn(async move {
             loop {
                 let item = rx.recv().await;
-                if current.load(Ordering::SeqCst) != generation {
+                if client.current_connect_attempt() != attempt_id
+                    || current_gen.load(Ordering::SeqCst) != disconnect_gen
+                {
                     break;
                 }
                 match item {
@@ -303,7 +365,11 @@ impl PocketBridge {
                         });
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                        listener.on_disconnected("加密连接已关闭".into());
+                        if client.current_connect_attempt() == attempt_id
+                            && current_gen.load(Ordering::SeqCst) == disconnect_gen
+                        {
+                            listener.on_disconnected("加密连接已关闭".into());
+                        }
                         break;
                     }
                 }
@@ -314,6 +380,9 @@ impl PocketBridge {
 
     pub fn disconnect(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut reg) = self.blob_cancels.lock() {
+            reg.cancel_all();
+        }
         self.rt.block_on(self.client.disconnect());
     }
 
@@ -436,6 +505,55 @@ impl PocketBridge {
         self.client.supports_native_binary_transfer_sync()
     }
 
+    pub fn download_blob_to_path_cancellable(
+        &self,
+        transfer_id: String,
+        remote_path: String,
+        local_path: String,
+        resume_offset: u64,
+        listener: Box<dyn FfiBlobProgressListener>,
+    ) -> Result<FfiBlobDownloadSummary, PocketError> {
+        let rx = {
+            let mut reg = self.blob_cancels.lock().map_err(|_| PocketError::Failure {
+                code: "LOCK_POISONED".into(),
+                detail: "blob cancel registry poisoned".into(),
+            })?;
+            reg.register(&transfer_id)
+        };
+        let Some(cancel_rx) = rx else {
+            return Err(PocketError::Failure {
+                code: "CANCELLED".into(),
+                detail: "下载已取消".into(),
+            });
+        };
+        let _guard = BlobCancelGuard {
+            registry: Arc::clone(&self.blob_cancels),
+            transfer_id,
+        };
+        let summary = self.rt.block_on(self.client.download_blob_to_path_cancellable(
+            &remote_path,
+            &local_path,
+            resume_offset,
+            cancel_rx,
+            move |received, total| {
+                listener.on_progress(received, total);
+            },
+        ))?;
+        Ok(FfiBlobDownloadSummary {
+            total_bytes: summary.total_bytes,
+            sha256: summary.sha256,
+            route: summary.route,
+            mtime_ms: summary.mtime_ms,
+        })
+    }
+
+    /// Lock-and-signal only (never calls `rt.block_on`), safe to invoke on Android main thread.
+    pub fn cancel_blob_download(&self, transfer_id: String) {
+        if let Ok(mut reg) = self.blob_cancels.lock() {
+            reg.cancel(&transfer_id);
+        }
+    }
+
     pub fn download_blob_to_path(
         &self,
         remote_path: String,
@@ -487,5 +605,61 @@ impl PocketBridge {
         self.rt
             .block_on(self.client.write_stream_input(&stream_id, payload))
             .map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blob_cancel_registry_cancels_active_transfer() {
+        let mut reg = BlobCancelRegistry::default();
+        let rx = reg.register("tx-1").expect("active transfer should register");
+        assert!(!*rx.borrow());
+        reg.cancel("tx-1");
+        assert!(*rx.borrow());
+        reg.remove("tx-1");
+        assert!(reg.active.is_empty());
+    }
+
+    #[test]
+    fn blob_cancel_registry_handles_pre_cancel_and_bounds_capacity() {
+        let mut reg = BlobCancelRegistry::default();
+        reg.cancel("early-1");
+        assert!(reg.register("early-1").is_none());
+        // Consumed once, subsequent registration with a new ID succeeds.
+        assert!(reg.register("early-1").is_some());
+
+        for i in 0..(MAX_PRE_CANCELLED_IDS + 20) {
+            reg.cancel(&format!("id-{i}"));
+        }
+        assert_eq!(reg.pre_cancelled.len(), MAX_PRE_CANCELLED_IDS);
+        assert!(reg.register("id-0").is_some());
+        assert!(reg.register(&format!("id-{}", MAX_PRE_CANCELLED_IDS + 19)).is_none());
+    }
+
+    #[test]
+    fn blob_cancel_registry_cancel_all_and_guard_cleanup() {
+        let registry = Arc::new(Mutex::new(BlobCancelRegistry::default()));
+        let rx1 = registry.lock().unwrap().register("a").unwrap();
+        let rx2 = registry.lock().unwrap().register("b").unwrap();
+        registry.lock().unwrap().cancel("pre-c");
+
+        registry.lock().unwrap().cancel_all();
+        assert!(*rx1.borrow());
+        assert!(*rx2.borrow());
+        assert!(registry.lock().unwrap().active.is_empty());
+        assert!(registry.lock().unwrap().pre_cancelled.is_empty());
+
+        {
+            let _rx3 = registry.lock().unwrap().register("guarded").unwrap();
+            let _guard = BlobCancelGuard {
+                registry: Arc::clone(&registry),
+                transfer_id: "guarded".into(),
+            };
+            assert!(registry.lock().unwrap().active.contains_key("guarded"));
+        }
+        assert!(!registry.lock().unwrap().active.contains_key("guarded"));
     }
 }

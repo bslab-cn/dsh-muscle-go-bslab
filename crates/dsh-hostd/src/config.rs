@@ -61,6 +61,7 @@ pub struct HostdConfig {
     pub relay_password: Option<String>,
     pub relay_session_token: Option<String>,
     pub allowed_roots: Vec<PathBuf>,
+    pub readonly_download_roots: Vec<PathBuf>,
     /// Strictly disabled by default; must be explicitly enabled by operator.
     pub rescue_terminal_enabled: bool,
     /// When true, include loopback endpoints in advertised `directEndpoints` (used in loopback tests).
@@ -89,6 +90,7 @@ impl HostdConfig {
             relay_password: None,
             relay_session_token: None,
             allowed_roots: Vec::new(),
+            readonly_download_roots: Vec::new(),
             rescue_terminal_enabled: false,
             advertise_loopback: false,
         }

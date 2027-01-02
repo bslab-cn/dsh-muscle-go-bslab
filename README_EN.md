@@ -12,7 +12,7 @@
 <sub><em>Formerly <code>dsh-muscle-go</code>, renamed to <code>dsh-muscle-go-bslab</code> to align with the BSLab <code>-bslab</code> suite. Old links redirect automatically, and Android package ID <code>com.bslab.dshmuscle</code> stays unchanged for seamless in-place upgrades.</em></sub>
 
 <h3>Control your computer, review approvals and annotate files from an Android phone or tablet.</h3>
-<p><strong>v2.6.6</strong> powers the <strong>Muscle Link (<code>MLNK v1</code>)</strong> pure binary encrypted engine: adds <strong>tap-to-answer open-ended numbered question cards</strong> and unified pick-before-submit full-text choices, up to <strong>20 images per message</strong> (with expanded offline outbox and failure recovery), 60 KiB LAN chunked transfer acceleration, native binary inline chat image fetching, zero-cloud LAN hash discovery & offline direct link, zero open public IPv6 ports, on-demand QUIC bidirectional hole-punching, fast slimmed long-session loading, persistent one-click lockdown, and ready-to-run macOS, Windows, and Linux all-in-one installer kits.</p>
+<p><strong>v2.6.12</strong> powers the <strong>Muscle Link (<code>MLNK v1</code>)</strong> pure binary encrypted engine: adds <strong>latest-wins concurrent reconnect protection &amp; active 5G relay tunnel Ping/Pong keepalive</strong> (with faster 5G fallback by skipping failed LAN endpoints), a <strong>Token Ledger with total &amp; monthly cost estimates</strong>, video hold-to-speedup and lightweight review workbench, instant download cancellation without ghost transfers, inline chat image reliability fixes, tap-to-answer open-ended numbered question cards, up to <strong>20 images per message</strong>, zero-cloud LAN hash discovery, on-demand QUIC bidirectional hole-punching, and ready-to-run macOS, Windows, and Linux all-in-one installer kits.</p>
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
@@ -21,7 +21,7 @@
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases">
     <img src="https://img.shields.io/github/downloads/bslab-cn/dsh-muscle-go-bslab/total?style=for-the-badge&color=0ea5e9&label=Downloads" alt="Downloads" />
   </a>
-  <img src="https://img.shields.io/badge/APK-8.8%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 8.8 MB" />
+  <img src="https://img.shields.io/badge/APK-9.0%20MB%20(vs%20200--300%20MB)-34d399?style=for-the-badge" alt="APK Size 9.0 MB" />
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64)-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-AGPL--3.0-f59e0b?style=for-the-badge" alt="AGPL-3.0" />
@@ -31,7 +31,7 @@
 
 <p>
   <a href="https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v2.6.6)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK v2.6.6" />
+    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20APK%20(v2.6.12)-10b981?style=for-the-badge&logo=android&logoColor=white" height="38" alt="Download APK v2.6.12" />
   </a>
   &nbsp;
   <a href="deploy/muscle-link/README.md">
@@ -43,9 +43,9 @@
 
 ---
 
-## Muscle Link v2.6.6 (`MLNK v1`): Next-Gen Encrypted Direct Link & Zero-Trust Armor
+## Muscle Link v2.6.12 (`MLNK v1`): Next-Gen Encrypted Direct Link & Zero-Trust Armor
 
-**DSH Muscle Go · BSLab v2.6.6** pairs the standalone Rust daemon `dsh-hostd` with the desktop plugin `dsh-muscle-link-bslab` to deliver tap-to-answer open-question cards, pick-before-submit full-text choice cards, 20-image multi-upload, 60 KiB LAN chunked transfer throughput, native binary chat image previews, zero-cloud LAN discovery, fast slimmed long-session loads, and defense-in-depth security without any centralized cloud dependency.
+**DSH Muscle Go · BSLab v2.6.12** pairs the standalone Rust daemon `dsh-hostd` with the desktop plugin `dsh-muscle-link-bslab` to deliver latest-wins 5G reconnect safety, active relay tunnel keepalive, Token Ledger & cost valuation, lightweight video review workbench, instant download cancellation, tap-to-answer open-question cards, 20-image multi-upload, native binary chat image previews, zero-cloud LAN discovery, and defense-in-depth security without any centralized cloud dependency.
 
 ### Architecture
 
@@ -80,7 +80,7 @@ IPv4 / LAN          TLS 1.3 Pinning + 1-Shot Nonce Zero-Plaintext · 429 Limits
 
 ### Comparison vs `ds-harness-remote`
 
-| Capability | `ds-harness-remote` (Legacy) | Muscle Link v2.6.6 (`MLNK v1`) |
+| Capability | `ds-harness-remote` (Legacy) | Muscle Link v2.6.12 (`MLNK v1`) |
 | :--- | :--- | :--- |
 | **Host Runtime** | In-process JS desktop plugin | Standalone Rust daemon `dsh-hostd` + thin bridge `dsh-muscle-link-bslab` |
 | **Public Listening Ports** | Depends on forwarded ports / relay | Default `lan-only`: **zero persistently open public IPv6 ports** |
@@ -98,7 +98,7 @@ IPv4 / LAN          TLS 1.3 Pinning + 1-Shot Nonce Zero-Plaintext · 429 Limits
 
 Ideal for home or office Wi-Fi:
 
-1. Download an all-in-one installer bundle from [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) (`muscle-link-windows-v2.6.6.zip` for Windows or `muscle-link-desktop-kit-v2.6.6.zip` for macOS/Windows/Linux — each bundles `dsh-hostd` / `dsh-hostd.exe`, the `dsh-muscle-link-bslab` desktop plugin, one-click installer scripts, and the Android APK).
+1. Download an all-in-one installer bundle from [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) (`muscle-link-windows-v2.6.12.zip` for Windows or `muscle-link-desktop-kit-v2.6.12.zip` for macOS/Windows/Linux — each bundles `dsh-hostd` / `dsh-hostd.exe`, the `dsh-muscle-link-bslab` desktop plugin, one-click installer scripts, and the Android APK).
 2. Extract and run the installer for your OS (press Enter with an empty relay URL for zero-cloud pure LAN mode), or start the daemon manually:
    ```bash
    # Windows PowerShell (recommended: installs dsh-hostd.exe + desktop plugin + logon task)
@@ -255,7 +255,7 @@ https://github.com/user-attachments/assets/1434b752-8d51-4d99-9b89-46b4298c748f
 ## Quick Start (3 Steps)
 
 1. **Install the APK**: Download the signed `dsh-muscle-go-bslab.apk` (with `dsh-muscle-go-bslab.apk.sha256`) from [GitHub Releases](https://github.com/bslab-cn/dsh-muscle-go-bslab/releases/latest) and verify via `shasum -a 256 -c dsh-muscle-go-bslab.apk.sha256`.
-2. **Set Up Your Host**: Use **Muscle Link v2.6.6 (`dsh-hostd` + [`dsh-muscle-link-bslab`](host-bridge/README.en.md))** above (Windows and all-in-one installer zips are attached to Releases) for zero-cloud LAN discovery, on-demand QUIC hole-punching, QR pairing, and built-in phone-control push. Legacy `ds-harness-remote` hosts remain supported via [`deploy/README.md`](deploy/README.md), [`lan-direct/`](lan-direct/), and [`phone-bridge/README.md`](phone-bridge/README.md).
+2. **Set Up Your Host**: Use **Muscle Link v2.6.12 (`dsh-hostd` + [`dsh-muscle-link-bslab`](host-bridge/README.en.md))** above (Windows and all-in-one installer zips are attached to Releases) for zero-cloud LAN discovery, on-demand QUIC hole-punching, QR pairing, and built-in phone-control push. Legacy `ds-harness-remote` hosts remain supported via [`deploy/README.md`](deploy/README.md), [`lan-direct/`](lan-direct/), and [`phone-bridge/README.md`](phone-bridge/README.md).
 3. **Pair & Go**: Scan a QR code, paste a `dshmuscle://pair?...` URI, or enter your relay URL and verify the host public-key fingerprint on first connect.
 
 ---

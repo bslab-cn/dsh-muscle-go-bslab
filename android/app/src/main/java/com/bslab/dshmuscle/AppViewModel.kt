@@ -41,10 +41,13 @@ import com.bslab.dshmuscle.data.ApprovalToken
 import com.bslab.dshmuscle.data.AttachmentBitmap
 import com.bslab.dshmuscle.data.AutoResumeView
 import com.bslab.dshmuscle.data.DeliverableAnnotationModel
+import com.bslab.dshmuscle.data.HostVideoCatalog
+import com.bslab.dshmuscle.data.HostVideoItem
 import com.bslab.dshmuscle.data.StylusEventHelper
 import com.bslab.dshmuscle.data.StylusQuoteBasket
 import com.bslab.dshmuscle.data.StylusQuoteItem
 import com.bslab.dshmuscle.ui.DeliverableAnnotVoiceHandler
+import com.bslab.dshmuscle.ui.TokenLedgerUiState
 import com.bslab.dshmuscle.data.FinishApprovalResult
 import com.bslab.dshmuscle.data.InFlightApproval
 import com.bslab.dshmuscle.data.ModifyGuardResult
@@ -202,6 +205,7 @@ import com.bslab.dshmuscle.data.WorkspaceDownloadPaths
 import com.bslab.dshmuscle.data.WorkspaceBytesChunk
 import com.bslab.dshmuscle.data.ChatImageErrorKind
 import com.bslab.dshmuscle.data.ChatImageException
+import com.bslab.dshmuscle.data.ChatImageFetcher
 import com.bslab.dshmuscle.data.ChatImageKey
 import com.bslab.dshmuscle.data.ChatImageRefs
 import com.bslab.dshmuscle.data.NativeChatImageMeta
@@ -337,6 +341,25 @@ internal object ChatLoadTimeoutPolicy {
         chat.copy(loading = true, loadError = null)
 }
 
+internal object ViewedPinPolicy {
+    fun shouldAcknowledgeViewed(
+        visible: Boolean,
+        inWorkspace: Boolean,
+        linkOnline: Boolean,
+        chat: ChatState?,
+        pinnedIds: Collection<String>,
+        pendingRequestSessionIds: Set<String>,
+        runningSessionIds: Set<String>,
+    ): Boolean {
+        if (!visible || !inWorkspace || !linkOnline) return false
+        val c = chat ?: return false
+        val sid = c.sessionId
+        if (c.loading || c.running || !c.loadError.isNullOrBlank() || sid !in pinnedIds) return false
+        if (sid in pendingRequestSessionIds || sid in runningSessionIds) return false
+        return true
+    }
+}
+
 data class RemoteThemePack(
     val sessionId: String,
     val path: String,
@@ -443,6 +466,7 @@ data class UiState(
     val ghostRegenerating: Boolean = false,
     val ghostDismissedKeys: Set<String> = emptySet(),
     val pendingCapturedImage: ImageAttachment? = null,
+    val pendingCapturedImages: List<ImageAttachment> = emptyList(),
     val server: String = "",
     val account: String? = null,
     val busy: Boolean = false,
@@ -486,6 +510,9 @@ data class UiState(
     val mcpServers: List<McpServerItem> = emptyList(),
     val devices: List<LinkedDevice> = emptyList(),
     val linkageBusy: Boolean = false,
+    val reviewVideos: HostVideoCatalog = HostVideoCatalog(),
+    val reviewVideosBusy: Boolean = false,
+    val reviewVideosError: String? = null,
     /** Active binary download progress and full-screen image preview. */
     val download: FileDownload? = null,
     val imagePreview: ImagePreview? = null,
@@ -494,10 +521,11 @@ data class UiState(
     val pdfPreview: PdfPreview? = null,
     val fileActionPreview: FileActionPreview? = null,
     val textPreview: TextPreview? = null,
-    /** Model quotas (official subscriptions + omni/agy pool status). */
+    /** Model quotas (official subscriptions + omni/agy pool status) and Token Ledger. */
     val subscriptionQuotas: List<SubscriptionQuota> = emptyList(),
     val pluginQuotas: List<PluginQuotaReport> = emptyList(),
     val quotasBusy: Boolean = false,
+    val tokenLedger: TokenLedgerUiState = TokenLedgerUiState(),
     /** Staged file attachments waiting to be sent with the next prompt. */
     val stagedFiles: List<StagedFile> = emptyList(),
     val uploadingFile: Boolean = false,
@@ -640,11 +668,18 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private var followTimeoutJob: Job? = null
     private var streamPublishJob: Job? = null
     private var lastStreamPublishAtMs: Long = 0L
+    private data class ActiveWorkspaceDownloadKey(
+        val path: String,
+        val postAction: DownloadPostAction,
+        val asTheme: Boolean,
+        val external: Boolean,
+    )
     private var downloadJob: Job? = null
     private val downloadEpochSeq = AtomicLong(0L)
     private val downloadCommitLock = Any()
     private val resumeStore by lazy { WorkspaceResumeStore(File(app.cacheDir, WorkspaceResumeStore.DIR_NAME)) }
     @Volatile private var activeDownloadIsWorkspace: Boolean = false
+    private var activeWorkspaceDownloadKey: ActiveWorkspaceDownloadKey? = null
     private var pendingInstallApk: File? = null
     private val updatePrefs = UpdatePrefs(app)
     private var updateAutoPromptedVersion: String? = null
@@ -769,7 +804,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             _state.update { s -> s.copy(hostCapabilities = s.hostCapabilities.copy(hasHostOps = true)) }
         },
         executeCommand = { sid, line -> api.execute(sid, line) },
-        readWorkspaceBytes = { sid, path, offset, length -> api.readWorkspaceBytes(sid, path, offset, length) },
+        readWorkspaceBytes = { sid, path, offset, length ->
+            api.readWorkspaceBytes(sid, path, offset, length, rootDir = workspaceRootForSession(sid))
+        },
         findCoveringSession = ::findSessionCoveringPath,
         isLanRpcActive = { repo.lanDirect.isActive },
         commitAtomically = { tmpFile, destFile ->
@@ -1006,6 +1043,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 transcribingVoice = false,
                 pendingInsert = null,
                 pendingCapturedImage = null,
+                pendingCapturedImages = emptyList(),
                 stylusQuotes = emptyList(),
             )
         }
@@ -1390,6 +1428,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(showUpdateDialog = false) }
         val myEpoch = synchronized(downloadCommitLock) {
             activeDownloadIsWorkspace = false
+            activeWorkspaceDownloadKey = null
             downloadEpochSeq.incrementAndGet()
         }
         downloadJob?.cancel()
@@ -1790,15 +1829,18 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val found = linkedMapOf<String, RemoteThemePack>()
 
         for (sid in candidateSessionIds) {
+            val rootDir = workspaceRootForSession(sid)
             for (dir in candidateDirs) {
-                val listing = runCatching { api.listWorkspaceFiles(sid, dir) }.getOrNull() ?: continue
+                val listing = runCatching { api.listWorkspaceFiles(sid, dir, rootDir = rootDir) }.getOrNull() ?: continue
                 val zips = listing.entries.filter { !it.isDir && it.name.lowercase().endsWith(".zip") }
                 if (zips.isEmpty()) continue
 
                 // Try optional themes-index.json for rich Chinese titles, kind, and updatedAt
                 val indexMap = mutableMapOf<String, org.json.JSONObject>()
                 if (listing.entries.any { !it.isDir && it.name == "themes-index.json" }) {
-                    val idxText = runCatching { api.readWorkspaceFile(sid, "$dir/themes-index.json", 1, 400).text }.getOrNull()
+                    val idxText = runCatching {
+                        api.readWorkspaceFile(sid, "$dir/themes-index.json", 1, 400, rootDir = rootDir).text
+                    }.getOrNull()
                     if (!idxText.isNullOrBlank()) {
                         runCatching {
                             val arr = org.json.JSONObject(idxText).optJSONArray("items")
@@ -1861,7 +1903,13 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) {
                 java.io.FileOutputStream(tmp).use { fos ->
                     while (true) {
-                        val chunk = api.readWorkspaceBytes(pack.sessionId, pack.path, offset, chunkSize)
+                        val chunk = api.readWorkspaceBytes(
+                            pack.sessionId,
+                            pack.path,
+                            offset,
+                            chunkSize,
+                            rootDir = workspaceRootForSession(pack.sessionId),
+                        )
                         if (chunk.bytes.isNotEmpty()) {
                             fos.write(chunk.bytes)
                             offset += chunk.bytes.size
@@ -2439,6 +2487,49 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         insertIntoComposer(fullPrompt)
         closePreview()
         toast("圈批的图已放进输入框")
+    }
+
+    fun sendVideoReviewBatch(
+        fullPrompt: String,
+        frames: List<ImageAttachment>,
+        onDone: () -> Unit,
+    ) {
+        val sid = _state.value.chat?.sessionId ?: remoteScreenSessionId()
+        if (sid == null) {
+            if (frames.isNotEmpty()) _state.update { it.copy(pendingCapturedImages = frames) }
+            insertIntoComposer(fullPrompt)
+            toast("先打开一个会话，再把审片意见发给 AI")
+            return
+        }
+        if (_state.value.chat?.sessionId == sid) {
+            if (send(fullPrompt, frames, steer = false, consumeStylusQuotes = false)) {
+                onDone()
+                toast(if (frames.isNotEmpty()) "审片意见与 ${frames.size} 张关键帧已发给 AI" else "审片意见已一口气发给 AI")
+            } else {
+                if (frames.isNotEmpty()) _state.update { it.copy(pendingCapturedImages = frames) }
+                insertIntoComposer(fullPrompt)
+                onDone()
+            }
+        } else {
+            launchSafe {
+                api.prompt(sid, fullPrompt, frames, emptyList(), steer = false, requestId = java.util.UUID.randomUUID().toString())
+                onDone()
+                toast(if (frames.isNotEmpty()) "审片意见与 ${frames.size} 张关键帧已发给 AI" else "审片意见已一口气发给 AI")
+            }
+        }
+    }
+
+    fun stageVideoReviewBatch(
+        fullPrompt: String,
+        frames: List<ImageAttachment>,
+        onDone: () -> Unit,
+    ) {
+        if (frames.isNotEmpty()) {
+            _state.update { it.copy(pendingCapturedImages = frames) }
+        }
+        insertIntoComposer(fullPrompt)
+        onDone()
+        toast(if (frames.isNotEmpty()) "审片意见与 ${frames.size} 张截图已放进输入框" else "审片意见已放进输入框")
     }
 
     /** Remote hints and focus rings are only shown while a Bluetooth remote is really connected. */
@@ -3167,11 +3258,23 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private data class ViewedPin(val hostId: String, val linkEpoch: Long, val sessionId: String, val sessionEpoch: Long)
 
     private fun viewedPinTarget(s: UiState, visible: Boolean): ViewedPin? {
-        if (!visible || s.screen != Screen.Workspace || s.link != Link.Online) return null
         val chat = s.chat ?: return null
         val sid = chat.sessionId
-        if (chat.loading || chat.running || sid !in s.workspaces.pinned) return null
-        if (s.requests.any { it.sessionId == sid } || s.sessions.any { it.id == sid && it.running }) return null
+        val pendingIds = s.requests.mapTo(HashSet()) { it.sessionId }
+        val runningIds = s.sessions.filter { it.running }.mapTo(HashSet()) { it.id }
+        if (
+            !ViewedPinPolicy.shouldAcknowledgeViewed(
+                visible = visible,
+                inWorkspace = s.screen == Screen.Workspace,
+                linkOnline = s.link == Link.Online,
+                chat = chat,
+                pinnedIds = s.workspaces.pinned,
+                pendingRequestSessionIds = pendingIds,
+                runningSessionIds = runningIds,
+            )
+        ) {
+            return null
+        }
         return ViewedPin(s.host?.deviceId ?: return null, approvals.currentLinkEpoch(), sid, activeSessionEpoch)
     }
 
@@ -4461,6 +4564,121 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun consumeCapturedImage() = _state.update { it.copy(pendingCapturedImage = null) }
 
+    fun consumeCapturedImages() = _state.update { it.copy(pendingCapturedImages = emptyList()) }
+
+    private var tokenLedgerJob: Job? = null
+
+    fun refreshTokenLedger(
+        view: String = _state.value.tokenLedger.view,
+        month: String? = _state.value.tokenLedger.selectedMonth,
+        forceRefresh: Boolean = false,
+    ) {
+        tokenLedgerJob?.cancel()
+        val hostAtStart = approvals.currentHostId()
+        _state.update {
+            it.copy(
+                tokenLedger = it.tokenLedger.copy(
+                    loading = true,
+                    error = null,
+                    view = view,
+                    selectedMonth = month,
+                ),
+            )
+        }
+        tokenLedgerJob = viewModelScope.launch {
+            val res = runCatching { api.tokenLedgerSummary(view = view, month = month, refresh = forceRefresh) }
+            if (approvals.currentHostId() != hostAtStart) return@launch
+            res.onSuccess { resp ->
+                _state.update {
+                    it.copy(
+                        tokenLedger = it.tokenLedger.copy(
+                            loading = false,
+                            loaded = true,
+                            installed = resp.installed,
+                            error = if (resp.ok) null else resp.error,
+                            view = resp.summary?.view ?: view,
+                            selectedMonth = resp.summary?.selectedMonth ?: month,
+                            summary = resp.summary ?: it.tokenLedger.summary,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                val notSupported = HostApi.isMethodNotFoundError(err)
+                _state.update {
+                    it.copy(
+                        tokenLedger = it.tokenLedger.copy(
+                            loading = false,
+                            loaded = true,
+                            installed = !notSupported,
+                            error = if (notSupported) {
+                                "电脑端桥接尚未更新或未重启 DSH，重启桌面端后即可查看 Token 账本"
+                            } else {
+                                TextLocalization.localizeThrowable(err)
+                            },
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectTokenLedgerView(view: String) {
+        val nextView = if (view == "all") "all" else "month"
+        refreshTokenLedger(view = nextView, month = _state.value.tokenLedger.selectedMonth, forceRefresh = false)
+    }
+
+    fun selectTokenLedgerMonth(month: String) {
+        refreshTokenLedger(view = "month", month = month, forceRefresh = false)
+    }
+
+    private var reviewVideosJob: Job? = null
+
+    private fun activeWorkspacePathForVideos(): String? {
+        val s = _state.value
+        val activeSid = s.chat?.sessionId
+        if (!activeSid.isNullOrBlank()) {
+            s.workspaces.owner(activeSid)?.path?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        s.lastWorkspaceId?.let { wsId ->
+            s.workspaces.items.firstOrNull { it.id == wsId }?.path?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return s.workspaces.orderedItems.firstOrNull { it.path.isNotBlank() }?.path
+    }
+
+    fun refreshReviewVideos() {
+        reviewVideosJob?.cancel()
+        val hostAtStart = approvals.currentHostId()
+        _state.update { it.copy(reviewVideosBusy = true, reviewVideosError = null) }
+        reviewVideosJob = viewModelScope.launch {
+            val wsPath = activeWorkspacePathForVideos()
+            val res = runCatching { api.listReviewVideos(workspacePath = wsPath, limit = 80) }
+            if (approvals.currentHostId() != hostAtStart) return@launch
+            res.onSuccess { catalog ->
+                _state.update {
+                    it.copy(
+                        reviewVideos = catalog,
+                        reviewVideosBusy = false,
+                        reviewVideosError = null,
+                    )
+                }
+            }.onFailure { err ->
+                val msg = if (HostApi.isMethodNotFoundError(err)) {
+                    "电脑端桥接尚未更新或未重启 DSH，重启桌面端后即可读取视频列表"
+                } else {
+                    TextLocalization.localizeThrowable(err)
+                }
+                _state.update { it.copy(reviewVideosBusy = false, reviewVideosError = msg) }
+            }
+        }
+    }
+
+    fun openReviewVideo(item: HostVideoItem) {
+        val sid = activeFilesSessionId()
+            ?: findSessionCoveringPath(item.path, "")
+            ?: _state.value.sessions.firstOrNull()?.id
+        downloadAndOpen(item.path, scopeSessionId = sid)
+    }
+
     fun refreshQuotas(silent: Boolean = false) = viewModelScope.launch {
         val now = System.currentTimeMillis()
         if (silent && now - lastSilentQuotaRefreshMs < 90_000L && _state.value.catalog != null) return@launch
@@ -5391,6 +5609,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun connect(host: FfiHostSummary) {
+        reconnectJob?.cancel()
+        reconnectJob = null
         if (_state.value.host?.deviceId != host.deviceId) {
             clearSessionTransientState()
             _state.update { it.copy(latestReplies = emptyMap()) }
@@ -5415,14 +5635,16 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         try {
             repo.connect(host.deviceId, host.fingerprint.orEmpty())
         } catch (e: Throwable) {
-            if (approvals.currentLinkEpoch() == targetLinkEpoch) {
-                approvals.onDisconnectedOrCleared(host.deviceId)
-                approvalStreamRecovery.stop()
-                approvalStreamSyncing = false
-                backgroundNotifiedApprovalKeys.clear()
-                _state.update { it.copy(link = Link.Offline) }
-                syncApprovalState()
+            val superseded = e.message?.contains("连接已被更新的请求取代") == true
+            if (superseded || approvals.currentLinkEpoch() != targetLinkEpoch) {
+                return
             }
+            approvals.onDisconnectedOrCleared(host.deviceId)
+            approvalStreamRecovery.stop()
+            approvalStreamSyncing = false
+            backgroundNotifiedApprovalKeys.clear()
+            _state.update { it.copy(link = Link.Offline) }
+            syncApprovalState()
             throw e
         }
         // Never call repo.disconnect() here: a newer connect() may already own the shared bridge.
@@ -5543,6 +5765,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             if (activeDownloadIsWorkspace) {
                 downloadEpochSeq.incrementAndGet()
                 activeDownloadIsWorkspace = false
+                activeWorkspaceDownloadKey = null
                 downloadJob.also { downloadJob = null }
             } else {
                 null
@@ -5596,6 +5819,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun leaveHost() = viewModelScope.launch {
         pickedImages.clear()
+        tokenLedgerJob?.cancel()
+        tokenLedgerJob = null
+        reviewVideosJob?.cancel()
+        reviewVideosJob = null
         clearSessionTransientState()
         tearDownLink(clearWidget = true)
         _state.update {
@@ -5605,6 +5832,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 requests = emptyList(), approvalTokens = emptyMap(), autoApproveSessions = emptySet(), inFlightApprovalIds = emptySet(),
                 workspaces = WorkspaceState(), dir = null, filesScopeSessionId = null, filesWorkspaceTitle = null, filesListing = null, filePreview = null, textPreview = null,
                 schedules = emptyList(), mcpServers = emptyList(), devices = emptyList(), stagedFiles = emptyList(),
+                tokenLedger = TokenLedgerUiState(), reviewVideos = HostVideoCatalog(), reviewVideosBusy = false, reviewVideosError = null,
                 terminals = emptyList(), activeTerminalId = null, terminalOutput = "", autoResume = null,
             )
         }
@@ -7525,12 +7753,19 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             )
         }
         launchSafe {
-            val listing = api.listWorkspaceFiles(scopeSid, "")
+            val listing = api.listWorkspaceFiles(scopeSid, "", rootDir = ws.path.ifBlank { workspaceRootForSession(scopeSid) })
             _state.update { cur ->
                 if (cur.filesScopeSessionId != scopeSid) cur
                 else cur.copy(filesListing = listing, filesBusy = false)
             }
         }
+    }
+
+    private fun workspaceRootForSession(sessionId: String): String? {
+        val s = _state.value
+        s.workspaces.items.firstOrNull { sessionId in it.sessionIds }?.path?.takeIf { it.isNotBlank() }?.let { return it }
+        s.sessions.firstOrNull { it.id == sessionId }?.cwd?.takeIf { it.isNotBlank() }?.let { return it }
+        return null
     }
 
     fun openWorkspaceFiles(path: String = "") {
@@ -7542,7 +7777,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             )
         }
         launchSafe {
-            val listing = api.listWorkspaceFiles(sid, path)
+            val listing = api.listWorkspaceFiles(sid, path, rootDir = workspaceRootForSession(sid))
             _state.update { it.copy(filesListing = listing, filesBusy = false) }
         }
     }
@@ -7568,7 +7803,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         _state.update { it.copy(filePreviewBusy = true, filePreview = WorkspaceFileText(path, "", 1, 0, true, null)) }
         launchSafe {
-            val text = api.readWorkspaceFile(sid, path, offset = 1, limit = 400)
+            val text = api.readWorkspaceFile(sid, path, offset = 1, limit = 400, rootDir = workspaceRootForSession(sid))
             _state.update { it.copy(filePreview = text, filePreviewBusy = false) }
         }
     }
@@ -7762,6 +7997,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val job = synchronized(downloadCommitLock) {
             downloadEpochSeq.incrementAndGet()
             activeDownloadIsWorkspace = false
+            activeWorkspaceDownloadKey = null
             downloadJob.also { downloadJob = null }
         }
         _state.update { it.copy(download = null, updateVerifying = false) }
@@ -7801,7 +8037,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             ChatImageRefs.percentDecode(raw) ?: runCatching { Uri.decode(raw) }.getOrDefault(raw)
         }
         if (clean.isBlank()) return
-        val currentSid = scopeSessionId ?: activeFilesSessionId() ?: findSessionCoveringPath(clean, "") ?: return
+        val currentSid = scopeSessionId
+            ?: activeFilesSessionId()
+            ?: findSessionCoveringPath(clean, "")
+            ?: if (isVideoPath(clean)) (_state.value.sessions.firstOrNull()?.id ?: "") else return
         val matchFilesScope = scopeSessionId != null || _state.value.chat == null
         val startSessionEpoch = activeSessionEpoch
         val startHostId = approvals.currentHostId()
@@ -7812,9 +8051,19 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             return
         }
 
-        // Invalidate and cancel any previous in-flight download so old jobs cannot race or hijack UI.
+        val requestKey = ActiveWorkspaceDownloadKey(
+            path = clean,
+            postAction = postAction,
+            asTheme = asTheme,
+            external = external,
+        )
+        // Ignore accidental double-tap on the exact same in-flight download; switch cleanly otherwise.
         val myEpoch = synchronized(downloadCommitLock) {
+            if (downloadJob?.isActive == true && activeDownloadIsWorkspace && activeWorkspaceDownloadKey == requestKey) {
+                return
+            }
             activeDownloadIsWorkspace = true
+            activeWorkspaceDownloadKey = requestKey
             val next = downloadEpochSeq.incrementAndGet()
             activeWorkspaceDownloadEpoch = next
             activeWorkspaceDownloadHostId = startHostId
@@ -7918,6 +8167,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     if (downloadEpochSeq.get() == myEpoch && downloadJob == coroutineContext[Job]) {
                         downloadJob = null
                         activeDownloadIsWorkspace = false
+                        activeWorkspaceDownloadKey = null
                         _state.update { s ->
                             if (downloadEpochSeq.get() == myEpoch) s.copy(download = null) else s
                         }
@@ -7990,10 +8240,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             throw ChatImageException(ChatImageErrorKind.Network, "会话已切换")
         }
         if (!repo.supportsNativeBinaryTransfer()) return null
-        val cleanPath = WorkspacePathMatcher.normalizeDownloadPath(path) { Uri.decode(it) }
-        val isAbsolutePath = cleanPath.startsWith("/") ||
-            (cleanPath.length >= 3 && cleanPath[0].isLetter() && cleanPath[1] == ':' && (cleanPath[2] == '/' || cleanPath[2] == '\\'))
-        if (!isAbsolutePath) return null
+        val cleanPath = ChatImageFetcher.normalizeNativeAbsolutePath(path) ?: return null
         val summary = repo.downloadBlobToFile(cleanPath, tempFile, 0L) { _, _ -> }
         return NativeChatImageMeta(
             totalBytes = summary.totalBytes.toLong(),
@@ -8067,17 +8314,13 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         if (s.chat?.sessionId != sessionId) {
             throw ChatImageException(ChatImageErrorKind.Network, "会话已切换")
         }
-        fun failure(e: PocketFailure): ChatImageException {
-            val c = e.code.uppercase()
-            val denied = "DENIED" in c || "NOT_FOUND" in c || "NOTFOUND" in c
-            return ChatImageException(
-                if (denied) ChatImageErrorKind.Denied else ChatImageErrorKind.Network,
-                e.message ?: e.code,
-                e,
-            )
-        }
+        fun failure(e: PocketFailure): ChatImageException = ChatImageException(
+            ChatImageFetcher.classifyRpcFailure(e.code, e.message),
+            e.message ?: e.code,
+            e,
+        )
         return try {
-            api.readWorkspaceBytes(sessionId, path, offset, length)
+            api.readWorkspaceBytes(sessionId, path, offset, length, rootDir = workspaceRootForSession(sessionId))
         } catch (e: PocketFailure) {
             // Automatic previews never borrow another session's permissions.
             throw failure(e)
@@ -8219,7 +8462,13 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         val nextOffset = cur.offset + cur.lines
         _state.update { it.copy(filePreviewBusy = true) }
         launchSafe {
-            val next = api.readWorkspaceFile(sid, cur.path, offset = nextOffset, limit = 400)
+            val next = api.readWorkspaceFile(
+                sid,
+                cur.path,
+                offset = nextOffset,
+                limit = 400,
+                rootDir = workspaceRootForSession(sid),
+            )
             _state.update { s ->
                 val merged = s.filePreview?.takeIf { it.path == cur.path }?.let { prev ->
                     val joined = if (prev.text.isEmpty()) next.text else prev.text + "\n" + next.text
@@ -9059,6 +9308,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     // ---- Reconnect ------------------------------------------------------------
 
     private fun onDisconnected(reason: String, immediate: Boolean = false) {
+        if (reason.contains("连接已被更新的请求取代")) return
         val host = _state.value.host ?: return
         if (!immediate && _state.value.link != Link.Online) return
         val localizedReason = TextLocalization.localizeDisconnectReason(reason)

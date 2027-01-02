@@ -45,22 +45,64 @@ import com.bslab.dshmuscle.data.computeQuotaPacing
 import com.bslab.dshmuscle.data.inferQuotaWindowMs
 import com.bslab.dshmuscle.data.parsePluginQuotas
 
+private enum class QuotaSheetTab(val label: String) {
+    Live("实时额度"),
+    Ledger("Token 账本"),
+}
+
 @Composable
 fun QuotaUsageSheet(state: UiState, vm: AppViewModel) {
     val p = LocalPalette.current
     val proj = state.chat?.projections
     val pools = remember(state.pluginQuotas, state.catalog) { parsePluginQuotas(state.pluginQuotas, state.catalog) }
     var showRaw by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf(QuotaSheetTab.Live) }
+
+    androidx.compose.runtime.LaunchedEffect(tab) {
+        if (tab == QuotaSheetTab.Ledger && !state.tokenLedger.loaded && !state.tokenLedger.loading) {
+            vm.refreshTokenLedger()
+        }
+    }
 
     Sheet(
         onDismiss = vm::closeQuotas,
         title = "额度与用量",
-        headerAction = { IconBtn(Icons.refresh, "刷新额度", { vm.refreshQuotas() }, tint = p.text2, iconSize = 18.dp) },
+        headerAction = {
+            IconBtn(
+                Icons.refresh,
+                if (tab == QuotaSheetTab.Ledger) "刷新 Token 账本" else "刷新额度",
+                {
+                    if (tab == QuotaSheetTab.Ledger) {
+                        vm.refreshTokenLedger(forceRefresh = true)
+                    } else {
+                        vm.refreshQuotas()
+                    }
+                },
+                tint = p.text2,
+                iconSize = 18.dp,
+            )
+        },
     ) {
+        val busy = if (tab == QuotaSheetTab.Ledger) state.tokenLedger.loading else state.quotasBusy
         Box(Modifier.fillMaxWidth().height(2.dp)) {
-            if (state.quotasBusy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = Color.Transparent)
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = p.accent, trackColor = Color.Transparent)
         }
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SegmentedBar(
+                items = QuotaSheetTab.entries,
+                selected = tab,
+                label = { it.label },
+                onSelect = { tab = it },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (tab == QuotaSheetTab.Ledger) {
+                TokenLedgerSection(
+                    ledger = state.tokenLedger,
+                    onSelectView = vm::selectTokenLedgerView,
+                    onSelectMonth = vm::selectTokenLedgerMonth,
+                    onRefresh = { force -> vm.refreshTokenLedger(forceRefresh = force) },
+                )
+            } else {
             if (proj != null) {
                 Block("这个会话") {
                     proj.context?.let { ctx ->
@@ -97,6 +139,7 @@ fun QuotaUsageSheet(state: UiState, vm: AppViewModel) {
                         state.pluginQuotas.filter { it.text.isNotBlank() }.forEach { CodeBox(it.source, it.text) }
                     }
                 }
+            }
             }
         }
     }

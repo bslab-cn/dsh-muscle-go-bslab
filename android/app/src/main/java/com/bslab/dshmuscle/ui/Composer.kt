@@ -130,6 +130,7 @@ data class ComposerProps(
     val initialDraft: String,
     val pendingInsert: String?,
     val pendingImage: ImageAttachment? = null,
+    val pendingImages: List<ImageAttachment> = emptyList(),
     val running: Boolean,
     val enabled: Boolean,
     /** Link is down but plain text / pictures may wait in the offline outbox. */
@@ -159,6 +160,7 @@ data class ComposerActions(
     val onDraftChange: (String) -> Unit,
     val onConsumeInsert: () -> Unit,
     val onConsumeImage: () -> Unit = {},
+    val onConsumeImages: () -> Unit = {},
     val onQueryFileRefs: (String) -> Unit = {},
     val onClearFileRefs: () -> Unit = {},
     val onAttachFile: (Uri) -> Unit = {},
@@ -410,6 +412,26 @@ fun Composer(
         if (capturedSid != currentSessionId || capturedSessionGen != sessionGeneration) return@LaunchedEffect
         images += PickedImage(incoming, decoded ?: ImageBitmap(1, 1))
         currentActions.onConsumeImage()
+        if (collapsed) {
+            pendingFocus = true
+            currentActions.onExpand()
+        }
+    }
+
+    LaunchedEffect(props.pendingImages) {
+        val incoming = props.pendingImages
+        if (incoming.isEmpty()) return@LaunchedEffect
+        val capturedSid = currentSessionId
+        val capturedSessionGen = sessionGeneration
+        val decodedPairs = withContext(Dispatchers.Default) {
+            incoming.map { img -> img to (decodeRestoredPreview(img) ?: ImageBitmap(1, 1)) }
+        }
+        if (capturedSid != currentSessionId || capturedSessionGen != sessionGeneration) return@LaunchedEffect
+        val room = (MAX_IMAGES_PER_MESSAGE - images.size).coerceAtLeast(0)
+        decodedPairs.take(room).forEach { (img, bmp) ->
+            images += PickedImage(img, bmp)
+        }
+        currentActions.onConsumeImages()
         if (collapsed) {
             pendingFocus = true
             currentActions.onExpand()

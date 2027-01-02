@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
@@ -7,7 +7,7 @@ use std::time::Duration;
 use dsh_link_proto::{DirectEndpoint, LAN_DISCOVERY_PORT, MLNK_PROTOCOL_LABEL};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{RwLock, broadcast};
+use tokio::sync::{RwLock, broadcast, watch};
 use uuid::Uuid;
 
 use crate::crypto::{IdentityKeyPair, format_identity_fingerprint};
@@ -100,6 +100,52 @@ fn is_auth_401(err: &DshError) -> bool {
     }
 }
 
+pub(crate) fn filter_out_failed_endpoints(
+    endpoints: Vec<DirectEndpoint>,
+    failed_addrs: &HashSet<SocketAddr>,
+) -> Vec<DirectEndpoint> {
+    if failed_addrs.is_empty() {
+        return endpoints;
+    }
+    endpoints
+        .into_iter()
+        .filter(|ep| match ep.addr.parse::<SocketAddr>() {
+            Ok(addr) => !failed_addrs.contains(&addr),
+            Err(_) => true,
+        })
+        .collect()
+}
+
+async fn wait_connect_superseded(rx: &mut watch::Receiver<u64>, my_attempt: u64) {
+    if *rx.borrow() != my_attempt {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow_and_update() != my_attempt {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
+async fn run_cancellable_connect<F, T>(
+    cancel_rx: &mut watch::Receiver<u64>,
+    my_attempt: u64,
+    fut: F,
+) -> Result<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    if *cancel_rx.borrow() != my_attempt {
+        return Err(PocketClient::superseded_error());
+    }
+    tokio::select! {
+        biased;
+        _ = wait_connect_superseded(cancel_rx, my_attempt) => Err(PocketClient::superseded_error()),
+        out = fut => Ok(out),
+    }
+}
+
 /// High-level client state owned by Rust; both CLI and Kotlin/Compose UI drive this.
 pub struct PocketClient {
     device_name: String,
@@ -118,12 +164,15 @@ pub struct PocketClient {
     cached_route: Arc<std::sync::RwLock<String>>,
     cached_native_binary: Arc<AtomicBool>,
     cached_generation: Arc<AtomicU64>,
+    connect_attempt: Arc<AtomicU64>,
+    connect_cancel_tx: watch::Sender<u64>,
 }
 
 impl PocketClient {
     pub fn new(server_url: Option<&str>, device_name: &str, client_version: &str) -> Result<Self> {
         let origin = normalize_server_url(server_url.unwrap_or(DEFAULT_PRIMARY_RELAY))?;
         let api = RemoteServerApi::new(&origin)?;
+        let (connect_cancel_tx, _) = watch::channel(0u64);
         Ok(Self {
             device_name: device_name.to_string(),
             client_version: client_version.to_string(),
@@ -141,7 +190,23 @@ impl PocketClient {
             cached_route: Arc::new(std::sync::RwLock::new("offline".to_string())),
             cached_native_binary: Arc::new(AtomicBool::new(false)),
             cached_generation: Arc::new(AtomicU64::new(0)),
+            connect_attempt: Arc::new(AtomicU64::new(0)),
+            connect_cancel_tx,
         })
+    }
+
+    pub fn current_connect_attempt(&self) -> u64 {
+        self.connect_attempt.load(Ordering::SeqCst)
+    }
+
+    fn next_connect_attempt(&self) -> u64 {
+        let next = self.connect_attempt.fetch_add(1, Ordering::SeqCst) + 1;
+        self.connect_cancel_tx.send_replace(next);
+        next
+    }
+
+    fn superseded_error() -> DshError {
+        DshError::Disconnected("连接已被更新的请求取代".into())
     }
 
     pub async fn restore_cached_hosts(&self, hosts: Vec<CachedHostProfile>) {
@@ -787,16 +852,53 @@ impl PocketClient {
         }
     }
 
-    async fn adopt_mlnk_session(&self, host_device_id: &str, session: MuscleLinkClientSession) -> Vec<String> {
-        let caps = session.capabilities.clone();
-        let route = session.route.clone();
-        let rx = session.subscribe_events();
+    async fn close_active_session(&self, old: ActiveSession, save_resume_lease: bool) {
+        match old {
+            ActiveSession::MuscleLink(s) => {
+                if save_resume_lease
+                    && let Some(tok) = s.peer_resume_token()
+                {
+                    *self.resume_lease.write().await = Some((
+                        s.host_device_id.clone(),
+                        tok.to_string(),
+                        s.last_seen_seq(),
+                    ));
+                }
+                s.close().await;
+            }
+            ActiveSession::Legacy(s) => s.close().await,
+        }
+    }
+
+    async fn install_mlnk_session(
+        &self,
+        host_device_id: &str,
+        session: MuscleLinkClientSession,
+        my_attempt: u64,
+        cancel_rx: &mut watch::Receiver<u64>,
+    ) -> Result<(Vec<String>, broadcast::Receiver<HostEvent>, u64)> {
         let saved_lease = self.resume_lease.read().await.clone();
         if let Some((saved_host, saved_tok, saved_seq)) = saved_lease
             && saved_host == host_device_id
             && session.resume_supported()
         {
-            let _ = session.resume_session(&saved_tok, saved_seq).await;
+            match run_cancellable_connect(
+                cancel_rx,
+                my_attempt,
+                session.resume_session(&saved_tok, saved_seq),
+            )
+            .await
+            {
+                Ok(_) => {}
+                Err(err) => {
+                    session.close().await;
+                    return Err(err);
+                }
+            }
+        }
+        if self.connect_attempt.load(Ordering::SeqCst) != my_attempt {
+            session.close().await;
+            return Err(Self::superseded_error());
         }
         if let Some(new_tok) = session.peer_resume_token() {
             *self.resume_lease.write().await = Some((
@@ -805,10 +907,48 @@ impl PocketClient {
                 session.last_seen_seq(),
             ));
         }
-        *self.session.write().await = Some(ActiveSession::MuscleLink(Arc::new(session)));
+        let caps = session.capabilities.clone();
+        let route = session.route.clone();
+        let mut guard = self.session.write().await;
+        if self.connect_attempt.load(Ordering::SeqCst) != my_attempt {
+            drop(guard);
+            session.close().await;
+            return Err(Self::superseded_error());
+        }
+        let rx = session.subscribe_events();
+        let watcher_rx = session.subscribe_events();
+        let old = guard.replace(ActiveSession::MuscleLink(Arc::new(session)));
         let generation = self.set_cached_session_state(&route, true);
-        self.spawn_close_watcher(rx, generation);
-        caps
+        self.spawn_close_watcher(watcher_rx, generation);
+        drop(guard);
+        if let Some(old_session) = old {
+            self.close_active_session(old_session, false).await;
+        }
+        Ok((caps, rx, my_attempt))
+    }
+
+    async fn install_legacy_session(
+        &self,
+        session: EncryptedRelaySession,
+        my_attempt: u64,
+    ) -> Result<(Vec<String>, broadcast::Receiver<HostEvent>, u64)> {
+        let caps = session.capabilities.clone();
+        let mut guard = self.session.write().await;
+        if self.connect_attempt.load(Ordering::SeqCst) != my_attempt {
+            drop(guard);
+            session.close().await;
+            return Err(Self::superseded_error());
+        }
+        let rx = session.subscribe_events();
+        let watcher_rx = session.subscribe_events();
+        let old = guard.replace(ActiveSession::Legacy(Arc::new(session)));
+        let generation = self.set_cached_session_state("relay_legacy", false);
+        self.spawn_close_watcher(watcher_rx, generation);
+        drop(guard);
+        if let Some(old_session) = old {
+            self.close_active_session(old_session, false).await;
+        }
+        Ok((caps, rx, my_attempt))
     }
 
     /// Connects an end-to-end Noise IK encrypted tunnel to `host_device_id`.
@@ -820,6 +960,21 @@ impl PocketClient {
         host_device_id: &str,
         expected_fingerprint: Option<&str>,
     ) -> Result<Vec<String>> {
+        self.connect_host_with_events(host_device_id, expected_fingerprint)
+            .await
+            .map(|(caps, _, _)| caps)
+    }
+
+    /// Latest-wins atomic connect that also returns a `HostEvent` receiver bound to the
+    /// exact session that won installation, plus its monotonic `attempt_id`.
+    pub async fn connect_host_with_events(
+        &self,
+        host_device_id: &str,
+        expected_fingerprint: Option<&str>,
+    ) -> Result<(Vec<String>, broadcast::Receiver<HostEvent>, u64)> {
+        let my_attempt = self.next_connect_attempt();
+        let mut cancel_rx = self.connect_cancel_tx.subscribe();
+
         let (hint_is_mlnk, hint_endpoints, pairing_token) = {
             let guard = self.pairing_hint.read().await;
             if let Some(hint) = guard.as_ref() {
@@ -840,6 +995,8 @@ impl PocketClient {
             }
         };
 
+        let mut failed_lan_addrs: HashSet<SocketAddr> = HashSet::new();
+
         // Fast path: True cloud-independent LAN-first connect when local creds and a matching
         // cached host profile exist. Never touches valid_access_token() or any cloud endpoint!
         let local_creds = self.creds.read().await.clone();
@@ -858,27 +1015,39 @@ impl PocketClient {
                         candidates.push(ep);
                     }
                 }
+                let candidate_addrs: Vec<SocketAddr> = candidates
+                    .iter()
+                    .filter_map(|ep| ep.addr.parse::<SocketAddr>().ok())
+                    .collect();
                 let discovery_port = self.lan_discovery_port.load(Ordering::Acquire);
                 let target_override = *self.lan_discovery_target_override.read().await;
                 let legacy_origin = self.api.read().await.origin().to_string();
 
-                let lan_res = MuscleLinkClientSession::connect_direct_first(
-                    &legacy_origin,
-                    &creds.device_id,
-                    &self.device_name,
-                    &self.client_version,
-                    &local_kp,
-                    host_device_id,
-                    &cached.identity_key,
-                    candidates,
-                    pairing_token.clone(),
-                    discovery_port,
-                    target_override,
-                    LAN_FIRST_CONNECT_BUDGET,
+                let lan_res = run_cancellable_connect(
+                    &mut cancel_rx,
+                    my_attempt,
+                    MuscleLinkClientSession::connect_direct_first(
+                        &legacy_origin,
+                        &creds.device_id,
+                        &self.device_name,
+                        &self.client_version,
+                        &local_kp,
+                        host_device_id,
+                        &cached.identity_key,
+                        candidates,
+                        pairing_token.clone(),
+                        discovery_port,
+                        target_override,
+                        LAN_FIRST_CONNECT_BUDGET,
+                    ),
                 )
-                .await;
+                .await?;
 
                 if let Ok(session) = lan_res {
+                    if self.connect_attempt.load(Ordering::SeqCst) != my_attempt {
+                        session.close().await;
+                        return Err(Self::superseded_error());
+                    }
                     if let Some(tok) = pairing_token.as_deref() {
                         self.clear_pairing_token_if_matches(host_device_id, tok)
                             .await;
@@ -886,27 +1055,61 @@ impl PocketClient {
                     if let Some(addr) = session.peer_addr {
                         self.record_lan_endpoint(host_device_id, addr).await;
                     }
-                    self.disconnect().await;
-                    return Ok(self.adopt_mlnk_session(host_device_id, session).await);
+                    return self
+                        .install_mlnk_session(host_device_id, session, my_attempt, &mut cancel_rx)
+                        .await;
+                } else {
+                    failed_lan_addrs.extend(candidate_addrs);
                 }
             }
         }
 
-        let mlnk_api = self.ensure_protocol_detected().await?;
-        let (mut token, creds) = self.valid_access_token(mlnk_api.as_ref()).await?;
+        let mlnk_api = run_cancellable_connect(
+            &mut cancel_rx,
+            my_attempt,
+            self.ensure_protocol_detected(),
+        )
+        .await??;
+        let (mut token, creds) = run_cancellable_connect(
+            &mut cancel_rx,
+            my_attempt,
+            self.valid_access_token(mlnk_api.as_ref()),
+        )
+        .await??;
         let is_server_mlnk = mlnk_api.is_some();
         let peer = if let Some(ref m_api) = mlnk_api {
-            match m_api.get_peer_mlnk(&token, host_device_id).await {
+            let first = run_cancellable_connect(
+                &mut cancel_rx,
+                my_attempt,
+                m_api.get_peer_mlnk(&token, host_device_id),
+            )
+            .await?;
+            match first {
                 Ok(p) => p,
                 Err(ref err) if is_auth_401(err) => {
-                    token = self.reauthenticate_with_device_key(&token, m_api).await?;
-                    m_api.get_peer_mlnk(&token, host_device_id).await?
+                    token = run_cancellable_connect(
+                        &mut cancel_rx,
+                        my_attempt,
+                        self.reauthenticate_with_device_key(&token, m_api),
+                    )
+                    .await??;
+                    run_cancellable_connect(
+                        &mut cancel_rx,
+                        my_attempt,
+                        m_api.get_peer_mlnk(&token, host_device_id),
+                    )
+                    .await??
                 }
                 Err(err) => return Err(err),
             }
         } else {
             let api = self.api.read().await.clone();
-            api.get_peer(&token, host_device_id).await?
+            run_cancellable_connect(
+                &mut cancel_rx,
+                my_attempt,
+                api.get_peer(&token, host_device_id),
+            )
+            .await??
         };
         let actual_fp = format_identity_fingerprint(&peer.identity_key)?;
         self.upsert_cached_host_from_peer(&peer, &actual_fp, None).await;
@@ -929,26 +1132,34 @@ impl PocketClient {
             .map(|a| a.origin().to_string())
             .unwrap_or_else(|| legacy_origin.clone());
 
-        // One control socket per device: disconnect any prior session first.
-        self.disconnect().await;
-
         if use_mlnk {
-            let merged_eps = merge_and_order_endpoints(&peer.direct_endpoints, &hint_endpoints);
-            let connect_res = MuscleLinkClientSession::connect(MuscleLinkConnectParams {
-                server_origin: &connect_origin,
-                client_device_id: &creds.device_id,
-                client_name: &self.device_name,
-                client_version: &self.client_version,
-                access_token: &token,
-                local_keys: &local_kp,
-                host_device_id,
-                host_identity_key: &peer.identity_key,
-                direct_endpoints: merged_eps,
-                pairing_token: pairing_token.clone(),
-            })
-            .await;
+            let merged_eps = filter_out_failed_endpoints(
+                merge_and_order_endpoints(&peer.direct_endpoints, &hint_endpoints),
+                &failed_lan_addrs,
+            );
+            let connect_res = run_cancellable_connect(
+                &mut cancel_rx,
+                my_attempt,
+                MuscleLinkClientSession::connect(MuscleLinkConnectParams {
+                    server_origin: &connect_origin,
+                    client_device_id: &creds.device_id,
+                    client_name: &self.device_name,
+                    client_version: &self.client_version,
+                    access_token: &token,
+                    local_keys: &local_kp,
+                    host_device_id,
+                    host_identity_key: &peer.identity_key,
+                    direct_endpoints: merged_eps,
+                    pairing_token: pairing_token.clone(),
+                }),
+            )
+            .await?;
             let session = match connect_res {
                 Ok(session) => {
+                    if self.connect_attempt.load(Ordering::SeqCst) != my_attempt {
+                        session.close().await;
+                        return Err(Self::superseded_error());
+                    }
                     if let Some(tok) = pairing_token.as_deref() {
                         self.clear_pairing_token_if_matches(host_device_id, tok)
                             .await;
@@ -969,47 +1180,40 @@ impl PocketClient {
                     return Err(err);
                 }
             };
-            Ok(self.adopt_mlnk_session(host_device_id, session).await)
+            self.install_mlnk_session(host_device_id, session, my_attempt, &mut cancel_rx)
+                .await
         } else {
-            let session = EncryptedRelaySession::connect(
-                &legacy_origin,
-                &creds.device_id,
-                &self.client_version,
-                &token,
-                &local_kp,
-                host_device_id,
-                &peer.identity_key,
+            let session = run_cancellable_connect(
+                &mut cancel_rx,
+                my_attempt,
+                EncryptedRelaySession::connect(
+                    &legacy_origin,
+                    &creds.device_id,
+                    &self.client_version,
+                    &token,
+                    &local_kp,
+                    host_device_id,
+                    &peer.identity_key,
+                ),
             )
-            .await?;
+            .await??;
+            if self.connect_attempt.load(Ordering::SeqCst) != my_attempt {
+                session.close().await;
+                return Err(Self::superseded_error());
+            }
             if let Some(tok) = pairing_token.as_deref() {
                 self.clear_pairing_token_if_matches(host_device_id, tok)
                     .await;
             }
-            let caps = session.capabilities.clone();
-            let rx = session.subscribe_events();
-            *self.session.write().await = Some(ActiveSession::Legacy(Arc::new(session)));
-            let generation = self.set_cached_session_state("relay_legacy", false);
-            self.spawn_close_watcher(rx, generation);
-            Ok(caps)
+            self.install_legacy_session(session, my_attempt).await
         }
     }
 
     pub async fn disconnect(&self) {
+        self.next_connect_attempt();
         self.set_cached_session_state("offline", false);
         if let Some(old) = self.session.write().await.take() {
-            match old {
-                ActiveSession::MuscleLink(s) => {
-                    if let Some(tok) = s.peer_resume_token() {
-                        *self.resume_lease.write().await = Some((
-                            s.host_device_id.clone(),
-                            tok.to_string(),
-                            s.last_seen_seq(),
-                        ));
-                    }
-                    s.close().await;
-                }
-                ActiveSession::Legacy(s) => s.close().await,
-            }
+            self.close_active_session(old, true).await;
         }
     }
 
@@ -1188,10 +1392,39 @@ impl PocketClient {
     where
         F: Fn(u64, u64) + Send + Sync + 'static,
     {
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        self.download_blob_to_path_cancellable(remote_path, local_path, resume_offset, rx, on_progress)
+            .await
+    }
+
+    pub async fn download_blob_to_path_cancellable<F>(
+        &self,
+        remote_path: &str,
+        local_path: &str,
+        resume_offset: u64,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+        on_progress: F,
+    ) -> Result<BlobFileSummary>
+    where
+        F: Fn(u64, u64) + Send + Sync + 'static,
+    {
+        if *cancel_rx.borrow() {
+            return Err(DshError::Rpc {
+                code: "CANCELLED".into(),
+                message: "下载已取消".into(),
+                retryable: false,
+            });
+        }
         match self.active_session().await? {
             ActiveSession::MuscleLink(s) => {
-                s.download_blob_to_path(remote_path, local_path, resume_offset, on_progress)
-                    .await
+                s.download_blob_to_path_cancellable(
+                    remote_path,
+                    local_path,
+                    resume_offset,
+                    cancel_rx,
+                    on_progress,
+                )
+                .await
             }
             ActiveSession::Legacy(_) => Err(DshError::Protocol {
                 code: "BLOB_UNSUPPORTED".into(),
@@ -1459,6 +1692,201 @@ mod tests {
             client.export_credentials().await.unwrap().server_protocol.as_deref(),
             Some(MLNK_PROTOCOL_LABEL)
         );
+        server.abort();
+    }
+
+    #[test]
+    fn filter_out_failed_endpoints_skips_already_tried_lan_addrs() {
+        let lan_a: SocketAddr = "192.168.1.10:41234".parse().unwrap();
+        let lan_b: SocketAddr = "192.168.1.20:41234".parse().unwrap();
+        let v6_global: SocketAddr = "[2409:8a00::1]:41234".parse().unwrap();
+        let failed: HashSet<SocketAddr> = [lan_a].into_iter().collect();
+
+        let eps = vec![
+            parse_direct_endpoint(&lan_a.to_string()).unwrap(),
+            parse_direct_endpoint(&lan_b.to_string()).unwrap(),
+            parse_direct_endpoint(&v6_global.to_string()).unwrap(),
+        ];
+        let filtered = filter_out_failed_endpoints(eps, &failed);
+        let addrs: Vec<String> = filtered.into_iter().map(|e| e.addr).collect();
+        assert_eq!(addrs, vec![lan_b.to_string(), v6_global.to_string()]);
+
+        let all_failed: HashSet<SocketAddr> = [lan_a, lan_b, v6_global].into_iter().collect();
+        let eps2 = vec![
+            parse_direct_endpoint(&lan_a.to_string()).unwrap(),
+            parse_direct_endpoint(&lan_b.to_string()).unwrap(),
+            parse_direct_endpoint(&v6_global.to_string()).unwrap(),
+        ];
+        assert!(filter_out_failed_endpoints(eps2, &all_failed).is_empty());
+    }
+
+    #[tokio::test]
+    async fn concurrent_connect_host_with_events_latest_wins_and_cancels_stale() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_origin = format!("http://{addr}");
+
+        let slow_peer_started = Arc::new(tokio::sync::Notify::new());
+        let slow_peer_started_srv = slow_peer_started.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let slow_peer_started = slow_peer_started_srv.clone();
+                tokio::spawn(async move {
+                    let (req_line, _, _) = read_http_request(&mut stream).await;
+                    if req_line.starts_with("GET /mlnk/health ") {
+                        write_json_response(
+                            &mut stream,
+                            "200 OK",
+                            r#"{"ok":true,"protocol":"mlnk-v1","version":"0.1.0"}"#,
+                        )
+                        .await;
+                    } else if req_line.starts_with("GET /mlnk/api/v1/hosts/slow-host ") {
+                        slow_peer_started.notify_waiters();
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        write_json_response(
+                            &mut stream,
+                            "500 Internal Server Error",
+                            r#"{"error":{"code":"SLOW_FAIL","message":"too slow"}}"#,
+                        )
+                        .await;
+                    } else if req_line.starts_with("GET /mlnk/api/v1/hosts/fast-host ") {
+                        write_json_response(
+                            &mut stream,
+                            "404 Not Found",
+                            r#"{"error":{"code":"PEER_NOT_FOUND","message":"fast host missing"}}"#,
+                        )
+                        .await;
+                    } else {
+                        write_json_response(
+                            &mut stream,
+                            "404 Not Found",
+                            r#"{"error":{"code":"NOT_FOUND","message":"nope"}}"#,
+                        )
+                        .await;
+                    }
+                });
+            }
+        });
+
+        let client = Arc::new(PocketClient::new(Some(&server_origin), "TestPhone", "2.6.12").unwrap());
+        let now = crate::framing::now_ms();
+        let kp = IdentityKeyPair::generate().unwrap();
+        client
+            .restore_credentials(StoredCredentials {
+                server_origin,
+                account: "test@example.com".into(),
+                device_id: "dev-1".into(),
+                private_key_b64: kp.private_key_b64(),
+                public_key_b64: kp.public_key_b64(),
+                tokens: DeviceTokenPair {
+                    access_token: "at_valid".into(),
+                    access_token_expires_at: now + 3_600_000,
+                    refresh_token: "rt_valid".into(),
+                    refresh_token_expires_at: now + 86_400_000,
+                },
+                server_protocol: Some(MLNK_PROTOCOL_LABEL.to_string()),
+            })
+            .await
+            .unwrap();
+
+        let c1 = client.clone();
+        let slow = tokio::spawn(async move { c1.connect_host_with_events("slow-host", None).await });
+        slow_peer_started.notified().await;
+
+        let fast_res = client.connect_host_with_events("fast-host", None).await;
+        assert!(matches!(fast_res, Err(DshError::Api { status: Some(404), .. })));
+
+        // Slow attempt must be aborted immediately with superseded error rather than waiting 500ms.
+        let slow_res = tokio::time::timeout(Duration::from_millis(200), slow)
+            .await
+            .expect("stale connect must cancel immediately")
+            .unwrap();
+        assert!(
+            matches!(slow_res, Err(DshError::Disconnected(ref msg)) if msg.contains("取代")),
+            "expected superseded Disconnected error, got {slow_res:?}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn disconnect_cancels_in_flight_connect_host() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_origin = format!("http://{addr}");
+
+        let peer_started = Arc::new(tokio::sync::Notify::new());
+        let peer_started_srv = peer_started.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let peer_started = peer_started_srv.clone();
+                tokio::spawn(async move {
+                    let (req_line, _, _) = read_http_request(&mut stream).await;
+                    if req_line.starts_with("GET /mlnk/health ") {
+                        write_json_response(
+                            &mut stream,
+                            "200 OK",
+                            r#"{"ok":true,"protocol":"mlnk-v1","version":"0.1.0"}"#,
+                        )
+                        .await;
+                    } else if req_line.starts_with("GET /mlnk/api/v1/hosts/hang-host ") {
+                        peer_started.notify_waiters();
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    } else {
+                        write_json_response(
+                            &mut stream,
+                            "404 Not Found",
+                            r#"{"error":{"code":"NOT_FOUND","message":"nope"}}"#,
+                        )
+                        .await;
+                    }
+                });
+            }
+        });
+
+        let client = Arc::new(PocketClient::new(Some(&server_origin), "TestPhone", "2.6.12").unwrap());
+        let now = crate::framing::now_ms();
+        let kp = IdentityKeyPair::generate().unwrap();
+        client
+            .restore_credentials(StoredCredentials {
+                server_origin,
+                account: "test@example.com".into(),
+                device_id: "dev-1".into(),
+                private_key_b64: kp.private_key_b64(),
+                public_key_b64: kp.public_key_b64(),
+                tokens: DeviceTokenPair {
+                    access_token: "at_valid".into(),
+                    access_token_expires_at: now + 3_600_000,
+                    refresh_token: "rt_valid".into(),
+                    refresh_token_expires_at: now + 86_400_000,
+                },
+                server_protocol: Some(MLNK_PROTOCOL_LABEL.to_string()),
+            })
+            .await
+            .unwrap();
+
+        let c = client.clone();
+        let pending = tokio::spawn(async move { c.connect_host_with_events("hang-host", None).await });
+        peer_started.notified().await;
+
+        client.disconnect().await;
+
+        let res = tokio::time::timeout(Duration::from_millis(200), pending)
+            .await
+            .expect("disconnect must abort in-flight connect immediately")
+            .unwrap();
+        assert!(
+            matches!(res, Err(DshError::Disconnected(ref msg)) if msg.contains("取代")),
+            "expected superseded Disconnected error after disconnect, got {res:?}"
+        );
+        assert_eq!(client.active_transport_route().await, "offline");
         server.abort();
     }
 }

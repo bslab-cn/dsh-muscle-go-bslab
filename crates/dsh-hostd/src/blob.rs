@@ -18,7 +18,16 @@ use crate::audit::AuditLedger;
 
 pub const BLOB_FILE_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 
-const BLOCKED_COMPONENTS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube", ".docker"];
+const BLOCKED_COMPONENTS: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".kube",
+    ".docker",
+    ".timemachine",
+    "com.apple.timemachine.localsnapshots",
+    "backups.backupdb",
+];
 
 const BLOCKED_SUBTREES: &[&[&str]] = &[
     &[".dsh", "muscle-link"],
@@ -126,20 +135,72 @@ impl Drop for TempUploadGuard {
 
 pub struct BlobGuard {
     allowed_roots: Vec<PathBuf>,
+    readonly_download_roots: Vec<PathBuf>,
+}
+
+fn canonicalize_roots(raw_roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for root in raw_roots {
+        if let Ok(canon) = fs::canonicalize(root)
+            && !roots.contains(&canon)
+        {
+            roots.push(canon);
+        }
+    }
+    roots
+}
+
+/// Default read-only temporary directories allowed for blob downloads even when
+/// `allowed_roots` is explicitly narrowed (e.g. `--allow-root /Users/demo`).
+pub fn default_readonly_temp_roots() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    #[cfg(unix)]
+    candidates.push(PathBuf::from("/tmp"));
+    candidates.push(std::env::temp_dir());
+
+    let mut roots = Vec::new();
+    for raw in candidates {
+        if let Ok(canon) = fs::canonicalize(&raw)
+            && canon.is_dir()
+            && !roots.contains(&canon)
+        {
+            roots.push(canon);
+        }
+    }
+    roots
+}
+
+/// Default read-only download roots enabled by `dsh-hostd`:
+/// - System temporary directories on all platforms (`/tmp`, `std::env::temp_dir()`).
+/// - Mounted external/NAS volumes (`/Volumes`) on macOS (Time Machine directories remain
+///   blocked by `check_not_sensitive`, and `/Volumes/Macintosh HD` canonicalizes to `/`
+///   outside `/Volumes`, so the root filesystem is never exposed).
+pub fn default_readonly_download_roots() -> Vec<PathBuf> {
+    let mut roots = default_readonly_temp_roots();
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(canon) = fs::canonicalize("/Volumes")
+            && canon.is_dir()
+            && !roots.contains(&canon)
+        {
+            roots.push(canon);
+        }
+    }
+    roots
 }
 
 impl BlobGuard {
     pub fn new(raw_roots: &[PathBuf]) -> Self {
-        let mut roots = Vec::new();
-        for root in raw_roots {
-            if let Ok(canon) = fs::canonicalize(root)
-                && !roots.contains(&canon)
-            {
-                roots.push(canon);
-            }
-        }
         Self {
-            allowed_roots: roots,
+            allowed_roots: canonicalize_roots(raw_roots),
+            readonly_download_roots: Vec::new(),
+        }
+    }
+
+    pub fn with_readonly_roots(raw_roots: &[PathBuf], readonly_roots: &[PathBuf]) -> Self {
+        Self {
+            allowed_roots: canonicalize_roots(raw_roots),
+            readonly_download_roots: canonicalize_roots(readonly_roots),
         }
     }
 
@@ -147,8 +208,18 @@ impl BlobGuard {
         &self.allowed_roots
     }
 
+    pub fn readonly_download_roots(&self) -> &[PathBuf] {
+        &self.readonly_download_roots
+    }
+
     fn is_within_roots(&self, candidate: &Path) -> bool {
         self.allowed_roots
+            .iter()
+            .any(|root| candidate.starts_with(root))
+    }
+
+    fn is_within_readonly_roots(&self, candidate: &Path) -> bool {
+        self.readonly_download_roots
             .iter()
             .any(|root| candidate.starts_with(root))
     }
@@ -166,13 +237,6 @@ impl BlobGuard {
 
     pub fn resolve_download(&self, raw_path: &str) -> Result<PathBuf, BlobErrorPayload> {
         Self::validate_no_nul(raw_path)?;
-        if self.allowed_roots.is_empty() {
-            return Err(BlobErrorPayload {
-                code: "PERMISSION_DENIED".into(),
-                message: "no allowed_roots configured".into(),
-                retryable: false,
-            });
-        }
         let path = Path::new(raw_path);
         // Reject explicit parent traversal components immediately.
         if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -182,7 +246,23 @@ impl BlobGuard {
                 retryable: false,
             });
         }
-        let candidate = if path.is_absolute() {
+        let is_abs = path.is_absolute();
+        if is_abs {
+            if self.allowed_roots.is_empty() && self.readonly_download_roots.is_empty() {
+                return Err(BlobErrorPayload {
+                    code: "PERMISSION_DENIED".into(),
+                    message: "no allowed_roots configured".into(),
+                    retryable: false,
+                });
+            }
+        } else if self.allowed_roots.is_empty() {
+            return Err(BlobErrorPayload {
+                code: "PERMISSION_DENIED".into(),
+                message: "no allowed_roots configured".into(),
+                retryable: false,
+            });
+        }
+        let candidate = if is_abs {
             path.to_path_buf()
         } else {
             self.allowed_roots[0].join(path)
@@ -202,7 +282,12 @@ impl BlobGuard {
                 }
             }
         })?;
-        if !self.is_within_roots(&canon) {
+        let allowed = if is_abs {
+            self.is_within_roots(&canon) || self.is_within_readonly_roots(&canon)
+        } else {
+            self.is_within_roots(&canon)
+        };
+        if !allowed {
             return Err(BlobErrorPayload {
                 code: "PERMISSION_DENIED".into(),
                 message: "requested path resolves outside allowed_roots".into(),
@@ -958,6 +1043,177 @@ mod tests {
                 guard.resolve_upload("Movies/data.json").unwrap_err().code,
                 "SENSITIVE_PATH_DENIED"
             );
+        }
+    }
+
+    #[test]
+    fn readonly_temp_roots_allow_download_only_and_keep_iron_curtain() {
+        let allowed = tempfile::tempdir().unwrap();
+        let ro_temp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+
+        let temp_img = ro_temp.path().join("preview.png");
+        fs::write(&temp_img, b"png").unwrap();
+
+        let outside_secret = outside.path().join("secret.txt");
+        fs::write(&outside_secret, b"secret").unwrap();
+
+        let sensitive_ssh_dir = ro_temp.path().join(".ssh");
+        fs::create_dir_all(&sensitive_ssh_dir).unwrap();
+        let sensitive_key = sensitive_ssh_dir.join("id_ed25519");
+        fs::write(&sensitive_key, b"FAKE_KEY").unwrap();
+
+        let sensitive_file = ro_temp.path().join("host-identity.json");
+        fs::write(&sensitive_file, b"{}").unwrap();
+
+        let guard = BlobGuard::with_readonly_roots(
+            &[allowed.path().to_path_buf()],
+            &[ro_temp.path().to_path_buf()],
+        );
+
+        // Absolute download inside read-only temp root succeeds.
+        assert!(guard.resolve_download(&temp_img.to_string_lossy()).is_ok());
+
+        // Relative path must NOT resolve against read-only temp root.
+        assert_eq!(
+            guard.resolve_download("preview.png").unwrap_err().code,
+            "NOT_FOUND"
+        );
+
+        // Upload into read-only temp root is strictly denied.
+        assert_eq!(
+            guard
+                .resolve_upload(&ro_temp.path().join("out.png").to_string_lossy())
+                .unwrap_err()
+                .code,
+            "PERMISSION_DENIED"
+        );
+
+        // Sensitive directories and filenames inside read-only temp root stay blocked.
+        assert_eq!(
+            guard
+                .resolve_download(&sensitive_key.to_string_lossy())
+                .unwrap_err()
+                .code,
+            "SENSITIVE_PATH_DENIED"
+        );
+        assert_eq!(
+            guard
+                .resolve_download(&sensitive_file.to_string_lossy())
+                .unwrap_err()
+                .code,
+            "SENSITIVE_PATH_DENIED"
+        );
+
+        // Symlink escaping read-only temp root stays blocked.
+        #[cfg(unix)]
+        {
+            let link_path = ro_temp.path().join("escape_link.png");
+            std::os::unix::fs::symlink(&outside_secret, &link_path).unwrap();
+            assert_eq!(
+                guard
+                    .resolve_download(&link_path.to_string_lossy())
+                    .unwrap_err()
+                    .code,
+                "PERMISSION_DENIED"
+            );
+        }
+
+        // Default readonly roots contain existing canonical directories without duplicates.
+        let defaults = default_readonly_temp_roots();
+        assert!(!defaults.is_empty());
+        for (i, d) in defaults.iter().enumerate() {
+            assert!(d.is_dir());
+            assert!(defaults[..i].iter().all(|prev| prev != d));
+        }
+
+        // Absolute download still works when allowed_roots is empty but readonly root is configured.
+        let ro_only_guard = BlobGuard::with_readonly_roots(&[], &[ro_temp.path().to_path_buf()]);
+        assert!(
+            ro_only_guard
+                .resolve_download(&temp_img.to_string_lossy())
+                .is_ok()
+        );
+        assert_eq!(
+            ro_only_guard.resolve_download("preview.png").unwrap_err().code,
+            "PERMISSION_DENIED"
+        );
+    }
+
+    #[test]
+    fn timemachine_dirs_are_blocked_and_macos_volumes_readonly_blocks_root_escape() {
+        let root = tempfile::tempdir().unwrap();
+        let fake_volumes = tempfile::tempdir().unwrap();
+
+        let nas_poster = fake_volumes.path().join("家庭影音").join("poster.jpg");
+        fs::create_dir_all(nas_poster.parent().unwrap()).unwrap();
+        fs::write(&nas_poster, b"jpg").unwrap();
+
+        let tm_dot = fake_volumes.path().join(".timemachine").join("backup.img");
+        fs::create_dir_all(tm_dot.parent().unwrap()).unwrap();
+        fs::write(&tm_dot, b"tm").unwrap();
+
+        let tm_snap = fake_volumes
+            .path()
+            .join("com.apple.TimeMachine.localsnapshots")
+            .join("snap.img");
+        fs::create_dir_all(tm_snap.parent().unwrap()).unwrap();
+        fs::write(&tm_snap, b"snap").unwrap();
+
+        let tm_db = fake_volumes
+            .path()
+            .join("MyBackup")
+            .join("Backups.backupdb")
+            .join("data.png");
+        fs::create_dir_all(tm_db.parent().unwrap()).unwrap();
+        fs::write(&tm_db, b"db").unwrap();
+
+        let guard = BlobGuard::with_readonly_roots(
+            &[root.path().to_path_buf()],
+            &[fake_volumes.path().to_path_buf()],
+        );
+
+        // Regular NAS volume media is readable, never writable.
+        assert!(guard.resolve_download(&nas_poster.to_string_lossy()).is_ok());
+        assert_eq!(
+            guard
+                .resolve_upload(&fake_volumes.path().join("家庭影音").join("up.jpg").to_string_lossy())
+                .unwrap_err()
+                .code,
+            "PERMISSION_DENIED"
+        );
+
+        // All Time Machine paths are blocked by the iron curtain.
+        for tm_path in [&tm_dot, &tm_snap, &tm_db] {
+            assert_eq!(
+                guard
+                    .resolve_download(&tm_path.to_string_lossy())
+                    .unwrap_err()
+                    .code,
+                "SENSITIVE_PATH_DENIED"
+            );
+        }
+
+        // Symlink mimicking `/Volumes/Macintosh HD -> /` must NOT grant access outside `/Volumes`.
+        #[cfg(unix)]
+        {
+            let root_link = fake_volumes.path().join("Macintosh HD");
+            std::os::unix::fs::symlink("/", &root_link).unwrap();
+            let escaped = root_link.join("etc").join("hosts");
+            assert_eq!(
+                guard
+                    .resolve_download(&escaped.to_string_lossy())
+                    .unwrap_err()
+                    .code,
+                "PERMISSION_DENIED"
+            );
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let defaults = default_readonly_download_roots();
+            let canon_volumes = fs::canonicalize("/Volumes").unwrap();
+            assert!(defaults.contains(&canon_volumes));
         }
     }
 

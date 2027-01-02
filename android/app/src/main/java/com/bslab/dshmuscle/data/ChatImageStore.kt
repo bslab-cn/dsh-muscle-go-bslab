@@ -83,6 +83,117 @@ object ChatImageFetcher {
 
     internal const val NATIVE_FP_PREFIX = "mlnk:"
     internal val NATIVE_FALLBACK_CODES = setOf("BLOB_UNSUPPORTED", "PERMISSION_DENIED", "NOT_FOUND", "TIMEOUT")
+    private val FILE_URI_WIN_DRIVE = Regex("^/[A-Za-z]:[/\\\\]")
+    private val WIN_ABS_DRIVE = Regex("^[A-Za-z]:[/\\\\]")
+    private val DENIED_CODE_MARKERS = listOf(
+        "DENIED",
+        "NOT_FOUND",
+        "NOTFOUND",
+        "OUTSIDE_ROOT",
+        "OUTSIDE-ROOT",
+        "FORBIDDEN",
+        "SENSITIVE_PATH",
+        "INVALID_PATH",
+        "NOT_A_FILE",
+        "ENOENT",
+        "EACCES",
+        "EPERM",
+    )
+    private val DENIED_MESSAGE_MARKERS = listOf(
+        "outside-root",
+        "outside the workspace",
+        "outside allowed_roots",
+        "no such file",
+        "permission denied",
+    )
+
+    sealed interface RevalidateResult {
+        data class UseCache(val networkError: ChatImageException? = null) : RevalidateResult
+        data class Fresh(val image: FetchedImage) : RevalidateResult
+    }
+
+    /**
+     * Normalizes an already percent-decoded path (from [ChatImageRefs]) for native `blob.download`.
+     * Does NOT decode `%XX` again and does NOT truncate at `#`, preserving literal `%` and `#`.
+     */
+    fun normalizeNativeAbsolutePath(path: String): String? {
+        var s = path.trim()
+        if (s.isEmpty()) return null
+        if (s.startsWith("file://", ignoreCase = true)) {
+            s = s.substring(7)
+            if (s.startsWith("localhost/", ignoreCase = true)) s = s.substring(9)
+            if (!s.startsWith("/")) return null
+            if (FILE_URI_WIN_DRIVE.containsMatchIn(s)) s = s.substring(1)
+        }
+        val isAbsolute = s.startsWith("/") || WIN_ABS_DRIVE.containsMatchIn(s) || s.startsWith("\\\\")
+        return if (isAbsolute) s else null
+    }
+
+    /** Classifies RPC read failures into permanent [ChatImageErrorKind.Denied] vs retryable [ChatImageErrorKind.Network]. */
+    fun classifyRpcFailure(code: String, message: String?): ChatImageErrorKind {
+        val upperCode = code.trim().uppercase()
+        if (DENIED_CODE_MARKERS.any { it in upperCode }) {
+            return ChatImageErrorKind.Denied
+        }
+        if (upperCode.isEmpty() || upperCode == "RPC_ERROR") {
+            val lowerMsg = message.orEmpty().lowercase()
+            if (DENIED_MESSAGE_MARKERS.any { it in lowerMsg }) {
+                return ChatImageErrorKind.Denied
+            }
+        }
+        return ChatImageErrorKind.Network
+    }
+
+    /**
+     * Revalidates a cached entry (if [knownFp] is non-null) and fetches fresh bytes when needed:
+     * - Probe `Network` error keeps the existing cache.
+     * - Probe `Denied` error when [downloadNative] is present falls through to native fetch
+     *   instead of immediately evicting cross-workspace cached files.
+     * - Fetch `Network` error when [knownFp] is non-null keeps the existing cache.
+     * - Fetch `Denied` / `Corrupt` / `TooLarge` always throws so the caller evicts stale cache.
+     */
+    suspend fun revalidateOrFetch(
+        knownFp: String?,
+        chunkSize: Int,
+        tempDir: File,
+        maxBytes: Long = MAX_BYTES,
+        downloadNative: (suspend (tempFile: File) -> NativeChatImageMeta?)? = null,
+        readChunk: suspend (offset: Long, length: Int) -> WorkspaceBytesChunk,
+    ): RevalidateResult {
+        if (knownFp != null) {
+            var probeDeniedFallback = false
+            val live = try {
+                probe(readChunk)
+            } catch (e: ChatImageException) {
+                when {
+                    e.kind == ChatImageErrorKind.Network -> return RevalidateResult.UseCache(networkError = e)
+                    e.kind == ChatImageErrorKind.Denied && downloadNative != null -> {
+                        probeDeniedFallback = true
+                        null
+                    }
+                    else -> throw e
+                }
+            }
+            if (!probeDeniedFallback && live != null && fingerprintsMatch(knownFp, live)) {
+                return RevalidateResult.UseCache()
+            }
+        }
+        val fetched = try {
+            fetchWithNativeFallback(
+                chunkSize = chunkSize,
+                tempDir = tempDir,
+                maxBytes = maxBytes,
+                downloadNative = downloadNative,
+                readChunk = readChunk,
+            )
+        } catch (e: ChatImageException) {
+            if (e.kind == ChatImageErrorKind.Network && knownFp != null) {
+                return RevalidateResult.UseCache(networkError = e)
+            }
+            throw e
+        }
+        return RevalidateResult.Fresh(fetched)
+    }
 
     private fun totalOf(chunk: WorkspaceBytesChunk): Long =
         chunk.totalBytes ?: if (chunk.eof) (chunk.offset ?: 0L) + chunk.bytes.size else -1L
