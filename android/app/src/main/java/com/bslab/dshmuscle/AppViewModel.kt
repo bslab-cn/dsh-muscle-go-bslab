@@ -444,6 +444,12 @@ data class UiState(
     val showSettings: Boolean = false,
     val showLinkageHub: Boolean = false,
     val showQuotas: Boolean = false,
+    val showRelay: Boolean = false,
+    val relaySnapshot: com.bslab.dshmuscle.data.RelaySnapshot = com.bslab.dshmuscle.data.RelaySnapshot(),
+    val relayBusy: Boolean = false,
+    val relaySweep: com.bslab.dshmuscle.data.RelaySweepReport? = null,
+    val relaySetup: com.bslab.dshmuscle.data.RelaySetupStatus? = null,
+    val relayNotice: String? = null,
     val showTerminal: Boolean = false,
     val showRemoteScreen: Boolean = false,
     val showHostOps: Boolean = false,
@@ -2557,7 +2563,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             return true
         }
         if (s.screen != Screen.Workspace || s.chat == null) return false
-        if (s.showSettings || s.showLinkageHub || s.showQuotas || s.showTerminal ||
+        if (s.showSettings || s.showLinkageHub || s.showQuotas || s.showRelay || s.showTerminal ||
             s.showHostOps || s.showDiagnostics || s.showRemoteScreen ||
             s.showCommandCenter || s.showUpdateDialog || s.trust != null ||
             s.imagePreview != null || s.videoPreview != null || s.audioPreview != null ||
@@ -3394,6 +3400,199 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun closeQuotas() = _state.update { it.copy(showQuotas = false) }
+
+    // ---- Cross-Session Task Hub (dsh-relay) ---------------------------------
+
+    private var lastSilentRelayRefreshMs: Long = 0L
+
+    fun openRelay() {
+        _state.update { it.copy(showRelay = true, relayNotice = null) }
+        refreshRelay(silent = false)
+    }
+
+    fun closeRelay() = _state.update { it.copy(showRelay = false, relayNotice = null) }
+
+    fun refreshRelay(silent: Boolean = false, includeDone: Boolean = false) = viewModelScope.launch {
+        val now = System.currentTimeMillis()
+        if (silent && now - lastSilentRelayRefreshMs < 60_000L && _state.value.relaySnapshot.installed) return@launch
+        if (silent) lastSilentRelayRefreshMs = now
+        if (!silent) _state.update { it.copy(relayBusy = true) }
+        runCatching { api.relayTasks(includeDone = includeDone) }
+            .onSuccess { snap ->
+                _state.update { it.copy(relaySnapshot = snap, relayBusy = false) }
+            }
+            .onFailure {
+                _state.update { it.copy(relayBusy = false) }
+            }
+    }
+
+    fun addRelayTask(
+        title: String,
+        project: String = "其他项目",
+        bucket: String = "⚡ 立刻可做",
+        context: String = "💻 电脑前",
+        dueDate: String = "",
+        nextAction: String = "",
+        anchorPath: String = "",
+    ) = viewModelScope.launch {
+        _state.update { it.copy(relayBusy = true, relayNotice = null) }
+        runCatching { api.relayAddTask(title, project, bucket, context, dueDate, nextAction, anchorPath) }
+            .onSuccess { res ->
+                val ok = res?.optBoolean("ok", true) ?: false
+                _state.update { it.copy(relayBusy = false, relayNotice = if (ok) "已记待办并自动同步" else (res?.optString("error") ?: "添加失败")) }
+                refreshRelay(silent = false)
+            }
+            .onFailure { err ->
+                _state.update { it.copy(relayBusy = false, relayNotice = "添加失败：${err.message}") }
+            }
+    }
+
+    fun completeRelayTask(id: String) = viewModelScope.launch {
+        _state.update { it.copy(relayBusy = true) }
+        runCatching { api.relayDoneTask(id) }
+            .onSuccess {
+                _state.update { it.copy(relayBusy = false, relayNotice = "已销账完成") }
+                refreshRelay(silent = false)
+            }
+            .onFailure { err ->
+                _state.update { it.copy(relayBusy = false, relayNotice = "操作失败：${err.message}") }
+            }
+    }
+
+    fun moveRelayTaskBucket(id: String, bucket: String) = viewModelScope.launch {
+        _state.update { it.copy(relayBusy = true) }
+        runCatching { api.relayUpdateTask(id, bucket) }
+            .onSuccess {
+                _state.update { it.copy(relayBusy = false, relayNotice = "已移至 $bucket") }
+                refreshRelay(silent = false)
+            }
+            .onFailure { err ->
+                _state.update { it.copy(relayBusy = false, relayNotice = "移动失败：${err.message}") }
+            }
+    }
+
+    fun postponeRelayTask(id: String, days: Int = 2) = viewModelScope.launch {
+        _state.update { it.copy(relayBusy = true) }
+        runCatching { api.relayPostponeTask(id, days) }
+            .onSuccess {
+                _state.update { it.copy(relayBusy = false, relayNotice = "复查日已延后 $days 天") }
+                refreshRelay(silent = false)
+            }
+            .onFailure { err ->
+                _state.update { it.copy(relayBusy = false, relayNotice = "延后失败：${err.message}") }
+            }
+    }
+
+    /** One-tap Resume-to-Chat: locates matching session/workspace and drops Resume Capsule straight into Composer! */
+    fun resumeRelayTask(task: com.bslab.dshmuscle.data.RelayTask) = viewModelScope.launch {
+        _state.update { it.copy(relayBusy = true) }
+        val serverMd = runCatching { api.relayResume(task.id)?.optString("markdown", "") }.getOrNull()
+        val prompt = com.bslab.dshmuscle.data.RelayModel.buildResumePrompt(task, serverMd)
+        val s = _state.value
+        _state.update { it.copy(showRelay = false, relayBusy = false, relayNotice = null) }
+
+        val existingSession = task.sessionId.takeIf { it.isNotBlank() }?.let { sid ->
+            s.sessions.firstOrNull { it.id == sid }
+        }
+        val matchedWs = com.bslab.dshmuscle.data.RelayModel.matchWorkspace(task, s.workspaces.items)
+
+        when {
+            existingSession != null -> {
+                pendingShare.offer(prompt)
+                openSessionById(existingSession.id, s.host?.deviceId)
+                deliverPendingShare()
+            }
+            matchedWs != null -> {
+                pendingShare.offer(prompt)
+                newSession(matchedWs.id, null)
+                toast("已在「${matchedWs.title}」新建会话并备好续接胶囊")
+            }
+            s.chat != null -> {
+                insertIntoComposer(prompt)
+                toast("已把续接胶囊放进当前对话框，确认后发送即可")
+            }
+            else -> {
+                val fallbackWs = s.lastWorkspaceId?.let { id -> s.workspaces.items.firstOrNull { it.id == id } }
+                    ?: s.workspaces.items.firstOrNull()
+                if (fallbackWs != null) {
+                    pendingShare.offer(prompt)
+                    newSession(fallbackWs.id, null)
+                    toast("已新建会话并备好续接胶囊")
+                } else {
+                    toast("请先选一个项目文件夹后再续做")
+                }
+            }
+        }
+    }
+
+    fun runRelaySweep(days: Int = 10) = viewModelScope.launch {
+        _state.update { it.copy(relayBusy = true) }
+        runCatching { api.relaySweep(days) }
+            .onSuccess { report -> _state.update { it.copy(relaySweep = report, relayBusy = false) } }
+            .onFailure { err -> _state.update { it.copy(relayBusy = false, relayNotice = "防漏扫描失败：${err.message}") } }
+    }
+
+    fun refreshRelaySetup() = viewModelScope.launch {
+        _state.update { it.copy(relayBusy = true) }
+        runCatching { api.relaySetupStatus(probeCli = true) }
+            .onSuccess { st -> _state.update { it.copy(relaySetup = st, relayBusy = false) } }
+            .onFailure { err -> _state.update { it.copy(relayBusy = false, relayNotice = "读取配置失败：${err.message}") } }
+    }
+
+    fun saveRelaySetup(
+        hostName: String? = null,
+        workspaceRootsText: String? = null,
+        kdocsFileId: String? = null,
+        kdocsUrl: String? = null,
+    ) = viewModelScope.launch {
+        _state.update { it.copy(relayBusy = true) }
+        runCatching { api.relaySaveConfig(hostName, workspaceRootsText, kdocsFileId, kdocsUrl) }
+            .onSuccess {
+                _state.update { it.copy(relayBusy = false, relayNotice = "配置已保存") }
+                refreshRelaySetup()
+                refreshRelay(silent = false)
+            }
+            .onFailure { err -> _state.update { it.copy(relayBusy = false, relayNotice = "保存失败：${err.message}") } }
+    }
+
+    fun syncRelayKdocs() = viewModelScope.launch {
+        _state.update { it.copy(relayBusy = true, relayNotice = "正在与金山多维表格双向同步...") }
+        runCatching { api.relaySyncKdocs("both") }
+            .onSuccess { r ->
+                val ok = r?.optBoolean("ok", false) == true
+                val msg = if (ok) {
+                    "多维表已同步：推新 +${r?.optInt("pushedCreated", 0) ?: 0} / 拉回 ${(r?.optInt("pulledNew", 0) ?: 0) + (r?.optInt("pulledUpdated", 0) ?: 0)}"
+                } else {
+                    r?.optString("reason").orEmpty().ifBlank { r?.optString("error") ?: "同步未完成" }
+                }
+                _state.update { it.copy(relayBusy = false, relayNotice = msg) }
+                refreshRelay(silent = false)
+            }
+            .onFailure { err -> _state.update { it.copy(relayBusy = false, relayNotice = "同步失败：${err.message}") } }
+    }
+
+    fun initRelayKdocs() = viewModelScope.launch {
+        _state.update { it.copy(relayBusy = true, relayNotice = "正在一键创建云端金山多维表...") }
+        runCatching { api.relayInitKdocs() }
+            .onSuccess { r ->
+                val ok = r?.optBoolean("ok", false) == true
+                _state.update { it.copy(relayBusy = false, relayNotice = if (ok) "云端三桶多维表已创建并绑定！" else (r?.optString("error") ?: "创建失败")) }
+                refreshRelaySetup()
+                refreshRelay(silent = false)
+            }
+            .onFailure { err -> _state.update { it.copy(relayBusy = false, relayNotice = "创建失败：${err.message}") } }
+    }
+
+    fun syncRelayHa() = viewModelScope.launch {
+        _state.update { it.copy(relayBusy = true, relayNotice = "正在推送书房待办至 Home Assistant...") }
+        runCatching { api.relaySyncHa() }
+            .onSuccess { r ->
+                val ok = r?.optBoolean("ok", false) == true
+                val cnt = r?.optInt("synced", r.optInt("added", 0)) ?: 0
+                _state.update { it.copy(relayBusy = false, relayNotice = if (ok) "已推送 $cnt 条书房待办至 Home Assistant" else (r?.optString("reason") ?: "推送失败")) }
+            }
+            .onFailure { err -> _state.update { it.copy(relayBusy = false, relayNotice = "HA 推送失败：${err.message}") } }
+    }
 
     // ---- Remote Mac Screen (Freefall /freefall-screen) ----------------------
 
@@ -5750,6 +5949,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 )
             }
             refreshQuotas(silent = true)
+            refreshRelay(silent = true)
             archiveStaleSessions(manual = false)
         }
     }
@@ -5827,7 +6027,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         tearDownLink(clearWidget = true)
         _state.update {
             it.copy(
-                screen = Screen.Hosts, showSettings = false, showLinkageHub = false, showQuotas = false, showTerminal = false, showRemoteScreen = false,
+                screen = Screen.Hosts, showSettings = false, showLinkageHub = false, showQuotas = false, showRelay = false, showTerminal = false, showRemoteScreen = false,
+                relaySnapshot = com.bslab.dshmuscle.data.RelaySnapshot(), relaySweep = null, relaySetup = null, relayNotice = null,
                 host = null, link = Link.Offline, sessions = emptyList(), chat = null,
                 requests = emptyList(), approvalTokens = emptyMap(), autoApproveSessions = emptySet(), inFlightApprovalIds = emptySet(),
                 workspaces = WorkspaceState(), dir = null, filesScopeSessionId = null, filesWorkspaceTitle = null, filesListing = null, filePreview = null, textPreview = null,
@@ -9404,6 +9605,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                             }
                             loadSessions(silent = _state.value.chat != null, force = true)
                             refreshQuotas(silent = true)
+                            refreshRelay(silent = true)
                             syncLiveProgressNotification(force = true)
                             return@launch
                         }

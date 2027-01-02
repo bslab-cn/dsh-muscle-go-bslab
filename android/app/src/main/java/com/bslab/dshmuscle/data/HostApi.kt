@@ -485,6 +485,79 @@ class HostApi(private val repo: PocketRepository) {
         return VideoReviewModel.parseHostVideoCatalog(repo.call("videoReview/videos", args))
     }
 
+    // ---- Cross-Session Task Hub (dsh-relay via relay/*) ---------------------
+
+    suspend fun relayTasks(includeDone: Boolean = false): RelaySnapshot =
+        RelayModel.parseSnapshot(repo.call("relay/tasks", obj("includeDone" to includeDone)))
+
+    suspend fun relayAddTask(
+        title: String,
+        project: String = "其他项目",
+        bucket: String = "⚡ 立刻可做",
+        context: String = "💻 电脑前",
+        dueDate: String = "",
+        nextAction: String = "",
+        anchorPath: String = "",
+    ): JSONObject? =
+        repo.call(
+            "relay/add",
+            obj(
+                "title" to title,
+                "project" to project,
+                "bucket" to bucket,
+                "context" to context,
+                "dueDate" to dueDate.ifBlank { null },
+                "nextAction" to nextAction.ifBlank { null },
+                "anchorPath" to anchorPath.ifBlank { null },
+            ),
+        ) as? JSONObject
+
+    suspend fun relayUpdateTask(id: String, bucket: String): JSONObject? =
+        repo.call("relay/update", obj("id" to id, "bucket" to bucket)) as? JSONObject
+
+    suspend fun relayDoneTask(id: String): JSONObject? =
+        repo.call("relay/done", obj("id" to id)) as? JSONObject
+
+    suspend fun relayPostponeTask(id: String, days: Int = 2): JSONObject? =
+        repo.call("relay/postpone", obj("id" to id, "days" to days)) as? JSONObject
+
+    suspend fun relayResume(idOrProject: String): JSONObject? =
+        repo.call("relay/resume", obj("idOrProject" to idOrProject)) as? JSONObject
+
+    suspend fun relaySweep(days: Int = 10): RelaySweepReport =
+        RelayModel.parseSweep(repo.call("relay/sweep", obj("days" to days)))
+
+    suspend fun relaySyncKdocs(direction: String = "both"): JSONObject? =
+        repo.call("relay/syncKdocs", obj("direction" to direction)) as? JSONObject
+
+    suspend fun relayInitKdocs(): JSONObject? =
+        repo.call("relay/kdocsInit", JSONObject()) as? JSONObject
+
+    suspend fun relaySyncHa(): JSONObject? =
+        repo.call("relay/syncHa", JSONObject()) as? JSONObject
+
+    suspend fun relaySetupStatus(probeCli: Boolean = true): RelaySetupStatus =
+        RelayModel.parseSetup(repo.call("relay/setupStatus", obj("probeCli" to probeCli)))
+
+    suspend fun relaySaveConfig(
+        hostName: String? = null,
+        workspaceRootsText: String? = null,
+        kdocsFileId: String? = null,
+        kdocsUrl: String? = null,
+    ): JSONObject? {
+        val kdocsObj = if (kdocsFileId != null || kdocsUrl != null) {
+            obj("fileId" to kdocsFileId, "url" to kdocsUrl, "sheetId" to 2)
+        } else null
+        return repo.call(
+            "relay/setupConfig",
+            obj(
+                "hostName" to hostName,
+                "workspaceRootsText" to workspaceRootsText,
+                "kdocs" to kdocsObj,
+            ),
+        ) as? JSONObject
+    }
+
     // ---- Remote Terminal (terminal/*) ---------------------------------------
 
     suspend fun listTerminals(sessionId: String): List<TerminalSession> =
