@@ -260,6 +260,9 @@ class MainActivity : ComponentActivity() {
                     if (s.showQuotas) {
                         QuotaUsageSheet(s, vm)
                     }
+                    if (s.showRelay) {
+                        com.bslab.dshmuscle.ui.RelaySheet(s, vm)
+                    }
                     if (s.showTerminal) {
                         TerminalSheet(s, vm)
                     }

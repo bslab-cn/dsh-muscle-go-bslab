@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { slimSessionFollowFrame, slimSessionPage } from "./session-slimmer.mjs";
+import { RELAY_ENDPOINTS, createRelayBridgeHandler } from "./relay-adapter.mjs";
 
 const MAX_DIR_ENTRIES = 500;
 const DEFAULT_TERMINAL_BUFFER_BYTES = 256 * 1024;
@@ -131,7 +132,8 @@ export const MLNK_CAPABILITIES = [
   "blob.binary.v1",
   "phone.push.v1",
   "rescue.pty.v1",
-  "attention.signal.v1"
+  "attention.signal.v1",
+  "relay.v1"
 ];
 
 function rpcError(code, message, retryable = false) {
@@ -653,11 +655,15 @@ export function createGatewayAdapter(
     throw rpcError("gateway_unavailable", `typertGateway unavailable for endpoint ${endpoint}`, true);
   }
 
+  const relayBridge = createRelayBridgeHandler();
   async function call(endpoint, rawArgs = {}, outerSignal = undefined) {
     const args = rawArgs && typeof rawArgs === "object" ? rawArgs : {};
 
     if (endpoint === "harness.transport.describe") {
       return { ok: true, protocol: "mlnk-v1", capabilities: [...MLNK_CAPABILITIES] };
+    }
+    if (RELAY_ENDPOINTS.has(endpoint)) {
+      return relayBridge.call(endpoint, args, outerSignal);
     }
     if (endpoint === "session/canOpenWorkspacePath" || endpoint === "desktopFiles/canOpen") {
       return true;

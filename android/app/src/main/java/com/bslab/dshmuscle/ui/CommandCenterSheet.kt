@@ -115,13 +115,23 @@ fun CommandCenterSheet(state: UiState, vm: AppViewModel) {
                         }
                     }
                 }
-            } else if (snapshot.pendingActionCount == 0) {
+            } else if (snapshot.pendingActionCount == 0 && state.relaySnapshot.counts.overdueCount == 0) {
                 Text(
                     "也没有正在运行的会话。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = p.muted,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
                 )
+            }
+            if (state.relaySnapshot.counts.overdueCount > 0) {
+                Block(onClick = { vm.closeCommandCenter(); vm.openRelay() }) {
+                    Origin("跨会话待办", action = "去处理") { vm.closeCommandCenter(); vm.openRelay() }
+                    Text(
+                        "有 ${state.relaySnapshot.counts.overdueCount} 项跨会话待办已到复查日期",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = p.amber,
+                    )
+                }
             }
         }
     }

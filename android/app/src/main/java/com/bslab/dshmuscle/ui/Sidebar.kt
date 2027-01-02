@@ -303,6 +303,17 @@ internal fun Sidebar(
             Hairline()
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)) {
+            val relayActive = state.relaySnapshot.counts.totalActive
+            val relayOverdue = state.relaySnapshot.counts.overdueCount
+            FootItem(
+                Icons.todoDone,
+                when {
+                    relayOverdue > 0 -> "待办 $relayOverdue!"
+                    relayActive > 0 -> "待办 $relayActive"
+                    else -> "待办"
+                },
+                urgent = relayOverdue > 0,
+            ) { onClose(); vm.openRelay() }
             FootItem(Icons.gauge, state.quotaRemainPercent?.let { "额度 $it%" } ?: "额度", urgent = (state.quotaRemainPercent ?: 100) <= 15) { onClose(); vm.openQuotas() }
             FootItem(Icons.bolt, "联动") { onClose(); vm.openLinkageHub() }
             FootItem(Icons.screen, "副屏") { onClose(); vm.openRemoteScreen() }

@@ -920,6 +920,8 @@ fun ChatScreen(
             onDriving = { sheet = ChatSheet.None; vm.enterDrivingMode() },
             onTerminal = { sheet = ChatSheet.None; vm.openTerminal() },
             onLinkage = { sheet = ChatSheet.None; vm.openLinkageHub() },
+            onRelay = { sheet = ChatSheet.None; vm.openRelay() },
+            relayCount = state.relaySnapshot.counts.totalActive,
             onChanges = { sheet = ChatSheet.Changes },
             onArtifacts = { sheet = ChatSheet.Artifacts },
             onAgents = { sheet = ChatSheet.Subagents },
@@ -1127,6 +1129,8 @@ private fun ChatMoreSheet(
     onDriving: () -> Unit,
     onTerminal: () -> Unit,
     onLinkage: () -> Unit,
+    onRelay: () -> Unit,
+    relayCount: Int,
     onChanges: () -> Unit,
     onArtifacts: () -> Unit,
     onAgents: () -> Unit,
@@ -1149,6 +1153,7 @@ private fun ChatMoreSheet(
                 ActionTile(Icons.bolt, "联动", Modifier.weight(1f), onClick = onLinkage)
             }
             RowGroup(color = p.cardHigh, inset = 52.dp) {
+                row { ListRow("跨会话待办", icon = Icons.todoDone, value = count(relayCount), minHeight = 50.dp, onClick = onRelay) }
                 row { ListRow("改动总览", icon = Icons.compare, value = count(changes), minHeight = 50.dp, onClick = onChanges) }
                 row { ListRow("产出文件", icon = Icons.archive, value = count(artifacts), minHeight = 50.dp, onClick = onArtifacts) }
                 row { ListRow("子代理与团队", icon = Icons.users, value = count(agents), minHeight = 50.dp, onClick = onAgents) }

@@ -179,6 +179,30 @@ internal fun HomeScreen(
                         }
                     }
                 }
+                if (state.relaySnapshot.installed && state.relaySnapshot.counts.totalActive > 0) {
+                    item(key = "relay-summary") {
+                        val rc = state.relaySnapshot.counts
+                        val title = if (rc.overdueCount > 0) {
+                            "跨会话待办 · ${rc.totalActive} 项（${rc.overdueCount} 项到期）"
+                        } else {
+                            "跨会话待办 · ${rc.totalActive} 项进行中"
+                        }
+                        val sub = state.relaySnapshot.tasks
+                            .filter { it.bucket != "✅ 已完成" }
+                            .take(2)
+                            .joinToString(" / ") { it.title }
+                        HomeWidth {
+                            NoticeBar(
+                                title = title,
+                                body = sub.ifBlank { null },
+                                tone = if (rc.overdueCount > 0) Tone.Wait else Tone.Soft,
+                                icon = Icons.todoDone,
+                                modifier = Modifier.padding(bottom = 10.dp),
+                                onClick = vm::openRelay,
+                            ) { TextAction("处理", vm::openRelay) }
+                        }
+                    }
+                }
                 state.availableUpdate?.let { release ->
                     item(key = "update") {
                         HomeWidth {
